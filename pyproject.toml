@@ -1,0 +1,60 @@
+[build-system]
+requires = ["hatchling>=1.27"]  # 1.27: license-files as a list (PEP 639)
+build-backend = "hatchling.build"
+
+[project]
+name = "nmrtools"
+version = "0.0.1.dev0"
+description = "NMR peak-list comparison (CSP and assignment-free CSD) and peak tracking through spectral series"
+readme = "README.md"
+requires-python = ">=3.11"
+license = "GPL-3.0-or-later"
+license-files = ["LICENSE"]
+authors = [{ name = "Lisa M Tuttle" }]
+keywords = ["NMR", "chemical shift perturbation", "HSQC", "titration", "peak tracking"]
+classifiers = [
+    "Development Status :: 1 - Planning",
+    "Intended Audience :: Science/Research",
+    "Programming Language :: Python :: 3",
+    "Topic :: Scientific/Engineering :: Bio-Informatics",
+    "Topic :: Scientific/Engineering :: Chemistry",
+]
+# Lower bounds are not yet tested; development used numpy 2.4, scipy 1.17, pandas 3.1 and
+# matplotlib 3.11. The regression tests were also checked against the notebook environment
+# (pandas 1.5.3) through the reference code (docs/PLAN.md, "Phase 0").
+dependencies = [
+    "numpy>=1.26",
+    "scipy>=1.11",
+    "pandas>=2.1",
+    "matplotlib>=3.8",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=8",
+    "ruff>=0.6",
+]
+
+[project.urls]
+Source = "https://github.com/tuttlelm/nmr_tools"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/nmrtools"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-ra"
+
+[tool.ruff]
+line-length = 100
+target-version = "py311"
+src = ["src", "tests"]
+# the legacy notebooks and scripts are kept as they were
+extend-exclude = ["old_scripts", "tests/reference"]
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B"]
+
+[tool.ruff.lint.per-file-ignores]
+# peak-list lines quoted verbatim
+"tests/test_io.py" = ["E501"]

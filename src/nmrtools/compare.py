@@ -1,0 +1,299 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""Comparing peak lists: assigned CSP and assignment-free CSD.
+
+All distances use the combined shift ``sqrt(d_h**2 + (d_x / scale_x)**2)`` in ppm, where
+``scale_x`` (5 for 15N) weights the heteronucleus against the proton.
+
+- **CSP** (chemical shift perturbation) compares peaks with the same label.
+- **CSD** (chemical shift distance) needs no assignments: the peaks of two lists are paired
+  one-to-one so that the summed distance is smallest (``scipy.optimize.linear_sum_assignment``
+  on Euclidean distances), and the score is the mean paired distance.
+- **Nearest distance** (minCSD) is the distance from each reference peak to the closest peak in
+  the other list, without one-to-one pairing; a small value means the peak overlaps some peak
+  there.
+
+Score matrices are DataFrames with one row per reference sample and one column per compared
+sample: ``score.loc[ref, sample]``.
+"""
+
+from __future__ import annotations
+
+import logging
+from collections.abc import Sequence
+from dataclasses import dataclass
+
+import numpy as np
+import pandas as pd
+from scipy.optimize import linear_sum_assignment
+from scipy.spatial.distance import cdist
+
+from nmrtools import peaks as pk
+
+log = logging.getLogger(__name__)
+
+DEFAULT_SCALE_X = 5.0  # 15N
+
+
+def combined_shift(d_h, d_x, scale_x: float = DEFAULT_SCALE_X):
+    """``sqrt(d_h**2 + (d_x / scale_x)**2)``, elementwise."""
+    return np.sqrt(np.square(d_h) + np.square(np.asarray(d_x) / scale_x))
+
+
+def _sample_list(table: pd.DataFrame, samples: Sequence[str] | None) -> list[str]:
+    names = pk.samples(table) if samples is None else list(samples)
+    known = set(table["sample"])
+    missing = [s for s in names if s not in known]
+    if missing:
+        raise KeyError(f"unknown samples {missing}; samples are {pk.samples(table)}")
+    return names
+
+
+# ----------------------------------------------------------------------------------------------
+# Assigned CSP
+
+
+def assigned_csp(
+    table: pd.DataFrame,
+    reference: str,
+    samples: Sequence[str] | None = None,
+    scale_x: float = DEFAULT_SCALE_X,
+) -> pd.DataFrame:
+    """Per-label CSPs of each sample against a reference.
+
+    Returns a long table with one row per (sample, reference label): ``reference``, ``sample``,
+    ``label``, ``resid``, ``ppm_h_ref``, ``ppm_x_ref``, ``ppm_h``, ``ppm_x``, ``d_h``, ``d_x`` and
+    ``csp``. Labels absent from a sample have NaN shifts and CSP. Rows are sorted by sample
+    (in the given order), then residue number, then label (descending, so ``HN`` comes before
+    ``HE1``), as in the notebooks. The reference itself is left out of ``samples``.
+    """
+    names = [s for s in _sample_list(table, samples) if s != reference]
+    ref = pk.label_shifts(table, reference)
+    ref = ref.reset_index().sort_values(["resid", "label"], ascending=[True, False])
+    parts = []
+    for s in names:
+        other = pk.label_shifts(table, s)
+        part = pd.DataFrame(
+            {
+                "reference": reference,
+                "sample": s,
+                "label": ref["label"].to_numpy(),
+                "resid": ref["resid"].to_numpy(),
+                "ppm_h_ref": ref["ppm_h"].to_numpy(float),
+                "ppm_x_ref": ref["ppm_x"].to_numpy(float),
+                "ppm_h": ref["label"].map(other["ppm_h"]).to_numpy(float),
+                "ppm_x": ref["label"].map(other["ppm_x"]).to_numpy(float),
+            }
+        )
+        part["d_h"] = part["ppm_h"] - part["ppm_h_ref"]
+        part["d_x"] = part["ppm_x"] - part["ppm_x_ref"]
+        part["csp"] = combined_shift(part["d_h"], part["d_x"], scale_x)
+        parts.append(part)
+    if not parts:
+        return pd.DataFrame(
+            columns=[
+                "reference",
+                "sample",
+                "label",
+                "resid",
+                "ppm_h_ref",
+                "ppm_x_ref",
+                "ppm_h",
+                "ppm_x",
+                "d_h",
+                "d_x",
+                "csp",
+            ]
+        )
+    out = pd.concat(parts, ignore_index=True)
+    out["resid"] = out["resid"].astype("Int64")
+    return out
+
+
+def csp_matrix(
+    table: pd.DataFrame,
+    samples: Sequence[str] | None = None,
+    scale_x: float = DEFAULT_SCALE_X,
+    penalty: float = 0.0,
+) -> pd.DataFrame:
+    """Average assigned CSP for every (reference, sample) pair.
+
+    With ``penalty`` 0 the score is the mean CSP over labels found in both lists. Otherwise it
+    is ``(sum of CSPs + penalty * |n_ref - n_sample|) / max(n_ref, n_sample)``, where ``n`` is the
+    number of distinct labels in each list (as in the notebooks: it penalises a difference in
+    the number of labelled peaks, not labels missing from one list). NaN when the two lists
+    share no labels. The diagonal is 0.
+    """
+    names = _sample_list(table, samples)
+    n_labels = {s: pk.label_shifts(table, s).shape[0] for s in names}
+    score = pd.DataFrame(np.nan, index=pd.Index(names, name="reference"), columns=names)
+    for ref in names:
+        score.loc[ref, ref] = 0.0
+        if n_labels[ref] == 0:
+            score.loc[ref, :] = np.nan
+            continue
+        long = assigned_csp(table, ref, names, scale_x)
+        for s, grp in long.groupby("sample", sort=False):
+            vals = grp["csp"].dropna()
+            if vals.empty:
+                continue
+            if penalty:
+                n_r, n_s = n_labels[ref], n_labels[s]
+                score.loc[ref, s] = (vals.sum() + penalty * abs(n_r - n_s)) / max(n_r, n_s)
+            else:
+                score.loc[ref, s] = vals.mean()
+    return score
+
+
+# ----------------------------------------------------------------------------------------------
+# Assignment-free CSD
+
+
+@dataclass
+class Pairing:
+    """The optimal one-to-one pairing of two peak lists.
+
+    ``pairs`` has one row per pair: ``peak_ref``, ``peak``, ``distance``, sorted by
+    ``peak_ref``. ``unpaired_ref`` and ``unpaired`` are the peak numbers left over in the larger
+    list.
+    """
+
+    reference: str
+    sample: str
+    pairs: pd.DataFrame
+    unpaired_ref: np.ndarray
+    unpaired: np.ndarray
+    n_ref: int
+    n_sample: int
+
+    @property
+    def mean_distance(self) -> float:
+        return float(self.pairs["distance"].mean()) if len(self.pairs) else np.nan
+
+    def score(self, penalty: float = 0.0) -> float:
+        """Mean paired distance; with ``penalty``, unpaired peaks count as ``penalty`` ppm each:
+        ``mean * n_min / n_max + penalty * (n_max - n_min) / n_max``."""
+        if not penalty:
+            return self.mean_distance
+        lo, hi = sorted((self.n_ref, self.n_sample))
+        return self.mean_distance * lo / hi + penalty * (hi - lo) / hi
+
+    def swapped(self) -> Pairing:
+        """The same pairing seen from the other list."""
+        pairs = self.pairs.rename(columns={"peak_ref": "peak", "peak": "peak_ref"})
+        pairs = pairs[["peak_ref", "peak", "distance"]].sort_values("peak_ref", ignore_index=True)
+        return Pairing(
+            self.sample,
+            self.reference,
+            pairs,
+            self.unpaired,
+            self.unpaired_ref,
+            self.n_sample,
+            self.n_ref,
+        )
+
+
+def pair_peaks(
+    table: pd.DataFrame, reference: str, sample: str, scale_x: float = DEFAULT_SCALE_X
+) -> Pairing:
+    """Pair the peaks of two lists one-to-one, minimising the summed combined-shift distance."""
+    a, peaks_a = pk.coordinates(table, reference, scale_x)
+    b, peaks_b = pk.coordinates(table, sample, scale_x)
+    dist = cdist(a, b, metric="euclidean")
+    rows, cols = linear_sum_assignment(dist)
+    pairs = pd.DataFrame(
+        {"peak_ref": peaks_a[rows], "peak": peaks_b[cols], "distance": dist[rows, cols]}
+    ).sort_values("peak_ref", ignore_index=True)
+    return Pairing(
+        reference=reference,
+        sample=sample,
+        pairs=pairs,
+        unpaired_ref=np.setdiff1d(peaks_a, peaks_a[rows]),
+        unpaired=np.setdiff1d(peaks_b, peaks_b[cols]),
+        n_ref=len(peaks_a),
+        n_sample=len(peaks_b),
+    )
+
+
+@dataclass
+class CsdResult:
+    """CSD for every pair of samples.
+
+    ``score.loc[ref, sample]`` is the (penalised) mean paired distance, ``missing.loc[ref,
+    sample]`` is ``n_ref - n_sample`` (peak counts), and ``pairings[(ref, sample)]`` holds the
+    pairing.
+    """
+
+    samples: list[str]
+    score: pd.DataFrame
+    missing: pd.DataFrame
+    pairings: dict[tuple[str, str], Pairing]
+    scale_x: float
+    penalty: float
+
+
+def csd_matrix(
+    table: pd.DataFrame,
+    samples: Sequence[str] | None = None,
+    scale_x: float = DEFAULT_SCALE_X,
+    penalty: float = 0.0,
+) -> CsdResult:
+    """CSD scores for every pair of samples (all peaks, labelled or not).
+
+    The optimal pairing is the same in both directions, so each pair of samples is solved once.
+    """
+    names = _sample_list(table, samples)
+    idx = pd.Index(names, name="reference")
+    score = pd.DataFrame(np.nan, index=idx, columns=names)
+    missing = pd.DataFrame(0, index=idx, columns=names)
+    pairings: dict[tuple[str, str], Pairing] = {}
+    for i, ref in enumerate(names):
+        for s in names[i:]:
+            p = pair_peaks(table, ref, s, scale_x)
+            pairings[(ref, s)] = p
+            pairings[(s, ref)] = p.swapped()
+            score.loc[ref, s] = score.loc[s, ref] = p.score(penalty)
+            missing.loc[ref, s] = p.n_ref - p.n_sample
+            missing.loc[s, ref] = p.n_sample - p.n_ref
+    return CsdResult(names, score, missing, pairings, scale_x, penalty)
+
+
+# ----------------------------------------------------------------------------------------------
+# Per-peak distances
+
+
+def peak_distances(
+    table: pd.DataFrame,
+    reference: str,
+    sample: str,
+    scale_x: float = DEFAULT_SCALE_X,
+    pairing: Pairing | None = None,
+) -> pd.DataFrame:
+    """For each reference peak, its nearest peak in ``sample`` and its CSD partner.
+
+    Returns one row per reference peak (in list order): ``peak``, ``label``, ``resid``,
+    ``nearest`` (distance to the closest sample peak: minCSD), ``nearest_peak``, ``paired``
+    (distance to its partner in the optimal pairing, NaN if unpaired) and ``paired_peak``.
+    The pairing is computed when not given.
+    """
+    rows = pk.sample_rows(table, reference)
+    rows = rows[rows["ppm_h"].notna() & rows["ppm_x"].notna()]
+    a, _ = pk.coordinates(table, reference, scale_x)
+    b, peaks_b = pk.coordinates(table, sample, scale_x)
+    dist = cdist(a, b, metric="euclidean")
+    nearest = dist.argmin(axis=1)
+    out = pd.DataFrame(
+        {
+            "peak": rows["peak"].to_numpy(),
+            "label": rows["label"].to_numpy(),
+            "resid": rows["resid"].to_numpy(),
+            "nearest": dist[np.arange(len(a)), nearest],
+            "nearest_peak": peaks_b[nearest],
+        }
+    )
+    if pairing is None:
+        pairing = pair_peaks(table, reference, sample, scale_x)
+    partner = pairing.pairs.set_index("peak_ref")
+    out["paired"] = out["peak"].map(partner["distance"]).astype(float)
+    out["paired_peak"] = out["peak"].map(partner["peak"]).astype("Int64")
+    out["resid"] = out["resid"].astype("Int64")
+    return out
