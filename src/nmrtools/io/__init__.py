@@ -13,6 +13,7 @@ from pathlib import Path
 import pandas as pd
 
 from nmrtools import peaks as pk
+from nmrtools.checks import report_duplicate_labels
 from nmrtools.io.sparky import read_sparky, write_sparky
 from nmrtools.io.xpk import XpkFile, XpkHeader, read_xpk, read_xpk_file, write_xpk
 
@@ -50,7 +51,8 @@ def load_peaklists(
     ``samples`` gives the sample names in the order of ``paths``; by default each file's name
     without its suffix is used. Sample names must be unique. ``nomenclature`` names the atom
     naming system of the labels (`nmrtools.nomenclature.SYSTEMS`); by default BMRB names and
-    unambiguous aliases are recognised.
+    unambiguous aliases are recognised. Labels used by more than one peak in a list are logged
+    with their probable cause (`nmrtools.checks.check_duplicate_labels`).
     """
     paths = [Path(p) for p in paths]
     if samples is not None and len(samples) != len(paths):
@@ -59,4 +61,7 @@ def load_peaklists(
     if len(set(names)) != len(names):
         raise ValueError(f"sample names are not unique: {names}")
     table = pk.concat(read_peaklist(p, s) for p, s in zip(paths, names, strict=True))
-    return pk.renormalize(table, nomenclature) if nomenclature is not None else table
+    if nomenclature is not None:
+        table = pk.renormalize(table, nomenclature)
+    report_duplicate_labels(table)
+    return table

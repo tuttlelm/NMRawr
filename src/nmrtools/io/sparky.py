@@ -20,7 +20,8 @@ import pandas as pd
 
 from nmrtools import peaks as pk
 
-_ATOM = re.compile(r"^([A-Za-z]*?)(-?\d+)([A-Za-z][A-Za-z0-9']*)$")
+# residue name, number, optional minor-state letter (lower case), atom (starting upper case)
+_ATOM = re.compile(r"^([A-Za-z]*?)(-?\d+)([a-z]?)([A-Z][A-Za-z0-9']*)$")
 _KNOWN = {"Height": "intensity", "Data Height": "intensity", "Volume": "volume"}
 
 
@@ -52,8 +53,8 @@ def _proton_label(assignment: str, h_index: int) -> str:
     for i, part in enumerate(parts):
         m = _ATOM.match(part)
         if m:
-            residue = m.group(1) + m.group(2)
-            atom = m.group(3)
+            residue = m.group(1) + m.group(2) + m.group(3)
+            atom = m.group(4)
         else:
             atom = part
         if i == h_index:
@@ -110,14 +111,17 @@ def read_sparky(
     return pk.make_table(records)
 
 
-def sparky_assignment(resid: object, atom: object, resname: object = None) -> str:
-    """The Sparky assignment for a normalised label, such as ``W103NE1-HE1`` or ``88N-H``
-    (``?-?`` if unassigned)."""
+def sparky_assignment(
+    resid: object, atom: object, resname: object = None, state: object = None
+) -> str:
+    """The Sparky assignment for a normalised label, such as ``W103NE1-HE1``, ``88N-H`` or, for
+    a minor state, ``280bN-H`` (``?-?`` if unassigned)."""
     if resid is None or pd.isna(resid) or atom is None:
         return "?-?"
     h_atom = "H" if atom == "HN" else atom
     prefix = resname if isinstance(resname, str) else ""
-    return f"{prefix}{int(resid)}{pk.bonded_x_atom(atom)}-{h_atom}"
+    suffix = state if isinstance(state, str) else ""
+    return f"{prefix}{int(resid)}{suffix}{pk.bonded_x_atom(atom)}-{h_atom}"
 
 
 def write_sparky(table: pd.DataFrame, path: str | Path, intensity: bool = False) -> None:
@@ -133,7 +137,7 @@ def write_sparky(table: pd.DataFrame, path: str | Path, intensity: bool = False)
         head += f"{'Data Height':>15}"
     out = [head, ""]
     for row in table.itertuples(index=False):
-        assignment = sparky_assignment(row.resid, row.atom, row.resname)
+        assignment = sparky_assignment(row.resid, row.atom, row.resname, row.state)
         line = f"{assignment:>17}{row.ppm_x:>11.3f}{row.ppm_h:>11.3f}"
         if intensity:
             line += f"{(row.intensity if pd.notna(row.intensity) else 0):>15.0f}"

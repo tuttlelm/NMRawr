@@ -174,3 +174,22 @@ def test_load_peaklists_with_nomenclature(tmp_path):
     p.write_text(XPK.replace("{119.hn}", "{K119.HE1}"))
     assert io.load_peaklists([p])["label"].tolist()[0] == "119.HE1"
     assert io.load_peaklists([p], nomenclature="XPLOR")["label"].tolist()[0] == "119.HE3"
+
+
+def test_states_round_trip(tmp_path):
+    from tests.conftest import make_peaks
+
+    t = make_peaks(
+        "s", [("280.hn", 8.17, 120.3), ("280b.hn", 8.46, 122.4), ("W45c.he1", 10.1, 129.0)]
+    )
+    header = io.XpkHeader(dims=["HN", "15N"], dataset="s.nv", sw=[1.0, 1.0], sf=[600.0, 60.8])
+    io.write_xpk(t, tmp_path / "s.xpk", header)
+    x = io.read_xpk(tmp_path / "s.xpk")
+    assert x["label"].tolist() == ["280.HN", "280b.HN", "45c.HE1"]
+    assert x["label_x_raw"].tolist() == ["280.N", "280b.N", "45c.NE1"]
+    io.write_sparky(t, tmp_path / "s.list")
+    text = (tmp_path / "s.list").read_text()
+    assert "280bN-H" in text and "W45cNE1-HE1" in text
+    s = io.read_sparky(tmp_path / "s.list")
+    assert s["label"].tolist() == ["280.HN", "280b.HN", "45c.HE1"]
+    assert s["state"].tolist() == [None, "b", "c"]

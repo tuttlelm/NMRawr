@@ -139,3 +139,10 @@ def test_negative_and_zero_numbers_through_analysis(tmp_path):
     p = tmp_path / "v.pml"
     export.write_pymol_script(dict(zip(c["resid"], c["csp"], strict=True)), p, "prot")
     assert "and resi \\-2, b=" in p.read_text() and "and resi 0, b=" in p.read_text()
+
+
+def test_states_share_residue_type():
+    t = make_peaks("a", [("2.e", 10.1, 129.0), ("2b.e", 10.2, 129.5)])
+    out = apply_sequence(t, Sequence("GSW", start=0))
+    assert out["resname"].tolist() == ["W", "W"]
+    assert out["label"].tolist() == ["2.HE1", "2b.HE1"]

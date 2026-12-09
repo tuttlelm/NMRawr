@@ -237,7 +237,9 @@ def write_xpk(
         else:
             h_label = rec["label_h_raw"]
         x_label = rec["label_x_raw"] or (
-            f"{rec['resid']}.{pk.bonded_x_atom(rec['atom'])}" if rec["label"] else ""
+            pk.format_label(rec["resid"], pk.bonded_x_atom(rec["atom"]), rec["state"])
+            if rec["label"]
+            else ""
         )
         values[f"{h}.L"], values[f"{x}.L"] = h_label, x_label
         values[f"{h}.P"], values[f"{x}.P"] = f"{rec['ppm_h']:.5f}", f"{rec['ppm_x']:.5f}"

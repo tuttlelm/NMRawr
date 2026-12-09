@@ -7,6 +7,7 @@ Phase 0 modules:
 - `nomenclature`: residue and atom names (BMRB table of naming systems).
 - `sequence`: protein sequences (any starting number) and residue types.
 - `io`: NMRViewJ ``.xpk`` and Sparky ``.list`` reading and writing.
+- `checks`: peak-list checks (labels used by more than one peak, with probable causes).
 - `compare`: assigned chemical shift perturbations (CSP) and assignment-free chemical shift
   distances (CSD, from optimal peak pairing), with the sample-by-sample score matrices.
 - `tcoeff`: amide proton temperature coefficients.

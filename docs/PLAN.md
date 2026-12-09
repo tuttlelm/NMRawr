@@ -36,7 +36,11 @@ in the middle of a series and come back.
    peaks that fade and return; a confidence score per link; re-picking near predicted positions
    with a lower threshold; assignments carried along tracks from one assigned spectrum. First
    test: the FimH temperature series (hand-assigned at all 7 temperatures). Then the GCN4/ABD1
-   titrations (intermediate exchange).
+   titrations (intermediate exchange). Overlap: peaks that overlap at the starting point form a
+   cluster that carries all of its residues; a track branches off the cluster when its peak
+   moves out of it (and peaks can merge into a cluster later in the series). This follows how
+   the long-standing peak fitter FuDA handles overlapping resonances: overlapped peaks are
+   grouped into clusters and treated together.
 3. **GUI**: spectrum overlay with tracks, list of flagged links, fixing links by clicking,
    `.xpk` in and out.
 4. **Fits**: binding curves, relaxation (T1/T2) and HDX-NMR fits, pairing for slow exchange.
@@ -59,6 +63,9 @@ Not yet done: BMRB input (pybmrb, an optional dependency), and porting the newer
 relaxation and pybmrb notebooks (listed in "Sources").
 
 ## Deliberate differences from the notebook code
+
+The notebooks are the reference the regression tests check against, not ground truth. Where
+they are wrong or fragile, nmrtools does better; each difference is listed here and tested.
 
 1. **Labels written with an N atom in the proton dimension are read as the amide.** Three FimH
    lists have `98.n`, `142.n` (293 K) and `135.n` (313 K) in the HN column; each peak lies on its
@@ -89,11 +96,50 @@ relaxation and pybmrb notebooks (listed in "Sources").
    gave CSP errors of median 0.003 ppm and up to 0.017 ppm (proton spacing in float16 is about
    0.008 ppm near 8 to 10 ppm). Affected: `read_xpks.ipynb` and
    `FimH/forL34Kpaper/CSD/FimH_compare_peaks_CSD_analysis.ipynb`.
-9. **Figures use matplotlib only** (no seaborn), return the figure and never call `show()`.
-10. **Temperature coefficients are fitted per series**: `temperature_coefficients` takes the
+9. **Labels on more than one peak in a list are left out of CSPs and fits, with a warning.**
+   The notebooks silently used the last peak, which in FimH `V27CL34C_Mannose` was the
+   tryptophan indole for W103 and W146 (see "Overlapped peaks and duplicated labels").
+10. **Minor-state letters are kept** (`280b.hn` is state `b` of residue 280). The notebooks
+    kept only the digits, so a minor state collided with the major peak of the same residue.
+11. **Figures use matplotlib only** (no seaborn), return the figure and never call `show()`.
+12. **Temperature coefficients are fitted per series**: `temperature_coefficients` takes the
     samples of one series. The temperature notebook's loop collects points across all reference
     series before each fit, so loading two series together (such as with and without mannose)
     would mix them into the second series' fits.
+
+## Overlapped peaks and duplicated labels
+
+Overlapped residues are separate peaks, whether entered as copies at one position (one way of
+assigning a highly overlapped peak) or at nearly the same position. They count separately in
+CSD, peak counts and CSPs.
+
+A label used by more than one peak in one list is a different matter and is checked
+(`nmrtools.checks.check_duplicate_labels`, logged by `load_peaklists`). Causes: a tryptophan
+indole labelled like the backbone amide (recognised from the residue's `HE1` and `HN` positions
+in the other lists, since indole shifts vary too much for a fixed region: FimH W146 HE1 is near
+7.1 ppm), peak doubling (two conformations; peaks close together), a label entered twice, or an
+assignment error. Duplicates are warned about, never resolved silently: CSPs and temperature
+fits leave such a label out of that list and log a warning (`duplicates="skip"`), or stop
+(`"error"`). The notebooks' behaviour (silently using the last peak) is not offered. Peak
+numbers do not link peaks across lists (they match only when
+later lists were made by shifting the peaks of an earlier one; in the FimH temperature series 3
+of 152 labels keep one number), so they cannot say which duplicate is meant. Found so far in
+FimH `GtoP_analysis`: `V27CL34C_Mannose` W103 and W146
+(indole as backbone), `L34K` 17 and `V27CL34C` 118 (unexplained).
+
+## Minor states
+
+A letter right after the residue number marks a minor state (`280b.hn`, `280b.n`; `c` for a
+third), the convention already used in the ABD2 titration lists. It is kept in the label
+(`280b.HN`) and the `state` column, matches only the same state in other lists, and shares the
+residue number and type of the major state. `a` is the major state (the same as no letter), so a
+list with both `280` and `280a` has a duplicated label. Letters are lower-cased. Comparing a
+minor state with the major one (bound against free in slow exchange) belongs to the slow-exchange
+step (phase 4).
+
+PDB insertion codes (`52A` in antibody numbering) use the same notation but name a different
+residue. They are not supported, as no current project uses them; supporting them would be an
+explicit option, with numbering from the structure.
 
 ## Sequence and numbering
 
@@ -110,9 +156,6 @@ When a label's residue name differs from the sequence, the label's is kept unles
 
 ## Open questions
 
-- **Overlapped peaks in CSD.** Residues that overlap are entered as separate peaks at one
-  position (6 per FimH list, 2 in one Ube2W list). CSD counts each, so one observed peak is
-  paired with two peaks in the other list. Collapse duplicates before pairing?
 - **CSP penalty.** It counts the difference in the numbers of labelled peaks, not labels missing
   from one of the two lists. Keep, or penalise unmatched labels?
 - **Sample `ubc-16_WT_NHSQC08112026` vs `WT-CSD-ref-08212026`** (Ube2W): the same peak count

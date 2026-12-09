@@ -23,20 +23,22 @@ def temperature_coefficients(
     temperatures: Mapping[str, float],
     labels: Iterable[str] | None = None,
     min_points: int = 2,
+    duplicates: str = "skip",
 ) -> pd.DataFrame:
     """Fit proton shift against temperature for each label across the samples in ``temperatures``.
 
     ``temperatures`` maps sample name to temperature (K or degC; the slope is per degree either
     way). ``labels`` limits the fit to these labels (for example those of the reference list);
     by default every label in any of the samples is fitted. Labels found in fewer than
-    ``min_points`` samples are left out.
+    ``min_points`` samples are left out. A label on more than one peak in a list is left out of
+    that list's points with a warning (``duplicates``, see `nmrtools.peaks.label_shifts`).
 
     Returns one row per label: ``label``, ``resid``, ``n`` (points), ``tcoeff`` (ppb/K),
     ``tcoeff_se`` (standard error, ppb/K), ``intercept`` (ppm) and ``r2``.
     """
     shifts = []
     for sample, temp in temperatures.items():
-        s = pk.label_shifts(table, sample)
+        s = pk.label_shifts(table, sample, duplicates)
         shifts.append(
             pd.DataFrame(
                 {

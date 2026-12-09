@@ -27,8 +27,10 @@ and skip when it is absent. Never copy that data into the repository; it is publ
 - No global state; behaviour is set by explicit parameters.
 - Use `logging`, never `print`. Plot functions return figures and never call `show()`.
 - The analysis library has no GUI imports.
-- Match the notebook code (`tests/reference/csd_analysis_ref.py`, do not edit it) unless
-  `docs/PLAN.md` lists the difference as deliberate. Document any new difference there.
+- The notebook code (`tests/reference/csd_analysis_ref.py`, do not edit it) is a reference to
+  check against, not ground truth: the owner's scripts are not infallible. Where they are wrong
+  or fragile, do better, and record each difference in `docs/PLAN.md` ("Deliberate
+  differences") with a test; otherwise match them.
 - `old_scripts/` is kept as it was; do not edit it.
 
 ## Working rules

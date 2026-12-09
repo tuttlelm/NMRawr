@@ -158,7 +158,7 @@ def _check_sample(rows: pd.DataFrame, sample: str, sequence: Sequence) -> Number
     rows = rows.drop_duplicates("label")
     resid = rows["resid"].to_numpy(dtype=np.int64)
     atom = rows["atom"].to_numpy(dtype=object)
-    named = [pk.split_label(x)[0] for x in rows["label_h_raw"]]
+    named = [pk.split_label(x).resname for x in rows["label_h_raw"]]
     label_res = np.array([x or "" for x in named], dtype=object)
     seq = np.array(list(sequence.residues), dtype=object)
     check = NumberingCheck(sample=sample, n_labels=len(rows))
@@ -267,7 +267,7 @@ def apply_sequence(
     rows = out["resid"].notna() & out["sample"].isin(set(names))
     for i in out.index[rows]:
         seq_res = sequence.resname(int(out.at[i, "resid"]))
-        label_res = pk.split_label(out.at[i, "label_h_raw"])[0]
+        label_res = pk.split_label(out.at[i, "label_h_raw"]).resname
         if seq_res is None:
             continue
         if label_res is not None and label_res != seq_res and not prefer_sequence:

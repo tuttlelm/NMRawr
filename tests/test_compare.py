@@ -79,3 +79,16 @@ def test_peak_distances_nearest_differs_from_paired():
 def test_unknown_sample(table):
     with pytest.raises(KeyError, match="unknown samples"):
         compare.csd_matrix(table, ["A", "Z"])
+
+
+def test_csp_leaves_out_duplicated_labels(table, caplog):
+    t = pk.concat([table, make_peaks("C", [("1.hn", 8.01, 120.1), ("1.hn", 9.0, 128.0),
+                                            ("2.hn", 8.51, 115.1)])])  # fmt: skip
+    with caplog.at_level("WARNING"):
+        c = compare.assigned_csp(t, "A", ["C"])
+        m = compare.csp_matrix(t)
+    assert c.set_index("label")["csp"].isna().tolist() == [True, False, True]
+    assert m.loc["A", "C"] == pytest.approx(STEP)
+    assert caplog.text.count("sample C: labels on more than one peak, left out: 1.HN") == 2
+    with pytest.raises(pk.DuplicateLabelError):
+        compare.assigned_csp(t, "A", ["C"], duplicates="error")

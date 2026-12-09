@@ -8,8 +8,11 @@ column        dtype     meaning
 ============  ========  =============================================================
 sample        str       name of the peak list (by default the file name without suffix)
 peak          Int64     peak number in the source list
-label         str/NA    normalised assignment, ``"<resid>.<atom>"`` such as ``"88.HN"``
+label         str/NA    normalised assignment, ``"<resid><state>.<atom>"`` such as ``"88.HN"``
+                        or ``"280b.HN"``
 resid         Int64     residue number (NA when unassigned); may be 0 or negative
+state         str/NA    minor-state letter after the residue number (``b`` in ``280b.hn``);
+                        NA for the major state (no letter, or ``a``)
 resname       str/NA    one-letter residue type, from the label (``W103``) or a sequence
 atom          str/NA    normalised proton atom name (`nmrtools.nomenclature`)
 ppm_h         float     proton shift
@@ -26,6 +29,9 @@ comment       str       comment field ("" if absent)
 ============  ========  =============================================================
 
 Peaks are matched between lists by ``label``, which comes from the proton-dimension label only.
+A minor state matches only the same state in other lists (``280b`` with ``280b``); it shares
+the residue number and type of the major state. Insertion codes (``52A`` in antibody numbering)
+are not supported: a letter after the residue number is always read as a state.
 """
 
 from __future__ import annotations
@@ -33,6 +39,7 @@ from __future__ import annotations
 import logging
 import re
 from collections.abc import Callable, Iterable, Mapping
+from typing import NamedTuple
 
 import numpy as np
 import pandas as pd
@@ -45,6 +52,10 @@ __all__ = [
     "concat",
     "coordinates",
     "format_label",
+    "LabelParts",
+    "DUPLICATE_POLICIES",
+    "DuplicateLabelError",
+    "duplicated_labels",
     "label_shifts",
     "make_table",
     "parse_label",
@@ -62,6 +73,7 @@ COLUMNS: tuple[str, ...] = (
     "peak",
     "label",
     "resid",
+    "state",
     "resname",
     "atom",
     "ppm_h",
@@ -81,6 +93,7 @@ _DTYPES: dict[str, str] = {
     "peak": "Int64",
     "label": "object",
     "resid": "Int64",
+    "state": "object",
     "resname": "object",
     "atom": "object",
     "ppm_h": "float64",
@@ -100,27 +113,54 @@ _DTYPES: dict[str, str] = {
 _RESIDUE = re.compile(r"^(?P<pre>.*?)(?P<num>-?\d+)(?P<post>.*)$")
 
 
-def split_label(text: object) -> tuple[str | None, int | None, str | None]:
-    """Split an assignment label into residue type, residue number and atom name as written.
+class LabelParts(NamedTuple):
+    """The parts of an assignment label as written (atom not yet normalised)."""
+
+    resname: str | None
+    resid: int | None
+    state: str | None
+    atom: str | None
+
+
+_EMPTY = LabelParts(None, None, None, None)
+
+
+def _state(letter: str) -> str | None:
+    """Normalised state letter: lower case, with ``a`` (the major state) and "" as None."""
+    s = letter.lower()
+    return None if s in ("", "a") else s
+
+
+def split_label(text: object) -> LabelParts:
+    """Split an assignment label into residue type, residue number, state and atom as written.
 
     The residue number is the first run of digits before the first ``.``, negative when a minus
     sign comes directly before it (``-3.hn``, ``M-1.HN``). Letters before the number are read as
     a one- or three-letter residue name (``W103``, ``Trp103``); other characters are ignored
-    (``\\`140.hn`` is residue 140). Returns ``(None, None, None)`` for an empty or unassigned
+    (``\\`140.hn`` is residue 140). A single letter right after the number, before the ``.``, is
+    a state (``280b.hn``: state ``b``; ``a`` is the major state). In a label without a ``.``,
+    what follows the number is the atom (``12N``). Returns all None for an empty or unassigned
     label (``""``, ``"?"``, ``".hn"``, ``"?-?"``).
     """
     if text is None or (isinstance(text, float) and np.isnan(text)):
-        return None, None, None
+        return _EMPTY
     s = str(text).strip().strip("{}").strip()
     if not s or s.startswith("?"):
-        return None, None, None
-    resi, _, atom = s.partition(".")
+        return _EMPTY
+    resi, dot, atom = s.partition(".")
     m = _RESIDUE.match(resi.strip())
     if m is None:
-        return None, None, None
+        return _EMPTY
     resname = residue_code(re.sub(r"[^A-Za-z]", "", m.group("pre")))
-    atom = atom.strip() or m.group("post").strip()
-    return resname, int(m.group("num")), atom
+    post = m.group("post").strip()
+    state = None
+    if dot:
+        if len(post) == 1 and post.isalpha():
+            state = _state(post)
+        atom = atom.strip()
+    else:
+        atom = post
+    return LabelParts(resname, int(m.group("num")), state, atom)
 
 
 def parse_label(
@@ -129,29 +169,31 @@ def parse_label(
     """Residue number and normalised atom name of a label (see `split_label` and
     `nmrtools.nomenclature.normalize_atom`). ``resname`` overrides a residue type in the label.
     A label without an atom part is the backbone amide."""
-    label_res, resid, atom = split_label(text)
-    if resid is None:
+    parts = split_label(text)
+    if parts.resid is None:
         return None, None
-    return resid, normalize_atom(atom, resname or label_res, nomenclature)
+    return parts.resid, normalize_atom(parts.atom, resname or parts.resname, nomenclature)
 
 
-def format_label(resid: int, atom: str) -> str:
-    """The normalised label for a residue number and atom name, such as ``"88.HN"``."""
-    return f"{int(resid)}.{atom}"
+def format_label(resid: int, atom: str, state: str | None = None) -> str:
+    """The normalised label, such as ``"88.HN"`` or, for state ``b``, ``"280b.HN"``."""
+    return f"{int(resid)}{state if isinstance(state, str) else ''}.{atom}"
 
 
 def _derive_labels(df: pd.DataFrame, nomenclature: str | None) -> pd.DataFrame:
-    """Fill ``resid``, ``resname``, ``atom`` and ``label`` from ``label_h_raw`` (and an existing
-    ``resname`` column, which takes precedence over a residue name in the label)."""
+    """Fill ``resid``, ``state``, ``resname``, ``atom`` and ``label`` from ``label_h_raw`` (and an
+    existing ``resname`` column, which takes precedence over a residue name in the label)."""
     raw = df["label_h_raw"] if "label_h_raw" in df.columns else pd.Series([""] * len(df))
     given = df["resname"] if "resname" in df.columns else pd.Series([None] * len(df))
-    resids, resnames, atoms = [], [], []
+    resids, states, resnames, atoms = [], [], [], []
     for text, res in zip(raw, given, strict=True):
-        label_res, resid, atom = split_label(text)
-        res = residue_code(res) if isinstance(res, str) else label_res
-        resids.append(resid)
-        resnames.append(res if resid is not None else None)
-        atoms.append(normalize_atom(atom, res, nomenclature) if resid is not None else None)
+        parts = split_label(text)
+        res = residue_code(res) if isinstance(res, str) else parts.resname
+        assigned = parts.resid is not None
+        resids.append(parts.resid)
+        states.append(parts.state)
+        resnames.append(res if assigned else None)
+        atoms.append(normalize_atom(parts.atom, res, nomenclature) if assigned else None)
     n_bare_e = sum(a == "E" for a in atoms)
     if n_bare_e:
         log.warning(
@@ -160,10 +202,12 @@ def _derive_labels(df: pd.DataFrame, nomenclature: str | None) -> pd.DataFrame:
             n_bare_e,
         )
     df["resid"] = resids
+    df["state"] = states
     df["resname"] = resnames
     df["atom"] = atoms
     df["label"] = [
-        format_label(r, a) if r is not None else None for r, a in zip(resids, atoms, strict=True)
+        format_label(r, a, st) if r is not None else None
+        for r, a, st in zip(resids, atoms, states, strict=True)
     ]
     return df
 
@@ -211,10 +255,10 @@ def renormalize(
         rows &= out["sample"].isin(set(samples))
     for i in out.index[rows]:
         atom = normalize_atom(
-            split_label(out.at[i, "label_h_raw"])[2], out.at[i, "resname"], nomenclature
+            split_label(out.at[i, "label_h_raw"]).atom, out.at[i, "resname"], nomenclature
         )
         out.at[i, "atom"] = atom
-        out.at[i, "label"] = format_label(out.at[i, "resid"], atom)
+        out.at[i, "label"] = format_label(out.at[i, "resid"], atom, out.at[i, "state"])
     return make_table(out)
 
 
@@ -257,9 +301,9 @@ def renumber(
     new = {i: _new(int(out.at[i, "resid"])) for i in out.index[rows]}
     for i, r in new.items():
         out.at[i, "resid"] = r
-        out.at[i, "label"] = format_label(r, out.at[i, "atom"])
+        out.at[i, "label"] = format_label(r, out.at[i, "atom"], out.at[i, "state"])
         out.at[i, "label_h_raw"] = _replace_number(out.at[i, "label_h_raw"], r)
-        if split_label(out.at[i, "label_x_raw"])[1] is not None:
+        if split_label(out.at[i, "label_x_raw"]).resid is not None:
             out.at[i, "label_x_raw"] = _replace_number(out.at[i, "label_x_raw"], r)
     log.info("renumbered %d labelled peaks", len(new))
     return make_table(out)
@@ -286,22 +330,47 @@ def sample_rows(table: pd.DataFrame, sample: str) -> pd.DataFrame:
     return rows
 
 
-def label_shifts(table: pd.DataFrame, sample: str) -> pd.DataFrame:
-    """Shifts of the labelled peaks of one sample, indexed by label.
+DUPLICATE_POLICIES = ("skip", "error")
 
-    When a label occurs more than once, the last peak is used (as the notebooks did) and a
-    warning is logged.
-    """
+
+class DuplicateLabelError(ValueError):
+    """A label is used by more than one peak in a list (with ``duplicates="error"``)."""
+
+
+def duplicated_labels(table: pd.DataFrame, sample: str) -> list[str]:
+    """Labels used by more than one peak in one sample."""
     rows = sample_rows(table, sample)
     rows = rows[rows["label"].notna()]
-    dup = rows["label"].duplicated(keep="last")
-    if dup.any():
-        log.warning(
-            "sample %s: labels used by more than one peak (the last is used): %s",
-            sample,
-            sorted(set(rows.loc[rows["label"].duplicated(keep=False), "label"])),
-        )
-    rows = rows[~dup]
+    return sorted(set(rows.loc[rows["label"].duplicated(keep=False), "label"]))
+
+
+def label_shifts(
+    table: pd.DataFrame, sample: str, duplicates: str = "skip", warn: bool = True
+) -> pd.DataFrame:
+    """Shifts of the labelled peaks of one sample, indexed by label.
+
+    A label used by more than one peak is ambiguous. ``duplicates`` says what to do:
+    ``"skip"`` (default) leaves the label out, logged as a warning when ``warn`` is set, and
+    ``"error"`` raises `DuplicateLabelError`. `nmrtools.checks.check_duplicate_labels` suggests
+    causes.
+    """
+    if duplicates not in DUPLICATE_POLICIES:
+        raise ValueError(f"duplicates must be one of {DUPLICATE_POLICIES}, not {duplicates!r}")
+    rows = sample_rows(table, sample)
+    rows = rows[rows["label"].notna()]
+    dup_labels = duplicated_labels(table, sample)
+    if dup_labels:
+        if duplicates == "error":
+            raise DuplicateLabelError(
+                f"sample {sample}: labels on more than one peak: {', '.join(dup_labels)}"
+            )
+        if warn:
+            log.warning(
+                "sample %s: labels on more than one peak, left out: %s",
+                sample,
+                ", ".join(dup_labels),
+            )
+        rows = rows[~rows["label"].isin(dup_labels)]
     return rows.set_index("label")[["peak", "resid", "ppm_h", "ppm_x"]]
 
 

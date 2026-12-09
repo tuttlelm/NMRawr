@@ -57,6 +57,8 @@ def assigned_csp(
     reference: str,
     samples: Sequence[str] | None = None,
     scale_x: float = DEFAULT_SCALE_X,
+    duplicates: str = "skip",
+    warn: bool = True,
 ) -> pd.DataFrame:
     """Per-label CSPs of each sample against a reference.
 
@@ -65,13 +67,17 @@ def assigned_csp(
     ``csp``. Labels absent from a sample have NaN shifts and CSP. Rows are sorted by sample
     (in the given order), then residue number, then label (descending, so ``HN`` comes before
     ``HE1``), as in the notebooks. The reference itself is left out of ``samples``.
+
+    A label used by more than one peak in a list is left out with a warning by default;
+    ``duplicates`` (``"skip"`` or ``"error"``) and ``warn`` are passed to
+    `nmrtools.peaks.label_shifts`.
     """
     names = [s for s in _sample_list(table, samples) if s != reference]
-    ref = pk.label_shifts(table, reference)
+    ref = pk.label_shifts(table, reference, duplicates, warn)
     ref = ref.reset_index().sort_values(["resid", "label"], ascending=[True, False])
     parts = []
     for s in names:
-        other = pk.label_shifts(table, s)
+        other = pk.label_shifts(table, s, duplicates, warn)
         part = pd.DataFrame(
             {
                 "reference": reference,
@@ -114,6 +120,7 @@ def csp_matrix(
     samples: Sequence[str] | None = None,
     scale_x: float = DEFAULT_SCALE_X,
     penalty: float = 0.0,
+    duplicates: str = "skip",
 ) -> pd.DataFrame:
     """Average assigned CSP for every (reference, sample) pair.
 
@@ -121,17 +128,18 @@ def csp_matrix(
     is ``(sum of CSPs + penalty * |n_ref - n_sample|) / max(n_ref, n_sample)``, where ``n`` is the
     number of distinct labels in each list (as in the notebooks: it penalises a difference in
     the number of labelled peaks, not labels missing from one list). NaN when the two lists
-    share no labels. The diagonal is 0.
+    share no labels. The diagonal is 0. Labels on more than one peak in a list are handled as
+    ``duplicates`` says (see `assigned_csp`), with one warning per list.
     """
     names = _sample_list(table, samples)
-    n_labels = {s: pk.label_shifts(table, s).shape[0] for s in names}
+    n_labels = {s: pk.label_shifts(table, s, duplicates).shape[0] for s in names}
     score = pd.DataFrame(np.nan, index=pd.Index(names, name="reference"), columns=names)
     for ref in names:
         score.loc[ref, ref] = 0.0
         if n_labels[ref] == 0:
             score.loc[ref, :] = np.nan
             continue
-        long = assigned_csp(table, ref, names, scale_x)
+        long = assigned_csp(table, ref, names, scale_x, duplicates, warn=False)
         for s, grp in long.groupby("sample", sort=False):
             vals = grp["csp"].dropna()
             if vals.empty:
