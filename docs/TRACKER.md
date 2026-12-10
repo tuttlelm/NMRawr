@@ -222,13 +222,15 @@ at every point where the hand peak lies on a picked peak):
 |---|---|---|
 | FimH temperature, from 298K (7 points, 149 residues) | 96.1% | 7 of 1038 (17 before doubt was carried along tracks) |
 | ABD1 + cAD titration, from free ABD1 (8 points, 75 residues) | 97.2% | |
-| FimH, assignment-free (tracks from the 261 peaks picked at 298K; scored by the hand labels of their starting peaks) | 96.8% (813 of 840) | 10 |
-| GCN4 cnAD + ABD1 titration, free to ratio 0.28 (9 points), at 0.28 | 72% (42 of 58) | 2 of 58 |
-| the same, at ratio 4.8 (hand peaks moved from the free list) | 95% | 1 |
-| nAD + ABD1, from free nAD (7 points, 88 residues) | 88.7% moved, 98.2% unmoved | 8 moved, 1 unmoved |
+| FimH, assignment-free (tracks from the 261 peaks picked at 298K; scored by the hand labels of their starting peaks) | 96.1% (96.8% before the cheapest round was kept) | 8 (10 before) |
+| GCN4 cnAD + ABD1 titration, free to ratio 0.28 (9 points), at 0.28 | 77.6% (45 of 58; 72% before) | 2 of 58 |
+| the same, at ratio 4.8 (hand peaks moved from the free list) | 97.5% (95% before) | 1 |
+| nAD + ABD1, from free nAD (7 points, 88 residues) | 88.7% moved, 98.2% unmoved | 4 moved (8 before), 1 unmoved |
 | nAD + ABD2 (8 points) | 89.8% moved, 95.4% unmoved | 8, 2 |
 | nAD + ABD3 (7 points) | 94.0% moved, 99.0% unmoved | 8, 0 |
 | nAD + ABD123 (7 points) | 91.3% moved, 96.0% unmoved | 13, 2 |
+
+(ABD2, ABD3 and ABD123 settle within 9 rounds, so keeping the cheapest round does not change them; "before" means before that change, Dec 2026.)
 
 Hand lists may hold peaks that were never moved from the previous list (owner, Dec 2026: "some
 peaks could have been left without moving and forward copying is possible"). A hand peak at
@@ -263,6 +265,18 @@ falls into a 6-round cycle at round 31 (13 tracks, all but one from unassigned p
 same score at 15 rounds; GCN4 never settles in 60 rounds: 25-35 of 116 tracks change every
 round, two thirds of the changes a peak passing between tracks, in the points after the jump
 in progress, and the confident errors at the end point go from 2 (15 rounds) to 4 (60).
+
+Where the rounds do not settle, the cheapest round is now kept (every round costed with the final
+progress and spread: path costs with anchors, the sharing cost, the cost of each point without a
+peak), and each link's confidence is multiplied by the fraction of the rounds after the first
+three that agree with it. Series that settle are unchanged. This removed about half of the
+wrong-but-confident links (nAD + ABD1 8 to 4, FimH assignment-free 10 to 8) without lowering
+agreement much. It does not make GCN4 independent of the round limit: between 15 and 30 rounds
+228 of 1044 links differ (36 with anchors), and 20 of them are confident in one of the two runs
+(10 with anchors at 30 rounds, 1 at 60). The rounds wander between arrangements that are each
+consistent in themselves, and a run can only doubt the arrangements it visits. Next step if
+needed: several runs from different starts, keeping the cheapest and doubting links that differ
+between them.
 
 Joining segments across the middle (tried on GCN4, Dec 2026, not adopted). Steps are small
 over points 0-4 (progress 0-0.18) and 6-8 (0.74-1) and large across point 5, so segments were

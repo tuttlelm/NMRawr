@@ -365,9 +365,12 @@ def track_series(
 
     # refine: re-link each point against predictions from all the others, using each re-linked
     # point at once (in order outward from the reference); stop when nothing changes or the
-    # links return to an earlier state
+    # links return to an earlier state. Every round is kept: where the rounds do not settle,
+    # the cheapest one is used and links that kept changing lose confidence.
     iterations = 0
     seen = {link.tobytes()}
+    rounds = [(link.copy(), X.copy())]
+    settled = False
     for iterations in range(1, max_iter + 1):
         if isinstance(progress, str) and progress == "shared":
             est = _estimate_progress(X, pred_sigma)
@@ -386,8 +389,10 @@ def track_series(
                 X[:, r] = np.where(np.isfinite(X[:, r]), X[:, r], seed_pos)
         changed = int((link != before).sum())
         log.debug("iteration %d: %d links changed, spread %.4f", iterations, changed, pred_sigma)
+        rounds.append((link.copy(), X.copy()))
         key = link.tobytes()
         if changed == 0:
+            settled = True
             break
         if key in seen:
             log.info("tracking: links repeat an earlier state after %d iterations", iterations)
@@ -395,12 +400,16 @@ def track_series(
         seen.add(key)
     else:
         log.warning("tracking did not settle in %d iterations", max_iter)
+    stability = np.ones(link.shape)
+    if not settled:
+        link, X, stability = _cheapest_round(rounds, g, pred_sigma, step, resolution, share_cost,
+                                             gap, anc)  # fmt: skip
 
     X, link, branch_conf = _offshoots(X, link, pts, g, pred_sigma, step, resolution, share_cost,
                                       fixed_links, anchors=anc)  # fmt: skip
     X, link, swap_conf = _swap_tests(X, link, g, pred_sigma, step, resolution, fixed_links, r,
                                      seed_pos, anchors=anc)  # fmt: skip
-    swap_conf = np.minimum(swap_conf, branch_conf)
+    swap_conf = np.minimum(np.minimum(swap_conf, branch_conf), stability)
     links = _build_links(
         X, link, g, step, pred_sigma, r, seed_pos, pts, tables, samples, labels, scale, gap,
         fixed_links, spectra, repick_threshold, anc,
@@ -409,6 +418,34 @@ def track_series(
     links = _carry_doubt(links, r)
     tracks = _summarise(links, X, g, labels, samples)
     return TrackResult(samples, g, links, tracks, pred_sigma, scale, iterations, resolution)
+
+
+def _total_cost(link, X, g, pred_sigma, step, resolution, share_cost, gap, anchors) -> float:
+    """The cost the rounds of refinement trade off: every track's path cost (with its anchors),
+    the sharing cost of each link on a shared peak, and the cost of each point without a peak."""
+    loose = _shared(link)
+    total = sum(_path_cost(X[k], loose[k], g, pred_sigma, step, resolution,
+                           _track_anchor(anchors, k)) for k in range(len(X)))  # fmt: skip
+    return float(total + share_cost * loose.sum() + _cost(gap) * (link < 0).sum())
+
+
+def _cheapest_round(rounds, g, pred_sigma, step, resolution, share_cost, gap, anchors):
+    """Where refinement does not settle (a cycle, or the round limit), the links of the
+    cheapest round (all costed with the final progress and spread), and per link the fraction
+    of the rounds after the first three that agree with it. The rounds wander between
+    arrangements that are each consistent in themselves (a link's own confidence is judged
+    within one), so a link that changes between them is in doubt."""
+    costs = [_total_cost(lk, xk, g, pred_sigma, step, resolution, share_cost, gap, anchors)
+             for lk, xk in rounds]  # fmt: skip
+    best = int(np.argmin(costs))
+    link, X = rounds[best][0].copy(), rounds[best][1].copy()
+    later = rounds[min(3, len(rounds) - 1):]
+    last = np.array([lk for lk, _ in later])
+    stability = (last == link[None]).mean(axis=0)
+    log.info("tracking: kept round %d of %d (cost %.1f; last round %.1f); %d links changed "
+             "within the last %d rounds", best, len(rounds) - 1, costs[best], costs[-1],
+             int((stability < 1).sum()), len(last))  # fmt: skip
+    return link, X, stability
 
 
 def _shared(link: np.ndarray) -> np.ndarray:
@@ -685,9 +722,11 @@ def _predict_loose(xk: np.ndarray, loose: np.ndarray, i: int, g: np.ndarray):
     firm = linked[~loose[linked]]
     if len(firm) < 2:
         return p, f, span
-    deg = 2 if len(firm) > 3 else 1
-    if np.ptp(g[firm]) == 0:
+    # a quadratic needs three distinct progress values (estimated progress can repeat a value)
+    distinct = len(np.unique(g[firm]))
+    if distinct < 2:
         return p, f, span
+    deg = 2 if len(firm) > 3 and distinct >= 3 else 1
     coef = [np.polyfit(g[firm], xk[firm, d], deg) for d in (0, 1)]
     q = np.array([np.polyval(c, g[i]) for c in coef])
     reach = float(np.min(np.abs(firm - i)))

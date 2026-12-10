@@ -15,7 +15,13 @@ from nmrtools import io
 from nmrtools import peaks as pk
 from nmrtools.picking import pick_peaks
 from nmrtools.spectrum import Axis, Spectrum
-from nmrtools.tracking import _carry_doubt, anchors_from_template, track_series
+from nmrtools.tracking import (
+    _carry_doubt,
+    _cheapest_round,
+    _total_cost,
+    anchors_from_template,
+    track_series,
+)
 
 DATA = Path(os.environ.get("NMRTOOLS_TESTDATA", "/data/tuttle/nmrdata"))
 FIMH = DATA / "FimH/10-24-20_15NLDK12_TempStudy/15NK12LD"
@@ -232,6 +238,24 @@ def test_anchors_from_template_uses_the_change_only():
     assert (a["spread"] == 0.02).all()
 
 
+def test_unsettled_rounds_keep_the_cheapest_and_doubt_what_flips():
+    # one track on a straight path; at point 2 the rounds alternate between its own peak and a
+    # peak off the path
+    g = np.linspace(0, 1, 4)
+    path = np.c_[8.0 + 0.1 * g, 24.0 + 0.1 * g]
+    good = path.copy()
+    bad = path.copy()
+    bad[2] += (0.03, 0.0)
+    link_good, link_bad = np.array([[0, 0, 0, 0]]), np.array([[0, 0, 1, 0]])
+    rounds = [(link_bad, bad[None]), (link_good, good[None])] * 4 + [(link_bad, bad[None])]
+    costs = [_total_cost(lk, xk, g, 0.002, 0.01, 0.02, 1.0, 15.0, None) for lk, xk in rounds]
+    assert costs[1] < costs[0]
+    link, X, stability = _cheapest_round(rounds, g, 0.002, 0.01, 0.02, 1.0, 15.0, None)
+    assert (link == link_good).all() and np.allclose(X, good[None])
+    # rounds 3-8 alternate: the flipping link is right in half of them, the others in all
+    np.testing.assert_allclose(stability, [[1.0, 1.0, 0.5, 1.0]])
+
+
 def test_window_must_match():
     rng = np.random.default_rng(5)
     starts, moves = _grid(5, rng)
@@ -331,8 +355,8 @@ def test_fimh_assignment_free():
     res.links["label"] = res.links["track"].map(label)
     others = [t for t in temps if t != "298K"]
     acc, confident_wrong = _score(res, picked, hand, others)
-    assert acc > 0.95  # 96.8% when written
-    assert confident_wrong < 15  # 10 when written
+    assert acc > 0.95  # 96.1% when written (96.8% before the cheapest round was kept)
+    assert confident_wrong < 12  # 8 when written (10 before)
 
 
 @pytest.mark.skipif(not (ABD1 / "abd1_cAD_1to5.xpk").exists(), reason="ABD1/cAD data not present")
@@ -417,12 +441,12 @@ def test_gcn4_cnad_titration():
     hand = {n: _hand(CNAD / f"hsqc/{n}.xpk", n) for n in listed}
     res = track_series(picked, names, names[0], seeds=hand[names[0]], spectra=spectra)
     acc, confident_wrong = _score(res, picked, hand, names[-1:], spectra)
-    assert acc > 0.68  # 72% when written (42 of 58 end-point peaks on a picked peak)
+    assert acc > 0.74  # 77.6% when written (45 of 58 end-point peaks on a picked peak)
     assert confident_wrong <= 4  # 2 when written: the disagreements are flagged
     # ratio 4.8: 45 of 116 hand peaks are where the free list has them; score the rest
     skip = _unmoved(hand, listed)
     acc, confident_wrong = _score(res, picked, hand, names[2:3], spectra, skip)
-    assert acc > 0.92  # 95% when written (the 45 left in place: all agree)
+    assert acc > 0.92  # 97.5% when written (the 45 left in place: all agree)
     assert confident_wrong <= 3  # 1 when written
 
 
@@ -452,7 +476,7 @@ def test_gcn4_cnad_with_anchors_from_the_halves():
     assert len(anchors) == 116  # 88 from nAD, 28 from cAD
     res = track_series(picked, names, names[0], seeds=seeds, spectra=spectra, anchors=anchors)
     acc, confident_wrong = _score(res, picked, hand, names[-1:], spectra)
-    assert acc > 0.78  # 81% when written (72% without anchors)
+    assert acc > 0.78  # 81% when written (77.6% without anchors)
     assert confident_wrong == 0  # 2 without anchors
 
 
@@ -469,6 +493,6 @@ def test_nad_abd1_titration():
     moved = {s: set(hand[s]["label"]) - unmoved[s] for s in names}
     acc, confident_wrong = _score(res, picked, hand, names[1:], spectra, unmoved)
     assert acc > 0.87  # 88.7% when written; the large disagreements are around 88-100
-    assert confident_wrong <= 10  # 8 when written
+    assert confident_wrong <= 7  # 4 when written (8 before the cheapest round was kept)
     acc, confident_wrong = _score(res, picked, hand, names[1:], spectra, moved)
     assert acc > 0.97  # 98.2% of the hand peaks left in place
