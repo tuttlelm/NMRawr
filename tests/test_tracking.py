@@ -256,6 +256,31 @@ def test_unsettled_rounds_keep_the_cheapest_and_doubt_what_flips():
     np.testing.assert_allclose(stability, [[1.0, 1.0, 0.5, 1.0]])
 
 
+def test_leftover_peaks_become_unlabelled_tracks():
+    rng = np.random.default_rng(5)
+    starts, moves = _grid(12, rng)
+    table, truth = _series(starts, moves)
+    seeds = _seeds(table, truth)
+    seeds = seeds[seeds["label"] != "12.HN"]  # residue 12 is not among the seeds
+    # one stray peak at a single point
+    stray = pk.make_table([{"sample": "p3", "peak": 99, "ppm_h": 6.5, "ppm_x": 100.0,
+                            "nucleus_x": "15N", "intensity": 1.0}])  # fmt: skip
+    res = track_series(pk.concat([table, stray]), SAMPLES, "p0", seeds=seeds)
+    left = res.links[res.links["source"] == "leftover"]
+    assert left["track"].nunique() == 1 and left["label"].isna().all()
+    assert len(left) == len(SAMPLES) and left["confidence"].isna().all()
+    assert all(int(row.peak) == truth[(11, row.point)] for row in left.itertuples())
+    assert res.tracks.set_index("track").loc[left["track"].iloc[0], "leftover"] == len(SAMPLES)
+    assert left["track"].iloc[0] == len(seeds)  # numbered after the seeded tracks
+    assert 99 not in set(res.links["peak"].dropna())  # a single stray peak is not a track
+    assert not res.peak_table()["track"].isin(left["track"]).any()
+    out = res.peak_table(include_leftover=True)
+    comments = out.loc[out["track"].isin(left["track"]), "comment"]
+    assert (comments == "leftover (not from a seed)").all()
+    off = track_series(pk.concat([table, stray]), SAMPLES, "p0", seeds=seeds, leftover=False)
+    assert "leftover" not in set(off.links["source"])
+
+
 def test_window_must_match():
     rng = np.random.default_rng(5)
     starts, moves = _grid(5, rng)

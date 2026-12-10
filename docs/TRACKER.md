@@ -217,6 +217,23 @@ without -> with: ABD1 + cAD 8 -> 5, 27 -> 37; nAD + ABD1 5 -> 3, 20 -> 33; FimH 
 Runs of 3 or more (fewer false alarms on FimH) miss 94. With fast movers on, 94 and 97 sit on
 unshared wrong peaks, which this check does not examine.
 
+Extended to every track (from each firm point outward, where the other path explains at least
+one leftover peak; tried Dec 2026, not adopted): with the lenient along/across metric correct
+links flagged rose to 351 on FimH and 172 on nAD for 4 confident errors caught; with the strict
+metric about 27 more flags for 1 more error, and it did not catch 94 or 97 with fast movers on.
+Leftover peaks are common (side chains, artefacts, peaks not in the hand lists), so a path
+through them often competes with a correct one.
+
+Leftover tracks (`leftover`, on by default): runs of peaks no seeded track claims, linked
+between neighbouring points (within twice the typical step or the resolution), at half the
+points or more (at least 3), become unlabelled tracks after the seeded ones (source
+"leftover", confidence not assessed); `peak_table` leaves them out unless asked. On nAD + ABD1
+35 such tracks (214 peaks), FimH 58 (341), ABD1 + cAD 43 (307); nearly all their peaks are not
+in the hand lists (side chains, artefacts, unlisted peaks). The few that are show where a
+residue's peaks went: ABD1 182 stays on a shared peak with confidence 0.92 while its own peaks
+from 1:1 on (7.319/117.30 to 7.316/117.11, as in the hand lists) form leftover track 115; nAD 98
+once.
+
 Fixed alongside: when extrapolating, a prediction used the two nearest points on one side
 even if the second was on a shared peak; now any shared point among those used switches to
 the track's unshared points (neutral to slightly better on every series).

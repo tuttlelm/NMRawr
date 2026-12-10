@@ -48,7 +48,7 @@ from nmrtools.spectrum import Spectrum
 log = logging.getLogger(__name__)
 
 _FORBID = 1e9
-SOURCES = ("picked", "cluster", "repicked", "placeholder", "gap", "fixed")
+SOURCES = ("picked", "cluster", "repicked", "placeholder", "gap", "fixed", "leftover")
 
 
 @dataclass
@@ -60,10 +60,14 @@ class TrackResult:
     - ``links``: one row per track and point: ``track``, ``label``, ``sample``, ``point``,
       ``peak`` (number of the picked peak, NA otherwise), ``ppm_h``, ``ppm_x`` (of the peak,
       or the prediction for placeholders and gaps), ``intensity``, ``source`` (picked,
-      cluster, repicked, placeholder, gap, fixed), ``cluster`` (number shared by the tracks on
+      cluster, repicked, placeholder, gap, fixed, leftover), ``cluster`` (number shared by the
+      tracks on
       one peak, NA if alone), ``confidence`` (the lowest link confidence from the reference out
       to this point: doubt is carried along the track), ``confidence_link`` (this link's
-      own), ``pred_h``, ``pred_x``.
+      own), ``pred_h``, ``pred_x``. Tracks after the seeded ones (``label`` empty, source
+      ``leftover``, confidence not assessed: NaN) are runs of peaks no seeded track claims,
+      linked between neighbouring points: side chains, residues missing from the seeds, a peak
+      appearing (slow exchange), or where a wrong track's peaks went.
     - ``tracks``: one row per track: ``track``, ``label``, counts per source, ``shift``
       (combined shift between the first and last points with a peak), ``curvature`` (largest
       sideways deviation from that line / shift), ``off_progress`` (largest departure of the
@@ -81,12 +85,17 @@ class TrackResult:
     iterations: int
     resolution: float
 
-    def peak_table(self, include_gaps: bool = False) -> pd.DataFrame:
+    def peak_table(
+        self, include_gaps: bool = False, include_leftover: bool = False
+    ) -> pd.DataFrame:
         """The links as a peak table, one sample per point: picked, re-picked and placeholder
-        peaks (gaps too if asked), with ``track``, ``source``, ``cluster`` and ``confidence``
-        as extra columns. Placeholders and re-picked peaks are numbered after the picked ones;
-        their ``comment`` says what they are."""
+        peaks (gaps and leftover tracks too if asked), with ``track``, ``source``, ``cluster``
+        and ``confidence`` as extra columns. Placeholders and re-picked peaks are numbered after
+        the picked ones; their ``comment`` says what they are."""
         rows = self.links
+        if not include_leftover:
+            leftover_tracks = set(self.links.loc[self.links["source"] == "leftover", "track"])
+            rows = rows[~rows["track"].isin(leftover_tracks)]
         if not include_gaps:
             rows = rows[rows["source"] != "gap"]
         out = []
@@ -97,7 +106,7 @@ class TrackResult:
             grp.loc[new, "peak"] = np.arange(start, start + int(new.sum()))
             grp["comment"] = grp["source"].map(
                 {"placeholder": "placeholder (no peak found)", "repicked": "re-picked",
-                 "gap": "gap"}).fillna("")  # fmt: skip
+                 "gap": "gap", "leftover": "leftover (not from a seed)"}).fillna("")  # fmt: skip
             out.append(grp)
         if not out:
             return pk.make_table([])
@@ -359,6 +368,8 @@ def track_series(
     anchor_spread: float = 0.03,
     fast_scale: float | str | None = None,
     doubt_shared: bool = True,
+    leftover: bool = True,
+    min_left: int | None = None,
 ) -> TrackResult:
     """Track peaks through a series.
 
@@ -398,6 +409,9 @@ def track_series(
     - ``doubt_shared``: lower the confidence of tracks held on a shared peak (or without one)
       while another path, through peaks no track explains, would continue them about as well
       (a binding residue leaving a static neighbour's peak); changes no link.
+    - ``leftover``: add tracks for runs of peaks no seeded track claims, linked between
+      neighbouring points (within twice the typical step or the resolution), at ``min_left``
+      or more points (default: half the series, at least 3); unlabelled, source "leftover".
     """
     samples = list(samples)
     if reference not in samples:
@@ -527,6 +541,17 @@ def track_series(
     )  # fmt: skip
     links["confidence"] = links["confidence"] * swap_conf[links["track"], links["point"]]
     links = _carry_doubt(links, r)
+    if leftover:
+        extra, X_left = _leftover_tracks(link, pts, tables, samples, step, resolution, k_n,
+                                         min_left)  # fmt: skip
+        if len(extra):
+            links = pd.concat([links, extra], ignore_index=True)
+            links["peak"] = links["peak"].astype("Int64")
+            links["cluster"] = links["cluster"].astype("Int64")
+            X = np.concatenate([X, X_left])
+            labels = list(labels) + [None] * len(X_left)
+            log.info("%d leftover tracks (unclaimed peaks at %d or more points)", len(X_left),
+                     min_left or max(3, (n + 1) // 2))  # fmt: skip
     tracks = _summarise(links, X, g, labels, samples)
     return TrackResult(samples, g, links, tracks, pred_sigma, scale, iterations, resolution)
 
@@ -901,6 +926,33 @@ def _best_other_path(k, a, pos0, seq, X, link, loose, pts, g, pred_sigma, step, 
         if best is None or cost < best:
             best = float(cost)
     return best
+
+
+def _leftover_tracks(link, pts, tables, samples, step, resolution, first_track, min_left):
+    """Runs of peaks no track claims, linked between neighbouring points, as extra tracks:
+    (link rows, positions tracks x points x 2)."""
+    n = link.shape[1]
+    need = min_left or max(3, (n + 1) // 2)
+    chains = [c for c in _orphan_chains(link, pts, reach=max(2 * step, 2 * resolution))
+              if len(c) >= need]  # fmt: skip
+    rows = []
+    X = np.full((len(chains), n, 2), np.nan)
+    for t, chain in enumerate(chains):
+        k = first_track + t
+        for i, s in enumerate(samples):
+            row = {"track": k, "label": None, "sample": s, "point": i, "pred_h": np.nan,
+                   "pred_x": np.nan, "cluster": pd.NA, "confidence": np.nan,
+                   "confidence_link": np.nan}  # fmt: skip
+            if i in chain:
+                tt = tables[i].iloc[chain[i]]
+                row.update(peak=int(tt["peak"]), ppm_h=tt["ppm_h"], ppm_x=tt["ppm_x"],
+                           intensity=tt["intensity"], source="leftover")  # fmt: skip
+                X[t, i] = pts[i][chain[i]]
+            else:
+                row.update(peak=pd.NA, ppm_h=np.nan, ppm_x=np.nan, intensity=np.nan,
+                           source="gap")  # fmt: skip
+            rows.append(row)
+    return pd.DataFrame(rows), X
 
 
 def _carry_doubt(links: pd.DataFrame, r: int) -> pd.DataFrame:
