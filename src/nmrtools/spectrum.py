@@ -19,6 +19,7 @@ from dataclasses import dataclass, field, replace
 
 import numpy as np
 
+from nmrtools.folding import fold_shift
 from nmrtools.peaks import normalize_nucleus
 
 log = logging.getLogger(__name__)
@@ -89,6 +90,22 @@ class Axis:
     def limits(self) -> tuple[float, float]:
         """(highest, lowest) shift of the points."""
         return float(self.ppm(0)), float(self.ppm(self.size - 1))
+
+    @property
+    def sw_ppm(self) -> float:
+        """Spectral width in ppm: the period with which peaks outside the window fold in."""
+        return self.sw / self.sf
+
+    @property
+    def top(self) -> float:
+        """Upper edge of the window (half a point above the first point); the window is
+        ``(top - sw_ppm, top]``."""
+        return float(self.ppm(-0.5))
+
+    def fold(self, ppm):
+        """Where true shifts appear in this window, and the folds: ``(observed, k)`` with
+        ``ppm = observed + k * sw_ppm`` (see `nmrtools.folding.fold_shift`)."""
+        return fold_shift(ppm, self.top, self.sw_ppm)
 
 
 @dataclass

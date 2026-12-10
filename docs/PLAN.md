@@ -105,7 +105,8 @@ belong to phase 4.
 
 Done: `spectrum` (`Spectrum`, `Axis`), `io.nmrview` (`.nv` and `.par`), `io.spectra`
 (`read_spectrum`; NMRPipe and Sparky `.ucsf` through nmrglue), `picking` (`estimate_noise`,
-`pick_peaks` for 2D 1H-X spectra), with tests (`tests/test_spectra.py`).
+`pick_peaks` for 2D 1H-X spectra), `folding`, with tests (`tests/test_spectra.py`,
+`tests/test_folding.py`).
 
 - **Array order** follows NMRPipe and nmrglue: the direct dimension is the last array axis, and
   `axes[i]` describes array axis `i`. Shift of point `i` (0-based):
@@ -136,10 +137,30 @@ Done: `spectrum` (`Spectrum`, `Axis`), `io.nmrview` (`.nv` and `.par`), `io.spec
   hand-picked FimH peak (152-154 per temperature, 200-220 picked) except five that were placed by
   hand on the shoulders of overlapped peaks; separating those needs fitting (phase 2 clusters).
 
-Next: peak picking in 13C-HSQCs (methyl and aromatic regions; their narrow 13C windows fold
-peaks, e.g. a 3.0/7.2 ppm peak in the cnAD/ABD1 CHSQC with a 3.4-38 ppm window, so folding has
-to be recorded or unfolded), checks on the titration spectra (fading peaks, lower thresholds),
-then the tracker.
+- **Folding** (`folding`). Narrow 13C windows are deliberate (methyl spectra), so folded peaks are
+  common: in the cnAD/ABD1 ratio 0.28 CHSQC (35 ppm window) 94 of the 212 peaks matched to the
+  full-width spectrum are folded (92 once, 2 twice), e.g. Lys CE at 42 ppm seen at 7 ppm and Thr
+  CB at 74 ppm seen at 4 ppm. Decisions (with the owner):
+  - Whether a peak is folded cannot be told from one spectrum, and is never guessed. The sign of
+    folded peaks depends on the experiment (constant-time CHSQCs give signs by the number of
+    attached carbons; that experiment is not the usual one) and is not used.
+  - Lists that carry assignments give true shifts; lists of bare positions (picked, or `.xpk`
+    without labels) give positions as seen, which may be folded.
+  - Peak tables record the window (`sw_x`, `top_x`; `.xpk` headers give `sw_x`) and the folds
+    (`fold_x`, NA when unknown). `ppm_x` is the true shift when the fold is set or the peak is
+    assigned. Folds are set by hand (`set_folds`, also one value for a whole list), from a
+    full-width list of the same sample when one exists (`folds_from_reference`; not routine),
+    or for assigned peaks from the window (`fill_folds`). The tracker will set them when it
+    carries assignments onto picked peaks.
+  - CSD and nearest-distance comparisons warn (`check_windows`) when the lists have different
+    windows and peaks of unknown fold, or when true shifts of one list lie outside the window of
+    a list with unknown folds.
+- **Water**: in that CHSQC 247 of 478 picks lie on the water line (1H 4.65-4.85 ppm, t1 noise).
+  `pick_peaks(exclude=...)` leaves such bands out; nothing is excluded by default, since the
+  water shift moves with temperature.
+
+Next: checks on the titration spectra (fading peaks, lower thresholds), possibly recognising
+t1-noise ridges instead of excluding bands by hand, then the tracker.
 
 ## Deliberate differences from the notebook code
 

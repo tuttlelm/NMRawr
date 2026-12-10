@@ -16,8 +16,12 @@ state         str/NA    minor-state letter after the residue number (``b`` in ``
 resname       str/NA    one-letter residue type, from the label (``W103``) or a sequence
 atom          str/NA    normalised proton atom name (`nmrtools.nomenclature`)
 ppm_h         float     proton shift
-ppm_x         float     heteronucleus shift (15N or 13C)
+ppm_x         float     heteronucleus shift (15N or 13C): the true shift when ``fold_x`` is set
+                        or the peak is assigned, else the position seen in the spectrum
 nucleus_x     str/NA    the heteronucleus, ``"15N"`` or ``"13C"`` (NA if the source does not say)
+sw_x          float     heteronucleus spectral width in ppm, the folding period (NaN if unknown)
+top_x         float     upper edge of the heteronucleus window in ppm (NaN if unknown)
+fold_x        Int64     folds: the peak appears at ``ppm_x - fold_x * sw_x``; NA if not known
 label_h_raw   str       proton-dimension label as written in the source (renumbered by
                         `renumber`)
 label_x_raw   str       heteronucleus-dimension label as written in the source (likewise)
@@ -28,6 +32,10 @@ intensity     float     peak height (NaN if absent)
 status        Int64     NMRViewJ ``stat`` field (NA if absent)
 comment       str       comment field ("" if absent)
 ============  ========  =============================================================
+
+Folding (`nmrtools.folding`): lists that carry assignments give true shifts; lists of bare
+positions (picked peaks) give positions as seen, which may be folded. A fold is never guessed: it
+is set by hand, from a full-width spectrum or from assignments.
 
 Peaks are matched between lists by ``label``, which comes from the proton-dimension label only.
 
@@ -89,6 +97,9 @@ COLUMNS: tuple[str, ...] = (
     "ppm_h",
     "ppm_x",
     "nucleus_x",
+    "sw_x",
+    "top_x",
+    "fold_x",
     "label_h_raw",
     "label_x_raw",
     "width_h",
@@ -110,6 +121,9 @@ _DTYPES: dict[str, str] = {
     "ppm_h": "float64",
     "ppm_x": "float64",
     "nucleus_x": "object",
+    "sw_x": "float64",
+    "top_x": "float64",
+    "fold_x": "Int64",
     "label_h_raw": "object",
     "label_x_raw": "object",
     "width_h": "float64",

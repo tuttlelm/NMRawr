@@ -151,6 +151,12 @@ def read_xpk_file(
     def _text(col: str) -> pd.Series:
         return raw[col] if col in raw.columns else pd.Series("", index=raw.index)
 
+    # the heteronucleus spectral width in ppm (the folding period), from the header
+    xi = dims.index(x)
+    sw_x = (header.sw[xi] / header.sf[xi]
+            if len(header.sw) == len(dims) and len(header.sf) == len(dims) and header.sf[xi]
+            else np.nan)  # fmt: skip
+
     table = pk.make_table(
         pd.DataFrame(
             {
@@ -159,6 +165,7 @@ def read_xpk_file(
                 "ppm_h": _num(f"{h}.P"),
                 "ppm_x": _num(f"{x}.P"),
                 "nucleus_x": pk.normalize_nucleus(x),
+                "sw_x": sw_x,
                 "label_h_raw": _text(f"{h}.L"),
                 "label_x_raw": _text(f"{x}.L"),
                 "width_h": _num(f"{h}.W"),

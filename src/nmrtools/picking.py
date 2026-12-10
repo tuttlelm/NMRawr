@@ -16,6 +16,7 @@ linearly between points.
 from __future__ import annotations
 
 import logging
+from collections.abc import Sequence
 from dataclasses import dataclass
 
 import numpy as np
@@ -136,6 +137,7 @@ def pick_peaks(
     sign: str = "positive",
     neighbourhood: int | tuple[int, ...] = 3,
     limits: dict[str, tuple[float, float]] | None = None,
+    exclude: dict[str, Sequence[tuple[float, float]]] | None = None,
 ) -> pd.DataFrame:
     """Pick peaks in a 2D 1H-X spectrum and return them as a peak table.
 
@@ -143,7 +145,13 @@ def pick_peaks(
     - ``noise``: a `NoiseEstimate`, a standard deviation, or None to estimate it.
     - ``sign``: ``"positive"``, ``"negative"`` or ``"both"``.
     - ``neighbourhood``: points (odd) along each axis within which a peak must be the maximum.
-    - ``limits``: shift ranges keyed by nucleus, e.g. ``{"1H": (6.0, 10.5)}``.
+    - ``limits``: shift ranges keyed by nucleus to pick in, e.g. ``{"1H": (6.0, 10.5)}``.
+    - ``exclude``: shift ranges keyed by nucleus to leave out, e.g. the water line and its t1
+      noise, ``{"1H": [(4.65, 4.85)]}``.
+
+    Positions are as seen in the spectrum (folded peaks are not unfolded); ``sw_x`` and
+    ``top_x`` record the heteronucleus window and ``fold_x`` is left unknown
+    (`nmrtools.folding`).
 
     The table has the usual peak-table columns (``intensity`` is the interpolated height, where
     NMRViewJ reports the value at the grid point,
@@ -197,6 +205,8 @@ def pick_peaks(
             "ppm_h": ah.ppm(idx_h),
             "ppm_x": ax.ppm(idx_x),
             "nucleus_x": ax.nucleus,
+            "sw_x": ax.sw_ppm,
+            "top_x": ax.top,
             "width_h": w_h,
             "width_x": w_x,
             "intensity": picked["height"].to_numpy(),
@@ -204,15 +214,21 @@ def pick_peaks(
             "label": "",
         }
     )
-    if limits:
-        keep = np.ones(len(table), bool)
-        for nucleus, (lo, hi) in limits.items():
-            col = "ppm_h" if nucleus == "1H" else "ppm_x" if nucleus == ax.nucleus else None
-            if col is None:
-                raise ValueError(f"no {nucleus} axis (axes are 1H and {ax.nucleus})")
-            lo, hi = min(lo, hi), max(lo, hi)
-            keep &= table[col].between(lo, hi).to_numpy()
-        table = table[keep]
+
+    def column(nucleus: str) -> str:
+        if nucleus == "1H":
+            return "ppm_h"
+        if nucleus == ax.nucleus:
+            return "ppm_x"
+        raise ValueError(f"no {nucleus} axis (axes are 1H and {ax.nucleus})")
+
+    keep = np.ones(len(table), bool)
+    for nucleus, (lo, hi) in (limits or {}).items():
+        keep &= table[column(nucleus)].between(min(lo, hi), max(lo, hi)).to_numpy()
+    for nucleus, ranges in (exclude or {}).items():
+        for lo, hi in ranges:
+            keep &= ~table[column(nucleus)].between(min(lo, hi), max(lo, hi)).to_numpy()
+    table = table[keep]
     table = table.sort_values("intensity", key=np.abs, ascending=False, kind="stable")
     table["peak"] = np.arange(1, len(table) + 1)
     log.info("%s: %d peaks above %g x noise (%.3g)", spectrum.name, len(table), threshold, sigma)

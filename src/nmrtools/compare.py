@@ -5,6 +5,8 @@ All distances use the combined shift ``sqrt(d_h**2 + (d_x / scale)**2)`` in ppm,
 divisor ``scale`` weights the heteronucleus against the proton. ``scale_x`` chooses it: by default
 from the lists' heteronucleus (15N 5, 13C 1), or a number, or a mapping per nucleus (see
 `nmrtools.peaks.resolve_scale`). Lists with different heteronuclei are not compared.
+Position-based comparisons (CSD, nearest distances) warn when folded peaks may sit at different
+places in the lists (`nmrtools.folding.check_windows`).
 
 - **CSP** (chemical shift perturbation) compares peaks with the same label.
 - **CSD** (chemical shift distance) needs no assignments: the peaks of two lists are paired
@@ -30,6 +32,7 @@ from scipy.optimize import linear_sum_assignment
 from scipy.spatial.distance import cdist
 
 from nmrtools import peaks as pk
+from nmrtools.folding import check_windows
 
 log = logging.getLogger(__name__)
 
@@ -214,6 +217,11 @@ def pair_peaks(
 ) -> Pairing:
     """Pair the peaks of two lists one-to-one, minimising the summed combined-shift distance."""
     scale = pk.resolve_scale(table, [reference, sample], scale_x)
+    check_windows(table, [reference, sample])
+    return _pair(table, reference, sample, scale)
+
+
+def _pair(table: pd.DataFrame, reference: str, sample: str, scale: float) -> Pairing:
     a, peaks_a = pk.coordinates(table, reference, scale)
     b, peaks_b = pk.coordinates(table, sample, scale)
     dist = cdist(a, b, metric="euclidean")
@@ -261,13 +269,14 @@ def csd_matrix(
     """
     names = _sample_list(table, samples)
     scale = pk.resolve_scale(table, names, scale_x)
+    check_windows(table, names)
     idx = pd.Index(names, name="reference")
     score = pd.DataFrame(np.nan, index=idx, columns=names)
     missing = pd.DataFrame(0, index=idx, columns=names)
     pairings: dict[tuple[str, str], Pairing] = {}
     for i, ref in enumerate(names):
         for s in names[i:]:
-            p = pair_peaks(table, ref, s, scale)
+            p = _pair(table, ref, s, scale)
             pairings[(ref, s)] = p
             pairings[(s, ref)] = p.swapped()
             score.loc[ref, s] = score.loc[s, ref] = p.score(penalty)
@@ -295,6 +304,7 @@ def peak_distances(
     The pairing is computed when not given.
     """
     scale = pk.resolve_scale(table, [reference, sample], scale_x)
+    check_windows(table, [reference, sample])
     rows = pk.sample_rows(table, reference)
     rows = rows[rows["ppm_h"].notna() & rows["ppm_x"].notna()]
     a, _ = pk.coordinates(table, reference, scale)
@@ -311,7 +321,7 @@ def peak_distances(
         }
     )
     if pairing is None:
-        pairing = pair_peaks(table, reference, sample, scale)
+        pairing = _pair(table, reference, sample, scale)
     partner = pairing.pairs.set_index("peak_ref")
     out["paired"] = out["peak"].map(partner["distance"]).astype(float)
     out["paired_peak"] = out["peak"].map(partner["peak"]).astype("Int64")
