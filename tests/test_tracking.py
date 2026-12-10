@@ -91,6 +91,15 @@ def test_uneven_progress_recovered():
     assert (res.links["confidence"] > 0.9).all()
 
 
+def test_given_progress_as_array():
+    rng = np.random.default_rng(1)
+    starts, moves = _grid(20, rng)
+    table, truth = _series(starts, moves)
+    res = track_series(table, SAMPLES, "p0", seeds=_seeds(table, truth), progress=G_TRUE * 2.0)
+    assert _accuracy(res, truth) == 1.0
+    np.testing.assert_allclose(res.progress, G_TRUE * 2.0)
+
+
 def test_reference_in_the_middle():
     rng = np.random.default_rng(2)
     starts, moves = _grid(30, rng)

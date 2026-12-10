@@ -240,6 +240,48 @@ settle within 15 rounds. Of its 16 disagreements with the hand list, 14 are flag
 0.1). The estimated progress (0, 0.02, 0.06, 0.14, 0.18, 0.46, 0.74, 0.84, 1) lags the
 ABD1:cnAD ratio, as weak binding would.
 
+Settling (Dec 2026): FimH from the 298K assignments settles in 8 rounds; FimH assignment-free
+falls into a 6-round cycle at round 31 (13 tracks, all but one from unassigned picks), with the
+same score at 15 rounds; GCN4 never settles in 60 rounds: 25-35 of 116 tracks change every
+round, two thirds of the changes a peak passing between tracks, in the points after the jump
+in progress, and the confident errors at the end point go from 2 (15 rounds) to 4 (60).
+
+Joining segments across the middle (tried on GCN4, Dec 2026, not adopted). Steps are small
+over points 0-4 (progress 0-0.18) and 6-8 (0.74-1) and large across point 5, so segments were
+tracked from each end (the far one from picked peaks, unlabelled) and joined by one assignment.
+Joined on a straight line in the shared progress: 27 of 58 end-point links right (current
+tracker 42). The correct joins fit that line badly (residuals 0.01-0.25 ppm against a
+prediction spread of 0.002), and each residue's own progress at point 4 ranges from about 0 to
+0.96 where the shared value is 0.18: in GCN4 the residues do not share one binding curve (more
+than one site or mode), so the shared progress predicts nothing across the jump. Joined on
+collinearity alone (each track its own progress): 2-3 right, since two short segments that
+hardly move fit some line whatever the pairing. With equal steps in place of the estimated
+progress, the current tracker gets 44 of 58 and stops in 13 rounds (estimated: 42, does not
+settle). What could still tell joins apart: intensity and line width along the segments, and
+the peaks of the middle point.
+
+Why (owner): cnAD is a fuzzy binder with several regions that bind the ABDs; Kds probably
+cluster by sequence region, and a two-state model may not fit. The 15 GCN4 tracks that agree
+with the end-point list and move more than 0.05 ppm bear this out: their own progress at each
+point (fraction of the way along their end-to-end line) groups by region (45-71 slow, about
+0.15 at point 4; 74-83 about 0.4; 105-112 nearly saturated by point 5; 122-131 about 0.3 at
+point 4 and 0.53 at point 5). Residues within 4 in sequence differ by 0.10 on average, residues
+further apart by 0.22. Paths are close to straight (largest sideways deviation mostly under
+0.1 of the length; 88 is 0.28), but some profiles are not monotonic (105 overshoots to 1.1, 88
+turns back), as more than two states would give. These are tracks the tracker already gets
+right, so they are the easier ones; 94, 96, 121 and 123 are not among them.
+
+The halves as templates (owner: nAD and cAD are the N- and C-terminal halves of cnAD, and their
+shifts resemble those of the whole). cAD + ABD1 (`titrations/cAD_ABD1`, 2009, free and 3x ABD1
+lists) against cnAD (free and ratio 0.28), 28 residues in all four lists: free shifts agree to
+0.011 ppm (median, after a 0.013 ppm 15N offset); the free-to-bound changes correlate in size
+(r = 0.99, cAD's 1.13 times larger), and 19 of the 24 that move more than 0.03 ppm point within
+30 degrees of each other. cnAD free + cAD change / 1.13 predicts the cnAD end position to 0.026
+ppm (median; 0.016-0.046 for the large movers 121-124, whose nearest other end-list peak is
+0.18-0.42 ppm away); the nearest end-list peak is the right residue for 21 of 28. So a related
+series can give a track an expected end position (an anchor with a spread), which is what the
+joining lacked.
+
 Known weaknesses, all where peaks overlap:
 
 - A track whose peak is a shoulder at the reference (no picked maximum) can start along a

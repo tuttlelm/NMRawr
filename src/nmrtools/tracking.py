@@ -363,7 +363,7 @@ def track_series(
     iterations = 0
     seen = {link.tobytes()}
     for iterations in range(1, max_iter + 1):
-        if progress == "shared":
+        if isinstance(progress, str) and progress == "shared":
             est = _estimate_progress(X, pred_sigma)
             if est is not None:
                 g = est
