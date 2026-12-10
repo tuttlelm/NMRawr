@@ -244,6 +244,31 @@ carry the picker's `ridge` flag, and `peak_table` adds it to the comment). Lefto
 nAD 35 (3 NH2 pairs, 7 ridge, 22 other), FimH 58 (15 pairs, 28 other), ABD1 43 (14 pairs, 15
 other); the "other" ones are where missing residues or a lost track's peaks would show.
 
+NHD isotopomers (D2O in the buffer): beside many NH2 peaks the picker takes a peak at the same
+1H, upfield in 15N (FimH: 103 of 192 NH2 peaks, -0.52 ppm, 0.15 of the intensity; nAD 24 of 42,
+-0.53, 0.03; ABD1 57 of 208, -0.57, 0.85, which is not the usual NHD ratio and is open). The two
+NHD peaks of one group look like an NH2 pair themselves, so they are found first: `kind` "NHD"
+(`pair`: the NH2 track) for a weaker leftover track at the same 1H (0.02 ppm), 0.4-0.8 ppm
+upfield of an NH2-region track. Now FimH 58 leftover tracks: 22 NH2, 17 NHD, 19 other; ABD1 43:
+26 NH2, 2 NHD (its upfield partners are not consistently weaker), 15 other; nAD 35: 4 NH2, 3
+NHD, 7 ridge, 21 other. A seeded link on such a peak (`nhd`; confidence at most 0.5 outward)
+must also be no stronger than twice the series' NHD/NH2 ratio: without that, FimH 114 (right
+at every point) sat 0.6-0.8 ppm upfield of an NH2 peak only 1.3-1.5 times stronger and was
+flagged; with it, no seeded link is flagged on these series.
+
+The samples are usually 5-10% D2O (owner), so an NHD peak should hold f/(1-f) = 0.05-0.11 of
+its NH2 peak's population. Heights per tagged NHD track do not keep to that: FimH 0.085-0.44
+(median about 0.16), nAD 0.023-0.028, ABD1 0.50 and 0.55, with another ABD1 partner at 0.95
+(dx -0.71, kept as NH2). The picked widths (half height) give no sign of narrower NHD lines,
+as the loss of the geminal proton might suggest. NHD/NH2 width ratios, median over tracks:
+FimH 0.89 in 1H and 1.22 in 15N, nAD 0.88 and 1.00, ABD1 0.98 and 1.01. Height × both widths
+gives about the height ratio: FimH 0.17, nAD 0.023, ABD1 0.51. Read as f/(1-f), that is about
+14%, 2% and 34% D2O. Overlap, exchange and the coarse 15N digitisation make the widths and
+heights rough. So the rule takes no ceiling from an assumed D2O content: the leftover tag needs
+only "weaker", and the backbone flag takes its limit from the series' own NHD tracks. ABD1's
+0.5 is still unexplained (more D2O in those samples, or not NHD). Its same-1H, -0.57 ppm
+geometry matches FimH's.
+
 Fixed alongside: when extrapolating, a prediction used the two nearest points on one side
 even if the second was on a shared peak; now any shared point among those used switches to
 the track's unshared points (neutral to slightly better on every series).

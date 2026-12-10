@@ -306,6 +306,32 @@ def test_leftover_side_chain_nh2_pairs_and_ridges():
     assert (out["comment"] == "leftover (not from a seed); possible t1 ridge").sum() == len(SAMPLES)
 
 
+def test_nhd_isotopomers_are_told_apart_from_nh2_pairs():
+    rng = np.random.default_rng(9)
+    starts, moves = _grid(10, rng)
+    # an NH2 pair and the NHD peak of each proton (same 1H, 0.55 ppm upfield in 15N, 0.15 of
+    # the intensity); a seeded "backbone" track is placed on the second NHD peak
+    extra = [[6.90, 112.0], [7.60, 112.02], [6.90, 111.45], [7.60, 111.47]]
+    starts = np.r_[starts, extra]
+    moves = np.r_[moves, [[0.01, 0.05]] * 4]
+    table, truth = _series(starts, moves)
+    for (k, i), peak in truth.items():
+        if k in (12, 13):
+            sel = (table["sample"] == SAMPLES[i]) & (table["peak"] == peak)
+            table.loc[sel, "intensity"] = 0.15
+    seeds = _seeds(table, truth)
+    seeds = seeds[(seeds["peak"] <= 10) | (seeds["peak"] == 14)]
+    res = track_series(table, SAMPLES, "p0", seeds=seeds)
+    tr = res.tracks.set_index("track")
+    left = tr[tr["leftover"] > 0]
+    assert sorted(left["kind"]) == ["NH2", "NH2", "NHD"]
+    nh2 = left.index[left["kind"] == "NH2"]
+    assert left.loc[left["kind"] == "NHD", "pair"].iloc[0] in set(nh2)  # the NHD's parent
+    on_nhd = res.links[res.links["label"] == "14.HN"]
+    assert on_nhd["nhd"].all() and (on_nhd["confidence"] <= 0.5).all()
+    assert not res.links.loc[res.links["label"] != "14.HN", "nhd"].any()
+
+
 def test_window_must_match():
     rng = np.random.default_rng(5)
     starts, moves = _grid(5, rng)

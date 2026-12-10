@@ -65,7 +65,8 @@ class TrackResult:
       one peak, NA if alone), ``confidence`` (the lowest link confidence from the reference out
       to this point: doubt is carried along the track), ``confidence_link`` (this link's
       own), ``pred_h``, ``pred_x``, ``ridge`` (the picker flagged the peak as a possible t1
-      ridge). Tracks after the seeded ones (``label`` empty, source
+      ridge), ``nhd`` (the peak looks like the NHD isotopomer of a side-chain NH2: confidence
+      at most 0.5 from there outward). Tracks after the seeded ones (``label`` empty, source
       ``leftover``, confidence not assessed: NaN) are runs of peaks no seeded track claims,
       linked between neighbouring points: side chains, residues missing from the seeds, a peak
       appearing (slow exchange), or where a wrong track's peaks went.
@@ -562,6 +563,7 @@ def track_series(
     links["ridge"] = _ridge_flags(links, tables, samples)
     tracks = _summarise(links, X, g, labels, samples)
     tracks = _leftover_kinds(tracks, links, scale)
+    links = _nhd_doubt(links, tracks, r)
     return TrackResult(samples, g, links, tracks, pred_sigma, scale, iterations, resolution)
 
 
@@ -977,34 +979,70 @@ def _ridge_flags(links: pd.DataFrame, tables, samples) -> pd.Series:
                      index=links.index, dtype=bool)  # fmt: skip
 
 
-# side-chain NH2 (Asn, Gln): two protons on one nitrogen
+# side-chain NH2 (Asn, Gln): two protons on one nitrogen. Assumed windows, not fitted: the
+# region, the largest 15N difference of the two protons' peaks, their 1H separation (ABD1 + cAD
+# same-15N leftover pairs: mostly 0.56-0.80 ppm; FimH more spread)
 _NH2_N, _NH2_H, _NH2_SAME_N, _NH2_DH = (104.0, 118.0), (6.3, 8.2), 0.15, (0.3, 1.2)
+# NHD isotopomer (D2O in the buffer): the peak of an NH2 proton whose partner is D, at the same
+# 1H and upfield in 15N (FimH: -0.52 ppm, ABD1 -0.57, nAD -0.53), weaker
+_NHD_H, _NHD_DX = 0.02, (-0.8, -0.4)
 
 
 def _leftover_kinds(tracks: pd.DataFrame, links: pd.DataFrame, scale: float) -> pd.DataFrame:
     """``kind`` and ``pair`` for leftover tracks: "NH2" for two tracks that look like one
     side-chain NH2 (Asn/Gln) through the series (same 15N within 0.15 ppm, 1H 0.3-1.2 ppm
     apart, in the NH2 region, at three quarters or more of the points where both have a peak;
-    paired one to one, closest 15N first), with ``pair`` the other track; "ridge" for one whose
-    peaks are mostly flagged as possible t1 ridges by the picker."""
+    paired one to one, closest 15N first), with ``pair`` the other track; "NHD" for one that
+    follows an NH2-region track at the same 1H (within 0.02 ppm), 0.4-0.8 ppm upfield in 15N
+    and weaker (the isotopomer with the other proton replaced by D), with ``pair`` that track
+    (found first, so two NHD peaks of one group are not taken for an NH2 pair); "ridge" for
+    one whose peaks are mostly flagged as possible t1 ridges by the picker."""
     tracks = tracks.copy()
     tracks["kind"] = ""
     tracks["pair"] = pd.array([pd.NA] * len(tracks), dtype="Int64")
     left = links[links["source"] == "leftover"]
     if left.empty:
         return tracks
-    pos = {t: g.set_index("point")[["ppm_h", "ppm_x"]] for t, g in left.groupby("track")}
+    pos = {t: g.set_index("point")[["ppm_h", "ppm_x", "intensity"]]
+           for t, g in left.groupby("track")}  # fmt: skip
     if "ridge" in left.columns:
         ridge = left.groupby("track")["ridge"].mean()
         for t, frac in ridge.items():
             if frac > 0.5:
                 tracks.loc[tracks["track"] == t, "kind"] = "ridge"
+    def region(t):
+        q = pos[t]
+        return (q["ppm_x"].between(*_NH2_N) & q["ppm_h"].between(*_NH2_H)).mean() > 0.5
+
+    # NHD: a weaker track at the same 1H, upfield in 15N, of an NH2-region track
+    nhd = []
+    for b, pb in pos.items():
+        for a, pa in pos.items():
+            if a == b or not region(a):
+                continue
+            common = pa.index.intersection(pb.index)
+            if len(common) < 3:
+                continue
+            dh = (pb.loc[common, "ppm_h"] - pa.loc[common, "ppm_h"]).abs()
+            dx = pb.loc[common, "ppm_x"] - pa.loc[common, "ppm_x"]
+            weaker = pb.loc[common, "intensity"].abs() < pa.loc[common, "intensity"].abs()
+            ok = (dh < _NHD_H) & dx.between(*_NHD_DX) & weaker
+            if ok.mean() >= 0.75:
+                nhd.append((abs(float(dx.median()) - np.mean(_NHD_DX)), b, a))
+    is_nhd, parents = set(), set()
+    for _, b, a in sorted(nhd):
+        if b in is_nhd or b in parents or a in is_nhd or a in parents:
+            continue
+        is_nhd.add(b)
+        parents.add(a)
+        sel = tracks["track"] == b
+        tracks.loc[sel, "kind"] = "NHD"
+        tracks.loc[sel, "pair"] = a
     cands = []
-    ids = sorted(pos)
+    ids = sorted(t for t in pos if t not in is_nhd)
     for a_i, a in enumerate(ids):
         pa = pos[a]
-        in_region = pa["ppm_x"].between(*_NH2_N) & pa["ppm_h"].between(*_NH2_H)
-        if in_region.mean() <= 0.5:
+        if not region(a):
             continue
         for b in ids[a_i + 1 :]:
             pb = pos[b]
@@ -1026,6 +1064,53 @@ def _leftover_kinds(tracks: pd.DataFrame, links: pd.DataFrame, scale: float) -> 
             tracks.loc[sel, "kind"] = "NH2"
             tracks.loc[sel, "pair"] = other
     return tracks
+
+
+def _nhd_doubt(links: pd.DataFrame, tracks: pd.DataFrame, r: int, cap: float = 0.5) -> pd.DataFrame:
+    """Seeded links on a peak that looks like the NHD isotopomer of a side-chain NH2 (same 1H
+    within 0.02 ppm as a peak of an "NH2" leftover track at that point, 0.4-0.8 ppm upfield in
+    15N, and no stronger than twice the series' own NHD/NH2 intensity ratio, from its "NHD"
+    tracks; none without them): ``nhd`` True, and confidence at most ``cap`` there and outward
+    from the reference (the track may have followed a side chain's minor peak). The ratio
+    keeps backbone peaks that merely sit there out (FimH 114: under an NH2 peak only 1.3-1.5
+    times stronger, where FimH's NHD peaks are 0.15 of theirs)."""
+    links = links.copy()
+    links["nhd"] = False
+    nh2 = set(tracks.loc[tracks["kind"] == "NH2", "track"])
+    pairs = tracks[tracks["kind"] == "NHD"]
+    if not nh2 or pairs.empty:
+        return links
+    inten = links.set_index(["track", "point"])["intensity"].abs()
+    ratios = []
+    for t, parent in zip(pairs["track"], pairs["pair"], strict=True):
+        a, b = inten.xs(int(t), level="track"), inten.xs(int(parent), level="track")
+        q = (a / b).replace([np.inf, -np.inf], np.nan).dropna()
+        ratios.extend(q.tolist())
+    if not ratios:
+        return links
+    limit = 2.0 * float(np.median(ratios))
+    parent = links[links["track"].isin(nh2) & links["peak"].notna()]
+    seeded = links["label"].notna() & links["peak"].notna()
+    for i, grp in parent.groupby("point"):
+        sel = seeded & (links["point"] == i)
+        if not sel.any():
+            continue
+        h, x = links.loc[sel, "ppm_h"].to_numpy(), links.loc[sel, "ppm_x"].to_numpy()
+        amp = links.loc[sel, "intensity"].abs().to_numpy()
+        hit = np.zeros(len(h), bool)
+        for q in grp.itertuples():
+            dx = x - q.ppm_x
+            hit |= ((np.abs(h - q.ppm_h) < _NHD_H) & (dx >= _NHD_DX[0]) & (dx <= _NHD_DX[1])
+                    & (amp < limit * abs(q.intensity)))  # fmt: skip
+        links.loc[links.index[sel][hit], "nhd"] = True
+    for k in links.loc[links["nhd"], "track"].unique():
+        rows = links[links["track"] == k].sort_values("point")
+        pts_hit = rows.loc[rows["nhd"], "point"]
+        for i in pts_hit:
+            outward = rows["point"] >= i if i >= r else rows["point"] <= i
+            idx = rows.index[outward.to_numpy()]
+            links.loc[idx, "confidence"] = np.minimum(links.loc[idx, "confidence"], cap)
+    return links
 
 
 def _carry_doubt(links: pd.DataFrame, r: int) -> pd.DataFrame:
