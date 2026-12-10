@@ -80,9 +80,11 @@ in the middle of a series and come back.
    data (another spectrum, a 3D); the tracker keeps a position given that way. The owner's hand
    lists hold such placeholders too, sometimes with a comment, but comments in input lists are
    not trusted to be current and are not used to recognise them.
+   Design: `docs/TRACKER.md`.
 3. **GUI**: spectrum overlay with tracks, list of flagged links, fixing links by clicking,
    `.xpk` in and out.
-4. **Fits**: binding curves, relaxation (T1/T2) and HDX-NMR fits, pairing for slow exchange.
+4. **Fits**: binding curves, pH titrations (pKa), relaxation (T1/T2) and HDX-NMR fits, pairing
+   for slow exchange.
 
 ## Phase 0 status
 

@@ -1,0 +1,182 @@
+# Tracker design (phase 2)
+
+For review before implementation. Decisions already taken are in `PLAN.md` (phase 2, gaps);
+this document is the design that follows from them.
+
+## What it does
+
+Given a series of 2D spectra in order (a titration, a temperature series), the tracker links
+peaks into **tracks**, one per resonance, through the whole series. A track has, at every
+point, a position and a height, and how it got them: a picked peak, a peak found by re-picking
+near the prediction, a peak shared with other tracks (cluster), or a placeholder (no signal).
+Every link has a confidence. Assignments, when a list at one point carries them, travel along
+the tracks. Output: one peak table per spectrum, with the track number, the flags and the
+confidence, writable as `.xpk`.
+
+## What the data say
+
+Checked on the owner's hand-assigned series before designing:
+
+- **ABD1 + cAD titration** (8 points, 75 residues, assigned at every point): the 47 residues
+  that move more than 0.05 ppm share one progress curve. Projected on its own free-to-bound
+  line, each residue is 20%, 38%, 69%, 87%, 96%, 99% of the way at the successive points, with
+  an interquartile spread of about 0.03, as one binding curve predicts. Paths are straight: the
+  largest sideways deviation is a median 5% of the total shift (90th percentile 11%). Steps are
+  uneven (the largest is between the third and fourth points).
+- **FimH temperature series** (7 temperatures, 149 residues assigned at all): shifts are linear in
+  temperature (median residual from a line in 1H 0.003 ppm), but 15% of the steps from one
+  temperature to the next are longer than half the distance to the nearest other peak. Linking
+  each spectrum to the next by proximity alone makes errors there; a model fitted to the whole
+  series does not.
+
+## Model
+
+Two parts: a **progress** shared by all tracks, and a **local** prediction of each track from its
+own neighbouring points. A straight line through the whole series is not assumed.
+
+- **Progress** `g(i)` at point `i`: how far along its path each peak should be at each point,
+  which matters because steps are uneven (in ABD1 + cAD the largest step is between the third
+  and fourth points). Two kinds:
+  - **shared, estimated** (the default for a ligand titration): the fraction bound, common to all
+    tracks of a single binding event, estimated robustly from the tracks that move most. Only
+    the order of the points is needed.
+  - **the series variable itself** (temperature, pH, or given concentrations): used as `g`
+    directly. This is the choice for pH series, where each titrating group follows its own
+    curve with its own pKa, so no single progress is shared; local interpolation in pH needs only
+    that the steps are small. Temperature series can use either.
+- **Series values** per spectrum (temperature, pH, protein and ligand concentrations) come from
+  the user or from NMRViewJ `.par` properties (`protcon`, `ligcon`). What is needed depends on
+  the analysis (decided with the owner):
+
+  | analysis | needs |
+  |---|---|
+  | tracking and CSPs | the order of the points only |
+  | intensities | protein concentration (dilution); taken as constant, with a note, when not given |
+  | binding (Kd) fits | protein and ligand concentrations (required) |
+  | temperature coefficients | temperatures (required) |
+  | pH titrations (pKa fits) | pH values (required) |
+- **Prediction** of track `k` at point `i`: interpolation in `g` between the track's nearest
+  linked points before and after `i`; at the ends of the series, extrapolation from the last
+  two points. Paths may curve: only the stretch between neighbouring points is taken as
+  straight, which holds for small steps. Leave-one-out on the hand-assigned series (each interior
+  point predicted from the others):
+
+  | series | model | median error | 90th percentile | error > half the distance to the nearest other peak |
+  |---|---|---|---|---|
+  | ABD1 + cAD | one line per track | 0.0030 | 0.0105 | 2.4% |
+  | ABD1 + cAD | interpolation between neighbours | 0.0028 | 0.0075 | 1.3% |
+  | ABD1 + cAD | local quadratic (4 nearest points) | 0.0035 | 0.0108 | 2.0% |
+  | FimH | one line per track | 0.0032 | 0.0106 | 9.0% |
+  | FimH | interpolation between neighbours | 0.0019 | 0.0061 | 8.1% |
+  | FimH | local quadratic (4 nearest points) | 0.0018 | 0.0064 | 8.1% |
+
+  (combined shift in ppm, 15N / 5). Interpolation is the default; a quadratic gains nothing on
+  these series. The remaining FimH cases are crowding, not curvature: predictions good to about
+  0.002 ppm in places where peaks are closer than that, which is the cluster case below.
+- **Line through the whole track**: used only to start (the first links) and as a diagnostic.
+  Each track reports its curvature (largest sideways deviation from the end-to-end line,
+  relative to the total shift) and how far its own progress departs from the shared one (a
+  second binding site, a multi-state system). Such tracks are flagged, not forced: prediction is
+  local in any case. Where a curved track has large steps or a long gap, the interpolated
+  prediction is less certain, and its search radius and confidence take that into account
+  (the uncertainty grows with the distance in `g` to the nearest linked points).
+
+Positions are modelled as true shifts and folded into each spectrum's window when predicting
+(`nmrtools.folding`), so a peak that moves across the window edge is followed, and series
+whose spectra have different windows work. Linking a picked peak to an assigned track sets its
+fold.
+
+## Algorithm
+
+All spectra take part at every step; no spectrum is linked only from its neighbour.
+
+1. **Pick** every spectrum at a series threshold (default 5 x noise; 3 x near predictions in step
+   7; both starting points to be tuned on the tests), excluding bands the user
+   names (water).
+2. **Seed** tracks from a reference point: the assigned list when there is one (at any point
+   of the series, not necessarily the first), else the picked peaks of the chosen reference
+   spectrum. Assigned peaks closer than the resolution (about a line width), or several labels
+   on one picked maximum, start as one **cluster**.
+3. **Initial links**: optimal one-to-one pairing between neighbouring spectra (the CSD pairing,
+   `compare.pair_peaks`), outward from the reference, with a distance cut-off so that far pairs
+   are left unlinked rather than forced.
+4. **Fit** the progress `g` from the links (and each track's end-to-end line, for the
+   diagnostics).
+5. **Re-link** every spectrum against the predictions of all tracks: one optimal assignment of
+   picked peaks to tracks per spectrum (Hungarian), with costs from the distance to the
+   prediction scaled by the spread of the fits, an option "no peak" for each track (cost of a
+   gap), and an option "new track" for each peak. Because the predictions come from the whole
+   series, this uses the points before and after, not just the previous one.
+6. Repeat 4-5 until the links stop changing (a few rounds).
+7. **Re-pick near predictions**: a track with no peak at a point is searched for a local
+   maximum within a small radius of its prediction, down to a lower threshold (default 3 x
+   noise). At 3 x noise a whole spectrum has hundreds of noise maxima, but a small window around
+   a prediction holds few, and the result is marked re-picked with its lower confidence.
+8. **Placeholders**: still nothing found, the track gets a placeholder at the prediction with
+   the spectrum's value there (noise level), as decided.
+9. **New tracks**: picked peaks left over that persist over several points form tracks of their
+   own (peaks that appear: the bound state in slow exchange, a peak leaving a cluster when the
+   cluster was not known, peaks above threshold only part of the way). Seen in only one or two
+   spectra, they are listed as unlinked.
+
+## Clusters (overlap)
+
+As in FuDA, overlapped resonances are handled as a group. At each point, tracks whose
+predictions lie within the resolution of each other form a cluster, and the cluster as a whole
+is assigned one picked peak (step 5 assigns clusters, not single tracks). Members keep their own
+predicted positions; the shared peak gives the cluster's position and height. When the
+predictions separate beyond the resolution, the cluster splits and each member needs its own
+peak (a branch); when they converge, tracks merge into a cluster. In the ABD1/cAD lists this
+covers 226, 227 and 236 on one maximum from the 1:2 point on, and the pairs 182/189 and
+173/217.
+
+Separating the heights of a cluster's members (for intensity analysis) needs line-shape
+fitting, which is not part of this phase: a cluster's height is reported for all of its
+members, flagged.
+
+## Confidence
+
+Per link, the probability of the chosen option among the alternatives near the prediction:
+each candidate peak, and "no peak", is scored by a Gaussian likelihood of its distance from the
+prediction (spread estimated from all tracks, widened with the distance in `g` to the track's
+nearest linked points), and the scores are normalised. A link is
+uncertain when another peak is almost as likely, or when "no peak" is. Lowered for re-picked
+peaks (by their signal-to-noise) and for tracks flagged as not fitting the shared progress.
+User-confirmed links have confidence 1 and are kept fixed in later refits. Optionally, hand
+lists at some points of the series are taken the same way: their peaks fix the links of the
+tracks they carry at those points (by label, or by position for unlabelled peaks). The GUI lists
+links below a threshold for checking.
+
+## Exchange regimes
+
+- **Fast**: the model above.
+- **Intermediate**: peaks broaden and may vanish mid-series and return; interpolation across the
+  gap, between the points where the peak is seen, predicts where it returns, re-picking looks there at a lower threshold, and placeholders
+  fill what remains.
+- **Slow**: the free peak fades in place while the bound peak grows elsewhere. The tracker gives
+  a fading track (placeholders once gone) and a new track that appears; pairing the two (from
+  the opposite intensity changes) is phase 4, as planned.
+
+## Output
+
+One peak table per spectrum (the usual columns, `sample` = spectrum name), plus:
+`track` (track number), `cluster` (cluster number or NA), `source` (picked / re-picked /
+cluster / placeholder / user), `confidence`, and flags on the track (`off_progress`,
+`curved`). Labels from the seeding list travel with their tracks. `.xpk` output marks
+placeholders and re-picked peaks in the comment field. A track summary table gives each track's
+end points, total shift, curvature and departure from the shared progress; the progress `g` is returned with it (the input to
+the binding fit in phase 4).
+
+## Tests
+
+1. **FimH temperature**, carrying the 298K assignments through the picked spectra: labels at the
+   other six temperatures against the hand assignments (target: all links that the hand lists
+   make between picked peaks; every error with lower confidence than the median).
+2. **FimH, assignment-free**: tracks from picked peaks only, compared with the hand tracks.
+3. **ABD1 + cAD titration** (hand lists at all 8 points): clusters (226/227/236), the fading peak
+   234 (placeholders from 1:1 on), the peaks without signal (175, 196), and the shared progress
+   against the values above.
+4. **GCN4 cnAD + ABD1** (`titrations/GCN4_ABD1/hsqc`, assigned at both ends, ratio Inf and
+   0.28): assignments carried from free to the last point against the hand list there.
+5. Synthetic series: crossing tracks, a track crossing the window edge (folding), a peak that
+   vanishes and returns.
