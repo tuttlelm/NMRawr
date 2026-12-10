@@ -157,6 +157,12 @@ def _predict(xk: np.ndarray, i: int, g: np.ndarray) -> tuple[np.ndarray, float, 
     where not linked), an uncertainty factor (in units of the prediction spread; negative: in
     units of the typical step, when the track has a single point) and the local span (distance
     between the points the prediction comes from, which scales the error of curved paths)."""
+    p, f, span, _ = _predict_along(xk, i, g)
+    return p, f, span
+
+
+def _predict_along(xk: np.ndarray, i: int, g: np.ndarray):
+    """`_predict`, and the unit direction of the local path (None where it does not move)."""
     linked = np.nonzero(np.isfinite(xk[:, 0]))[0]
     linked = linked[linked != i]
     before = linked[linked < i]
@@ -166,21 +172,28 @@ def _predict(xk: np.ndarray, i: int, g: np.ndarray) -> tuple[np.ndarray, float, 
         span = g[a] - g[b]
         w = 0.5 if span == 0 else (g[i] - g[b]) / span
         factor = 1.0 + 0.5 * max(0, (a - b) - 2)
-        return xk[b] + w * (xk[a] - xk[b]), factor, float(np.linalg.norm(xk[a] - xk[b]))
+        v = xk[a] - xk[b]
+        dist = float(np.linalg.norm(v))
+        return xk[b] + w * v, factor, dist, (v / dist if dist > 0 else None)
     side = before[::-1] if len(before) else after
     if len(side) >= 2:
         p, q = side[0], side[1]
         span = g[p] - g[q]
         w = 0.0 if span == 0 else (g[i] - g[p]) / span
         move = xk[p] - xk[q]
-        return xk[p] + w * move, 1.5 + 0.5 * (abs(i - p) - 1), float(np.linalg.norm(w * move))
+        dist = float(np.linalg.norm(move))
+        return (xk[p] + w * move, 1.5 + 0.5 * (abs(i - p) - 1), float(abs(w) * dist),
+                (move / dist if dist > 0 else None))  # fmt: skip
     if len(side) == 1:
-        return xk[side[0]].copy(), -abs(i - side[0]), 0.0
-    return np.array([np.nan, np.nan]), np.nan, 0.0
+        return xk[side[0]].copy(), -abs(i - side[0]), 0.0, None
+    return np.array([np.nan, np.nan]), np.nan, 0.0, None
 
 
 # error of the local prediction grows with the distance a track moves between its neighbours
 _CURVE = 0.05
+# in the doubt check for shared tracks, a residue may lead or lag the shared progress along its
+# own path by this fraction of the local span (its own binding curve); across it, only the spread
+_OWN = 0.5
 # heavy-tailed link likelihood: a fraction _TAIL of links is _WIDE times less precise
 _TAIL, _WIDE = 0.1, 5.0
 # fast movers: weight of the broad component whose width is the series' large end-to-end move
@@ -345,6 +358,7 @@ def track_series(
     anchors: pd.DataFrame | None = None,
     anchor_spread: float = 0.03,
     fast_scale: float | str | None = None,
+    doubt_shared: bool = True,
 ) -> TrackResult:
     """Track peaks through a series.
 
@@ -381,6 +395,9 @@ def track_series(
       are not held on a static neighbour's peak or left without one. For titrations with
       binding regions (it helped ABD1 + cAD, nAD + ABD1 and cnAD with anchors); not for series
       where every residue moves a little and evenly (FimH temperature: slightly worse).
+    - ``doubt_shared``: lower the confidence of tracks held on a shared peak (or without one)
+      while another path, through peaks no track explains, would continue them about as well
+      (a binding residue leaving a static neighbour's peak); changes no link.
     """
     samples = list(samples)
     if reference not in samples:
@@ -425,10 +442,11 @@ def track_series(
 
     # typical step between neighbouring points: median optimal-pairing distance
     step = _typical_step(pts, r)
+    big_move = _end_to_end_scale(pts)
     if isinstance(fast_scale, str):
         if fast_scale != "auto":
             raise ValueError("fast_scale must be a number, 'auto' or None")
-        fast_scale = _end_to_end_scale(pts)
+        fast_scale = big_move
         log.info("fast movers: end-to-end scale %.3f", fast_scale)
     pred_sigma = max(step / 4.0, 1e-3)
 
@@ -496,7 +514,13 @@ def track_series(
                                       fixed_links, anchors=anc, fast_scale=fast_scale)  # fmt: skip
     X, link, swap_conf = _swap_tests(X, link, g, pred_sigma, step, resolution, fixed_links, r,
                                      seed_pos, anchors=anc, fast_scale=fast_scale)  # fmt: skip
-    swap_conf = np.minimum(np.minimum(swap_conf, branch_conf), stability)
+    shared_doubt = np.ones(link.shape)
+    if doubt_shared:
+        shared_doubt = _doubt_shared(X, link, pts, g, pred_sigma, step, resolution,
+                                     share_cost, gap, r, seed_pos, big_move, fast_scale,
+                                     fixed_links)  # fmt: skip
+    swap_conf = np.minimum(np.minimum(np.minimum(swap_conf, branch_conf), stability),
+                           shared_doubt)  # fmt: skip
     links = _build_links(
         X, link, g, step, pred_sigma, r, seed_pos, pts, tables, samples, labels, scale, gap,
         fixed_links, spectra, repick_threshold, anc, fast_scale,
@@ -557,24 +581,34 @@ def _path_cost(
     resolution: float,
     anchor: tuple[np.ndarray, np.ndarray] | None = None,
     fast_scale: float | None = None,
+    own: float = 0.0,
 ) -> float:
     """How far a track's path is from smooth: the summed link cost of each point against the
     interpolation between its neighbours. Points on a shared peak (``loose``) only say that the
     track is within ``resolution`` of that peak: they cost only beyond it, and they are not used
     to interpolate. ``anchor``: the track's expected positions (n x 2, NaN where none) and their
-    spreads; each linked point also costs its distance from its anchor."""
+    spreads; each linked point also costs its distance from its anchor. ``own`` > 0: the error
+    along the local direction of the path may be that fraction of the span (a residue's own
+    progress leading or lagging the shared one), across it only the spread."""
     firm = np.isfinite(xk[:, 0]) & ~loose
     xf = np.where(firm[:, None], xk, np.nan)
     total = 0.0
     for i in np.nonzero(np.isfinite(xk[:, 0]))[0]:
-        p, f, span = _predict(xf, i, g)
+        p, f, span, u = _predict_along(xf, i, g)
         if not np.isfinite(p[0]) or f < 0:
             continue
         spread = _spread(pred_sigma, f, step, span)
-        d = float(np.linalg.norm(p - xk[i]))
-        if loose[i]:
-            d = max(0.0, d - resolution)
-        total += float(_cost(d / spread, _fast_width(xf, i, g, fast_scale) / spread))
+        res = xk[i] - p
+        d = float(np.linalg.norm(res))
+        if loose[i] and d > 0:
+            res = res * max(0.0, d - resolution) / d
+        if own > 0 and u is not None:
+            along = float(res @ u)
+            across = float(np.linalg.norm(res - along * u))
+            chi = float(np.hypot(along / np.hypot(spread, own * span), across / spread))
+        else:
+            chi = float(np.linalg.norm(res)) / spread
+        total += float(_cost(chi, _fast_width(xf, i, g, fast_scale) / spread))
     if anchor is not None:
         a, sa = anchor
         on = np.isfinite(xk[:, 0]) & np.isfinite(a[:, 0])
@@ -735,6 +769,138 @@ def _offshoots(X, link, pts, g, pred_sigma, step, resolution, share_cost, fixed_
         if not moved:
             break
     return X, link, conf
+
+
+def _doubt_shared(X, link, pts, g, pred_sigma, step, resolution, share_cost, gap, r, seed_pos,
+                  big_move, fast_scale, fixed_links, beam=4, unclaimed_cost=1.0,
+                  min_run=2):  # fmt: skip
+    """Doubt for tracks held on a shared peak (or without one) while another path could continue
+    them, through peaks no track explains (a binding residue leaving a static neighbour's peak:
+    nAD 94 on 80's). Changes no link. For each run of at least ``min_run`` such points, the best
+    other path over the run is grown from the track's last firm point (or its seed, when the
+    run holds the reference), within 3 large-move widths per step (``big_move``, the end-to-end
+    scale, times the progress; `_best_other_path`). Both are costed letting the residue's own
+    progress lead or lag the shared one (`_OWN`): staying (path, sharing and no-peak costs)
+    against the other path (its sharing costs, less a credit per unclaimed peak); the
+    probability of staying is the run's confidence."""
+    k_n, n, _ = X.shape
+    conf = np.ones((k_n, n))
+    if big_move is None or not np.isfinite(big_move):
+        return conf
+    fixed_points = {(k, i) for i, ks in fixed_links.items() for k in ks}
+    loose = _shared(link)
+    gap_cost = float(_cost(gap))
+    base = max(2 * step, 2 * resolution)
+
+    def reach(i, j):
+        return max(base, 3.0 * big_move * abs(g[i] - g[j]))
+
+    for k in range(k_n):
+        weak = loose[k] | (link[k] < 0)
+        i = 0
+        while i < n:
+            if not weak[i]:
+                i += 1
+                continue
+            j = i
+            while j + 1 < n and weak[j + 1]:
+                j += 1
+            s0, e0 = i, j
+            i = j + 1
+            if e0 - s0 + 1 < min_run or any((k, q) in fixed_points for q in range(s0, e0 + 1)):
+                continue
+            if s0 <= r <= e0:
+                starts = [(r, seed_pos[k], list(range(r + 1, e0 + 1))),
+                          (r, seed_pos[k], list(range(r - 1, s0 - 1, -1)))]  # fmt: skip
+            else:
+                starts = []
+                if s0 > 0 and np.isfinite(X[k, s0 - 1, 0]):
+                    starts.append((s0 - 1, X[k, s0 - 1], list(range(s0, e0 + 1))))
+                if e0 < n - 1 and np.isfinite(X[k, e0 + 1, 0]):
+                    starts.append((e0 + 1, X[k, e0 + 1], list(range(e0, s0 - 1, -1))))
+            for a, pos0, seq in starts:
+                if len(seq) < min_run:
+                    continue
+                stay = _path_cost(X[k], loose[k], g, pred_sigma, step, resolution,
+                                  fast_scale=fast_scale, own=_OWN)  # fmt: skip
+                stay += share_cost * loose[k, seq].sum() + gap_cost * (link[k, seq] < 0).sum()
+                alt = _best_other_path(k, a, pos0, seq, X, link, loose, pts, g, pred_sigma,
+                                       step, resolution, share_cost, gap_cost, fast_scale, reach,
+                                       beam, unclaimed_cost)  # fmt: skip
+                if alt is None:
+                    continue
+                p_stay = 1.0 / (1.0 + np.exp(min(stay - alt, 700.0)))
+                conf[k, seq] = np.minimum(conf[k, seq], p_stay)
+    return conf
+
+
+def _best_other_path(k, a, pos0, seq, X, link, loose, pts, g, pred_sigma, step, resolution,
+                     share_cost, gap_cost, fast_scale, reach, beam, unclaimed_cost):  # fmt: skip
+    """The cost of the best other path for track ``k`` over the points ``seq`` (`_doubt_shared`),
+    or None when none differs from the track's own. At each point the peak with the lowest link
+    cost against the path's own extrapolation (along/across), plus a credit of
+    ``unclaimed_cost`` for a peak no track claims and ``share_cost`` for one another track
+    holds (or the track's own, if shared); grown from the ``beam`` nearest first steps."""
+    n = X.shape[1]
+    first = seq[0]
+
+    def adjust(i, j):
+        holders = np.nonzero(link[:, i] == j)[0]
+        others = holders[holders != k]
+        if not len(holders):
+            return -unclaimed_cost
+        if len(others):
+            return share_cost
+        return share_cost if loose[k, i] else 0.0
+
+    if not len(pts[first]):
+        return None
+    d0 = np.linalg.norm(pts[first] - pos0, axis=1)
+    order = [j for j in np.argsort(d0)[:beam] if d0[j] < reach(first, a)]
+    best = None
+    for j0 in order:
+        xk = np.full((n, 2), np.nan)
+        xk[a] = pos0
+        xk[first] = pts[first][j0]
+        chosen = {first: int(j0)}
+        extra, last = adjust(first, int(j0)), first
+        for i in seq[1:]:
+            p, f, span, u = _predict_along(xk, i, g)
+            if not len(pts[i]) or not np.isfinite(p[0]):
+                continue
+            sp = _spread(pred_sigma, f, step, span)
+            res = pts[i] - p
+            if u is not None:
+                along = res @ u
+                across = np.linalg.norm(res - np.outer(along, u), axis=1)
+                chi = np.hypot(along / np.hypot(sp, _OWN * span), across / sp)
+            else:
+                chi = np.linalg.norm(res, axis=1) / sp
+            ok = np.linalg.norm(pts[i] - xk[last], axis=1) < reach(i, last)
+            if not ok.any():
+                continue
+            score = _cost(chi) + np.array([adjust(i, j) for j in range(len(pts[i]))])
+            score = np.where(ok & (_cost(chi) < gap_cost), score, np.inf)
+            if not np.isfinite(score).any():
+                continue
+            jj = int(np.argmin(score))
+            xk[i] = pts[i][jj]
+            chosen[i] = jj
+            extra += adjust(i, jj)
+            last = i
+        if all(chosen.get(i, -1) == link[k, i] for i in seq):
+            continue  # the same as staying
+        path = X[k].copy()
+        lk = loose[k].copy()
+        for i in seq:
+            path[i] = xk[i]
+            lk[i] = False
+        cost = _path_cost(path, lk, g, pred_sigma, step, resolution, fast_scale=fast_scale,
+                          own=_OWN)  # fmt: skip
+        cost += extra + gap_cost * (len(seq) - len(chosen))
+        if best is None or cost < best:
+            best = float(cost)
+    return best
 
 
 def _carry_doubt(links: pd.DataFrame, r: int) -> pd.DataFrame:

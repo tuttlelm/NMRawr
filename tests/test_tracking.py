@@ -497,6 +497,14 @@ def test_nad_abd1_titration():
     assert confident_wrong <= 7  # 4 when written (8 before the cheapest round was kept)
     acc, confident_wrong = _score(res, picked, hand, names[1:], spectra, moved)
     assert acc > 0.97  # 99.4% of the hand peaks left in place
+    # 94 (in the binding region) shares 80's peak in the free spectrum and stays on it while its
+    # own peaks lead away, unclaimed at the first points: in doubt, not confident
+    l94 = res.links[res.links["label"] == "94.HN"].sort_values("point")
+    assert (l94["confidence"].iloc[1:] < 0.2).all()
+    plain = track_series(picked, names, names[0], seeds=hand[names[0]], spectra=spectra,
+                         doubt_shared=False)  # fmt: skip
+    p94 = plain.links[plain.links["label"] == "94.HN"].sort_values("point")
+    assert (p94["confidence"].iloc[1:] > 0.75).all()  # 0.81 without the check
     # fast movers (opt-in): the binding region (90s) steps 15-50 times further than the median
     fast = track_series(picked, names, names[0], seeds=hand[names[0]], spectra=spectra,
                         fast_scale="auto")  # fmt: skip

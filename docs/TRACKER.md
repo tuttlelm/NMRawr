@@ -193,8 +193,29 @@ Not solved: 94 (shared with 80 in the free spectrum), 90 (with 4) and 97 stay on
 peak although a run of unclaimed peaks leads away along the hand path (94: peaks at every
 point). Leaving costs about 40 in path cost, staying 6 (sharing 1 per point): the run is judged
 rough because 94 does not advance evenly in the shared progress (it moves early, as GCN4's
-binding regions do). The next step is a per-track progress in the path cost, so a run's
-spacing need not follow the shared progress (see the per-residue profiles above).
+binding regions do). Tried and not adopted (Dec 2026): (1) letting a residue's own
+progress lead or lag the shared one in every path cost (error along the local direction up to
+half the span, across it only the spread): following 94's hand peaks then costs 0.9 against 6
+for staying, and 97 comes right, but the same leniency weakens the smoothness that keeps other
+tracks right (FimH 96.1% -> 96.0% with 7 -> 7 confident errors, cnAD 76% -> 71%; with fast
+movers FimH 12 confident errors); (2) growing branches from shared tracks through unclaimed
+peaks and replacing links: runs built by nearest distance wire 94's run to wrong continuations,
+and branches over whole remainders lowered nAD agreement to 84.5%.
+
+Adopted instead, as doubt only (`doubt_shared`, on by default; changes no link): for each run of
+2 or more points where a track is on a shared peak or has none, the best other path over the
+run is grown from its last firm point (or seed), each step within 3 x the end-to-end scale x
+progress, at each point the peak with the lowest link cost against the path's own
+extrapolation (along/across as in (1)) plus a credit of 1 for a peak no track claims and the
+sharing cost for one another track holds. Staying (path, sharing, no-peak costs) against that
+path, with the along/across metric for both, gives the probability of staying, which caps the
+run's confidence. On nAD + ABD1 94 drops from 0.81 to 0.05 at every point after the free
+spectrum (95 and 98 to about 0); 90 is not caught, since its peaks are not picked after 3.1
+(broadened), so no other path exists. Cost and gain (confident errors; correct links flagged),
+without -> with: ABD1 + cAD 8 -> 5, 27 -> 37; nAD + ABD1 5 -> 3, 20 -> 33; FimH 7 -> 7, 26 ->
+35; cnAD at 0.28 2 -> 2, 7 -> 10: about 7 more links to check per confident error caught.
+Runs of 3 or more (fewer false alarms on FimH) miss 94. With fast movers on, 94 and 97 sit on
+unshared wrong peaks, which this check does not examine.
 
 Fixed alongside: when extrapolating, a prediction used the two nearest points on one side
 even if the second was on a shared peak; now any shared point among those used switches to
