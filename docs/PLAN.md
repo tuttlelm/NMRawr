@@ -60,7 +60,8 @@ in the middle of a series and come back.
 0. **Core library** (in progress): peak table, `.xpk` and Sparky input/output, CSP, CSD,
    nearest-peak distances (minCSD), temperature coefficients, PyMOL export, figures; tests
    against the notebook code.
-1. **Spectra**: NMRPipe reader (nmrglue), then NMRViewJ `.nv`; noise estimate; peak picking.
+1. **Spectra** (in progress): NMRPipe reader (nmrglue), then NMRViewJ `.nv`; noise estimate;
+   peak picking.
 2. **Tracker**: link peaks through a series all at once (not spectrum by spectrum), predicting
    positions from the motion along the series; position and intensity per point; gaps for
    peaks that fade and return; a confidence score per link; re-picking near predicted positions
@@ -99,6 +100,46 @@ sequence (no conflicts in `check_numbering`). Writing STAR/NEF is left for later
 
 Not yet done: porting the newer HDX-NMR and relaxation notebooks (listed in "Sources"), which
 belong to phase 4.
+
+## Phase 1 status
+
+Done: `spectrum` (`Spectrum`, `Axis`), `io.nmrview` (`.nv` and `.par`), `io.spectra`
+(`read_spectrum`; NMRPipe and Sparky `.ucsf` through nmrglue), `picking` (`estimate_noise`,
+`pick_peaks` for 2D 1H-X spectra), with tests (`tests/test_spectra.py`).
+
+- **Array order** follows NMRPipe and nmrglue: the direct dimension is the last array axis, and
+  `axes[i]` describes array axis `i`. Shift of point `i` (0-based):
+  `ref_ppm + (ref_point - i) * sw / (sf * size)`, which is both NMRPipe's and NMRViewJ's scale.
+- **`.nv` layout**, worked out from the files and checked point for point against NMRPipe
+  copies (FimH 298K `test2.ft`, Mikaela 1204 and 133, and the 3D GCN4 HNCA planes): 2048-byte
+  header with the magic number `0x3418ABCD` (which gives the byte order), 128 bytes per
+  dimension from byte 1024, then float32 tiles, `ceil(size / block size)` per dimension. The
+  header's own block counts and strides are wrong in 2775 of the 8509 `.nv` files under
+  `/data/tuttle/nmrdata` (larger than the data), so they are not used; the ceil rule fits the
+  size of every one of them. All are little-endian; big-endian files (only in old data outside
+  `nmrdata`) are read too, since the magic number gives the byte order.
+- **`.par` files** (NMRViewJ's saved parameters) are applied by default, as NMRViewJ does: in
+  572 of the 1734 dimensions with one (`nmrdata`), the reference differs from the `.nv` header (the
+  spectrum was re-referenced in NMRViewJ), and peak lists picked there use the `.par` value.
+  Its reference point is 1-based. Its `property` lines (titration concentrations such as
+  `protcon`, `ligcon`) are kept in `Spectrum.properties` for the tracker and the fits.
+- **Noise**: lower quartile of tile-wise MAD noise. Within 2% of the standard deviation of an
+  empty strip on the FimH spectra; the MAD of the whole spectrum is 25-35% too high (peaks, t1
+  noise). Clipping with grown peak masks also works but needs a mask size per spectrum.
+- **Picking**: local maxima above `threshold` x noise (default 10), refined by a Gaussian through
+  three points per axis (a parabola through the logarithms), widths at half height in ppm.
+  Lines made as `ft2.com` makes them (sine-bell squared, zero-filled to twice the points) have
+  2.5 points per half-height width in 15N: the Gaussian gives the height within 0.5%, a parabola
+  up to 4% low, the grid value up to 11% low. NMRViewJ reports the grid value and positions from
+  a parabola, so our heights are 3-5% above its `int` and our 15N positions differ from its
+  by a median 0.006 ppm (1H positions agree to 0.0001 ppm). At 10 x noise the picker finds every
+  hand-picked FimH peak (152-154 per temperature, 200-220 picked) except five that were placed by
+  hand on the shoulders of overlapped peaks; separating those needs fitting (phase 2 clusters).
+
+Next: peak picking in 13C-HSQCs (methyl and aromatic regions; their narrow 13C windows fold
+peaks, e.g. a 3.0/7.2 ppm peak in the cnAD/ABD1 CHSQC with a 3.4-38 ppm window, so folding has
+to be recorded or unfolded), checks on the titration spectra (fading peaks, lower thresholds),
+then the tracker.
 
 ## Deliberate differences from the notebook code
 

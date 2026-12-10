@@ -1,9 +1,11 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Peak-list reading and writing.
 
-Phase 0: NMRViewJ ``.xpk`` (`xpk`), Sparky ``.list`` (`sparky`), and NMR-STAR v3, BMRB
-entries and NEF (`star`, assigned shifts as HSQC-type peak tables). Phase 1 adds spectra
-(NMRPipe first, then NMRViewJ ``.nv``).
+Peak lists: NMRViewJ ``.xpk`` (`xpk`), Sparky ``.list`` (`sparky`), and NMR-STAR v2.1 and v3,
+BMRB entries and NEF (`star`, assigned shifts as HSQC-type peak tables).
+
+Spectra (`spectra`): NMRViewJ ``.nv`` with its ``.par`` (`nmrview`), NMRPipe and Sparky
+``.ucsf`` (through nmrglue).
 """
 
 from __future__ import annotations
@@ -15,7 +17,9 @@ import pandas as pd
 
 from nmrtools import peaks as pk
 from nmrtools.checks import report_duplicate_labels
+from nmrtools.io.nmrview import read_nv
 from nmrtools.io.sparky import read_sparky, write_sparky
+from nmrtools.io.spectra import read_pipe, read_spectrum, read_ucsf
 from nmrtools.io.star import StarData, hsqc_from_shifts, read_bmrb, read_nef, read_nmrstar
 from nmrtools.io.xpk import XpkFile, XpkHeader, read_xpk, read_xpk_file, write_xpk
 
@@ -27,6 +31,10 @@ __all__ = [
     "read_bmrb",
     "read_nef",
     "read_nmrstar",
+    "read_nv",
+    "read_pipe",
+    "read_spectrum",
+    "read_ucsf",
     "load_peaklists",
     "read_peaklist",
     "read_sparky",

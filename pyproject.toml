@@ -29,6 +29,8 @@ dependencies = [
     "matplotlib>=3.8",
     # NMR-STAR, BMRB and NEF (MIT; maintained by BMRB)
     "pynmrstar>=3.6",
+    # NMRPipe and Sparky spectra (BSD-3-Clause); 0.12 tested with numpy 2.4
+    "nmrglue>=0.11",
 ]
 
 [project.optional-dependencies]

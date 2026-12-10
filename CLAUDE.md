@@ -2,7 +2,8 @@
 
 NMR peak-list comparison (assigned CSP, assignment-free CSD) and, in later phases, peak
 tracking through titration and temperature series with a GUI. Early development: phase 0 (the
-analysis library ported from the CSD notebooks) is in progress.
+analysis library ported from the CSD notebooks) is done, phase 1 (spectra and peak picking) is in
+progress.
 
 The plan, decisions, phases, status and the deliberate differences from the notebook code are in
 `docs/PLAN.md`. Read it before designing anything, and do not copy it here.
