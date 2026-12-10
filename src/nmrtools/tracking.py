@@ -183,6 +183,12 @@ def _predict(xk: np.ndarray, i: int, g: np.ndarray) -> tuple[np.ndarray, float, 
 _CURVE = 0.05
 # heavy-tailed link likelihood: a fraction _TAIL of links is _WIDE times less precise
 _TAIL, _WIDE = 0.1, 5.0
+# fast movers: weight of the broad component whose width is the series' large end-to-end move
+# times the progress since the track's nearest linked point (binding residues step 15-50 times
+# further than the median residue: nAD + ABD1)
+_FAST = 0.05
+# runs of unclaimed peaks (offshoots) may step this many fast-mover widths between points
+_FAST_REACH = 3.0
 
 
 def _spread(pred_sigma: float, factor: float, step: float, span: float = 0.0) -> float:
@@ -193,12 +199,34 @@ def _spread(pred_sigma: float, factor: float, step: float, span: float = 0.0) ->
     return float(np.hypot(pred_sigma * factor, _CURVE * span))
 
 
-def _cost(chi):
-    """Negative log-likelihood of a normalised distance under the heavy-tailed model (0 at 0)."""
+def _cost(chi, rho=None):
+    """Negative log-likelihood of a normalised distance under the heavy-tailed model (0 at 0).
+    ``rho``: where given (finite), the fast-mover component's width in units of the spread: a
+    broad term of weight `_FAST` added for residues that move much further than the rest."""
     chi = np.asarray(chi, dtype=float)
     core = np.log(1 - _TAIL) - 0.5 * chi**2
     tail = np.log(_TAIL / _WIDE**2) - 0.5 * (chi / _WIDE) ** 2
-    return np.logaddexp(np.log(1 - _TAIL), np.log(_TAIL / _WIDE**2)) - np.logaddexp(core, tail)
+    mix = np.logaddexp(core, tail)
+    if rho is not None:
+        rho = np.broadcast_to(np.asarray(rho, dtype=float), chi.shape)
+        ok = np.isfinite(rho) & (rho > 1.0)
+        if ok.any():
+            r = np.where(ok, rho, 1.0)
+            fast = np.where(ok, np.log(_FAST) - 2 * np.log(r) - 0.5 * (chi / r) ** 2, -np.inf)
+            mix = np.logaddexp(mix, fast)
+    return np.logaddexp(np.log(1 - _TAIL), np.log(_TAIL / _WIDE**2)) - mix
+
+
+def _fast_width(xk: np.ndarray, i: int, g: np.ndarray, fast_scale: float | None) -> float:
+    """The fast-mover width at point ``i`` of a track: ``fast_scale`` (the large end-to-end moves
+    of the series) times the progress to its nearest linked point; NaN without one."""
+    if fast_scale is None or not np.isfinite(fast_scale):
+        return np.nan
+    linked = np.nonzero(np.isfinite(xk[:, 0]))[0]
+    linked = linked[linked != i]
+    if not len(linked):
+        return np.nan
+    return float(fast_scale * np.min(np.abs(g[linked] - g[i])))
 
 
 # ------------------------------------------------------------------------------------------------
@@ -213,12 +241,14 @@ def _assignment_costs(
     resolution: float,
     max_cluster: int,
     share_cost: float,
+    fast: np.ndarray | None = None,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     """The cost matrix of assigning the peaks ``pts`` to the active tracks (rows; those with a
     prediction): one column per peak, ``max_cluster - 1`` further copies of each peak for tracks
     sharing it (within ``resolution`` of their predictions, at ``share_cost`` extra), and one
-    "no peak" column per row. Returns the matrix, the active rows and the normalised distances
-    (rows x peaks)."""
+    "no peak" column per row. A link is allowed where it costs less than no peak. ``fast``:
+    per track, the fast-mover width (NaN for none). Returns the matrix, the active rows and the
+    normalised distances (rows x peaks)."""
     m = len(pts)
     active = np.isfinite(pred[:, 0]) & np.isfinite(spread)
     rows = np.nonzero(active)[0]
@@ -228,9 +258,11 @@ def _assignment_costs(
     chi = d / spread[rows, None]
     copies = max_cluster - 1
     cost = np.full((len(rows), m * (1 + copies) + len(rows)), _FORBID)
-    link_cost = _cost(chi)
-    cost[:, :m] = np.where(chi < gap, link_cost, _FORBID)
-    shared = np.where((chi < gap) & (d < resolution), link_cost + share_cost, _FORBID)
+    rho = None if fast is None else (fast[rows] / spread[rows])[:, None]
+    link_cost = _cost(chi, rho)
+    allowed = link_cost < _cost(gap)
+    cost[:, :m] = np.where(allowed, link_cost, _FORBID)
+    shared = np.where(allowed & (d < resolution), link_cost + share_cost, _FORBID)
     for c in range(copies):
         cost[:, m * (1 + c) : m * (2 + c)] = shared
     cost[np.arange(len(rows)), m * (1 + copies) + np.arange(len(rows))] = _cost(gap)
@@ -258,6 +290,7 @@ def _assign(
     resolution: float,
     max_cluster: int,
     share_cost: float,
+    fast: np.ndarray | None = None,
 ) -> tuple[np.ndarray, np.ndarray]:
     """Optimal assignment of the peaks ``pts`` of one point to tracks with predictions
     ``pred`` and spreads ``spread``. Returns, per track, the peak index (-1 for none) and the
@@ -266,7 +299,7 @@ def _assign(
     choice = np.full(k_n, -1)
     chi_out = np.full(k_n, np.nan)
     cost, rows, chi = _assignment_costs(pred, spread, pts, gap, resolution, max_cluster,
-                                        share_cost)  # fmt: skip
+                                        share_cost, fast)  # fmt: skip
     if not len(rows) or m == 0:
         return choice, chi_out
     sub, _ = _solve(cost, m)
@@ -277,16 +310,17 @@ def _assign(
     return choice, chi_out
 
 
-def _confidence(chi_all: np.ndarray, chosen: int, gap: float) -> float:
-    """Probability of the chosen option (peak index, or -1 for no peak) among the peaks within
-    the gap distance and "no peak", from the link likelihoods."""
-    near = chi_all[chi_all < gap]
-    w = np.exp(-_cost(near))
-    w_gap = float(np.exp(-_cost(gap)))
+def _confidence(chi_all: np.ndarray, chosen: int, gap: float, rho: float | None = None) -> float:
+    """Probability of the chosen option (peak index, or -1 for no peak) among the peaks that
+    cost less than no peak and "no peak", from the link likelihoods."""
+    costs = _cost(chi_all, rho)
+    gap_cost = float(_cost(gap))
+    w = np.exp(-costs[costs < gap_cost])
+    w_gap = float(np.exp(-gap_cost))
     total = w.sum() + w_gap
     if chosen < 0:
         return float(w_gap / total)
-    return float(np.exp(-_cost(chi_all[chosen])) / total)
+    return float(np.exp(-costs[chosen]) / total)
 
 
 # ------------------------------------------------------------------------------------------------
@@ -310,6 +344,7 @@ def track_series(
     fixed: pd.DataFrame | None = None,
     anchors: pd.DataFrame | None = None,
     anchor_spread: float = 0.03,
+    fast_scale: float | str | None = None,
 ) -> TrackResult:
     """Track peaks through a series.
 
@@ -337,6 +372,15 @@ def track_series(
       comparisons (swap tests) count the distance from it. It never fixes a link. Useful where
       a track's own path cannot predict across a large step, as when residues do not share one
       binding curve (fuzzy binders, several sites, flexibly linked domains).
+    - ``fast_scale``: how far the residues that move most go over the whole series (combined
+      ppm); ``"auto"``: the 99th percentile of the end-to-end CSD (optimal pairing of the first
+      and last points' peaks; its upper tail matches the large moves of hand-assigned series,
+      and the 99th tracked them better than the 95th); None (default): off. A link may also
+      follow a broad, low-weight component as wide as this times the progress since the track's
+      nearest linked point, so residues that step far further than the rest (binding regions)
+      are not held on a static neighbour's peak or left without one. For titrations with
+      binding regions (it helped ABD1 + cAD, nAD + ABD1 and cnAD with anchors); not for series
+      where every residue moves a little and evenly (FimH temperature: slightly worse).
     """
     samples = list(samples)
     if reference not in samples:
@@ -381,6 +425,11 @@ def track_series(
 
     # typical step between neighbouring points: median optimal-pairing distance
     step = _typical_step(pts, r)
+    if isinstance(fast_scale, str):
+        if fast_scale != "auto":
+            raise ValueError("fast_scale must be a number, 'auto' or None")
+        fast_scale = _end_to_end_scale(pts)
+        log.info("fast movers: end-to-end scale %.3f", fast_scale)
     pred_sigma = max(step / 4.0, 1e-3)
 
     # initial links: outward from the reference, each point from the points already linked
@@ -389,8 +438,9 @@ def track_series(
     X[:, r] = seed_pos
     order = list(range(r, n)) + list(range(r - 1, -1, -1))
     for i in order:
-        pred, spread = _predictions(X, i, g, step, pred_sigma, r, seed_pos, anchors=anc)
-        choice, _ = _assign(pred, spread, pts[i], gap, resolution, max_cluster, share_cost)
+        pred, spread, fast = _predictions(X, i, g, step, pred_sigma, r, seed_pos, anchors=anc,
+                                          fast_scale=fast_scale)  # fmt: skip
+        choice, _ = _assign(pred, spread, pts[i], gap, resolution, max_cluster, share_cost, fast)
         choice = _apply_fixed(choice, fixed_links, i)
         link[:, i] = choice
         X[:, i] = np.where(choice[:, None] >= 0, pts[i][np.maximum(choice, 0)], np.nan)
@@ -415,8 +465,10 @@ def track_series(
         before = link.copy()
         for i in order:
             loose = _shared(link)
-            pred, spread = _predictions(X, i, g, step, pred_sigma, r, seed_pos, loose, anc)
-            choice, _ = _assign(pred, spread, pts[i], gap, resolution, max_cluster, share_cost)
+            pred, spread, fast = _predictions(X, i, g, step, pred_sigma, r, seed_pos, loose, anc,
+                                              fast_scale)  # fmt: skip
+            choice, _ = _assign(pred, spread, pts[i], gap, resolution, max_cluster, share_cost,
+                                fast)  # fmt: skip
             choice = _apply_fixed(choice, fixed_links, i)
             link[:, i] = choice
             X[:, i] = np.where(choice[:, None] >= 0, pts[i][np.maximum(choice, 0)], np.nan)
@@ -438,16 +490,16 @@ def track_series(
     stability = np.ones(link.shape)
     if not settled:
         link, X, stability = _cheapest_round(rounds, g, pred_sigma, step, resolution, share_cost,
-                                             gap, anc)  # fmt: skip
+                                             gap, anc, fast_scale)  # fmt: skip
 
     X, link, branch_conf = _offshoots(X, link, pts, g, pred_sigma, step, resolution, share_cost,
-                                      fixed_links, anchors=anc)  # fmt: skip
+                                      fixed_links, anchors=anc, fast_scale=fast_scale)  # fmt: skip
     X, link, swap_conf = _swap_tests(X, link, g, pred_sigma, step, resolution, fixed_links, r,
-                                     seed_pos, anchors=anc)  # fmt: skip
+                                     seed_pos, anchors=anc, fast_scale=fast_scale)  # fmt: skip
     swap_conf = np.minimum(np.minimum(swap_conf, branch_conf), stability)
     links = _build_links(
         X, link, g, step, pred_sigma, r, seed_pos, pts, tables, samples, labels, scale, gap,
-        fixed_links, spectra, repick_threshold, anc,
+        fixed_links, spectra, repick_threshold, anc, fast_scale,
     )  # fmt: skip
     links["confidence"] = links["confidence"] * swap_conf[links["track"], links["point"]]
     links = _carry_doubt(links, r)
@@ -455,23 +507,26 @@ def track_series(
     return TrackResult(samples, g, links, tracks, pred_sigma, scale, iterations, resolution)
 
 
-def _total_cost(link, X, g, pred_sigma, step, resolution, share_cost, gap, anchors) -> float:
+def _total_cost(link, X, g, pred_sigma, step, resolution, share_cost, gap, anchors,
+                fast_scale=None) -> float:  # fmt: skip
     """The cost the rounds of refinement trade off: every track's path cost (with its anchors),
     the sharing cost of each link on a shared peak, and the cost of each point without a peak."""
     loose = _shared(link)
     total = sum(_path_cost(X[k], loose[k], g, pred_sigma, step, resolution,
-                           _track_anchor(anchors, k)) for k in range(len(X)))  # fmt: skip
+                           _track_anchor(anchors, k), fast_scale)
+                for k in range(len(X)))  # fmt: skip
     return float(total + share_cost * loose.sum() + _cost(gap) * (link < 0).sum())
 
 
-def _cheapest_round(rounds, g, pred_sigma, step, resolution, share_cost, gap, anchors):
+def _cheapest_round(rounds, g, pred_sigma, step, resolution, share_cost, gap, anchors,
+                    fast_scale=None):  # fmt: skip
     """Where refinement does not settle (a cycle, or the round limit), the links of the
     cheapest round (all costed with the final progress and spread), and per link the fraction
     of the rounds after the first three that agree with it. The rounds wander between
     arrangements that are each consistent in themselves (a link's own confidence is judged
     within one), so a link that changes between them is in doubt."""
-    costs = [_total_cost(lk, xk, g, pred_sigma, step, resolution, share_cost, gap, anchors)
-             for lk, xk in rounds]  # fmt: skip
+    costs = [_total_cost(lk, xk, g, pred_sigma, step, resolution, share_cost, gap, anchors,
+                         fast_scale) for lk, xk in rounds]  # fmt: skip
     best = int(np.argmin(costs))
     link, X = rounds[best][0].copy(), rounds[best][1].copy()
     later = rounds[min(3, len(rounds) - 1):]
@@ -501,6 +556,7 @@ def _path_cost(
     step: float,
     resolution: float,
     anchor: tuple[np.ndarray, np.ndarray] | None = None,
+    fast_scale: float | None = None,
 ) -> float:
     """How far a track's path is from smooth: the summed link cost of each point against the
     interpolation between its neighbours. Points on a shared peak (``loose``) only say that the
@@ -518,7 +574,7 @@ def _path_cost(
         d = float(np.linalg.norm(p - xk[i]))
         if loose[i]:
             d = max(0.0, d - resolution)
-        total += float(_cost(d / spread))
+        total += float(_cost(d / spread, _fast_width(xf, i, g, fast_scale) / spread))
     if anchor is not None:
         a, sa = anchor
         on = np.isfinite(xk[:, 0]) & np.isfinite(a[:, 0])
@@ -528,7 +584,7 @@ def _path_cost(
 
 
 def _swap_tests(X, link, g, pred_sigma, step, resolution, fixed_links, r, seed_pos, rounds=5,
-                anchors=None):
+                anchors=None, fast_scale=None):
     """Where two tracks come together (within ``resolution``) and part again, which branch
     belongs to which track is not shown by the positions at the meeting point. For each such
     pair, the branches before and after the shared stretch are swapped if that makes the two
@@ -562,13 +618,14 @@ def _swap_tests(X, link, g, pred_sigma, step, resolution, fixed_links, r, seed_p
                     continue
                 loose = _shared(link)
                 c_keep = sum(_path_cost(X[t], loose[t], g, pred_sigma, step, resolution,
-                                        _track_anchor(anchors, t)) for t in (k, m))  # fmt: skip
+                                        _track_anchor(anchors, t), fast_scale)
+                             for t in (k, m))  # fmt: skip
                 Y = X[[k, m]].copy()
                 Z = loose[[k, m]].copy()
                 Y[0, side], Y[1, side] = X[m, side], X[k, side]
                 Z[0, side], Z[1, side] = loose[m, side], loose[k, side]
                 c_swap = sum(_path_cost(Y[t], Z[t], g, pred_sigma, step, resolution,
-                                        _track_anchor(anchors, km))
+                                        _track_anchor(anchors, km), fast_scale)
                              for t, km in ((0, k), (1, m)))  # fmt: skip
                 if c_swap < c_keep:
                     X[k, side], X[m, side] = Y[0, side], Y[1, side]
@@ -583,8 +640,10 @@ def _swap_tests(X, link, g, pred_sigma, step, resolution, fixed_links, r, seed_p
     return X, link, conf
 
 
-def _orphan_chains(link: np.ndarray, pts: list[np.ndarray], reach: float) -> list[dict[int, int]]:
-    """Unclaimed peaks linked into chains between neighbouring points ({point: peak index})."""
+def _orphan_chains(link: np.ndarray, pts: list[np.ndarray], reach) -> list[dict[int, int]]:
+    """Unclaimed peaks linked into chains between neighbouring points ({point: peak index}).
+    ``reach``: the largest step, one value or one per point (from the point before)."""
+    reach = np.broadcast_to(np.asarray(reach, dtype=float), (link.shape[1],))
     n = link.shape[1]
     chains: list[dict[int, int]] = []
     open_chains: list[int] = []
@@ -595,9 +654,9 @@ def _orphan_chains(link: np.ndarray, pts: list[np.ndarray], reach: float) -> lis
         if ends and len(free):
             last = np.array([pts[i - 1][chains[c][i - 1]] for c in ends])
             d = cdist(last, pts[i][free])
-            rr, cc = linear_sum_assignment(np.where(d < reach, d, _FORBID))
+            rr, cc = linear_sum_assignment(np.where(d < reach[i], d, _FORBID))
             for a, b in zip(rr, cc, strict=True):
-                if d[a, b] < reach:
+                if d[a, b] < reach[i]:
                     chains[ends[a]][i] = int(free[b])
                     taken.add(int(free[b]))
         open_chains = [c for c in open_chains if i in chains[c]]
@@ -609,19 +668,24 @@ def _orphan_chains(link: np.ndarray, pts: list[np.ndarray], reach: float) -> lis
 
 
 def _offshoots(X, link, pts, g, pred_sigma, step, resolution, share_cost, fixed_links,
-               unclaimed_cost=1.0, rounds=5, anchors=None):  # fmt: skip
+               unclaimed_cost=1.0, rounds=5, anchors=None, fast_scale=None):  # fmt: skip
     """Branches out of clusters (as in FuDA): unclaimed peaks that form a path next to a cluster
     are given to the cluster member whose path they continue best. A member leaving a shared
     peak saves the sharing cost, claimed peaks save ``unclaimed_cost`` each, against the change
     in path cost. The probability of the choice among the members (and of no change) is the
-    confidence of the moved links."""
+    confidence of the moved links. With ``fast_scale``, chains and their distance from a cluster
+    may take steps as large as the fast movers' (3 widths)."""
     k_n, n, _ = X.shape
     conf = np.ones((k_n, n))
+    base = max(2 * step, 2 * resolution)
+    reach = np.full(n, base)
+    if fast_scale is not None and np.isfinite(fast_scale):
+        reach[1:] = np.maximum(base, _FAST_REACH * fast_scale * np.abs(np.diff(g)))
     fixed_points = {(k, i) for i, ks in fixed_links.items() for k in ks}
     for _ in range(rounds):
         moved = False
         loose = _shared(link)
-        for chain in _orphan_chains(link, pts, reach=max(2 * step, 2 * resolution)):
+        for chain in _orphan_chains(link, pts, reach=reach):
             P = np.array(sorted(chain))
             peaks = np.array([chain[i] for i in P])
             loose = _shared(link)
@@ -636,7 +700,10 @@ def _offshoots(X, link, pts, g, pred_sigma, step, resolution, share_cost, fixed_
                 for i in ends:
                     end = P[0] if i < P[0] else P[-1]  # the chain's point next to i
                     d = np.linalg.norm(X[k, i] - pts[end][chain[end]])
-                    if np.isfinite(X[k, i, 0]) and d < 3 * step + resolution:
+                    limit = 3 * step + resolution
+                    if fast_scale is not None and np.isfinite(fast_scale):
+                        limit = max(limit, _FAST_REACH * fast_scale * abs(g[i] - g[end]))
+                    if np.isfinite(X[k, i, 0]) and d < limit:
                         near.append(i)
                 if near:
                     cands.append(k)
@@ -645,13 +712,13 @@ def _offshoots(X, link, pts, g, pred_sigma, step, resolution, share_cost, fixed_
             deltas = []
             for k in cands:
                 ak = _track_anchor(anchors, k)
-                old = _path_cost(X[k], loose[k], g, pred_sigma, step, resolution, ak)
+                old = _path_cost(X[k], loose[k], g, pred_sigma, step, resolution, ak, fast_scale)
                 old += share_cost * loose[k, P].sum()
                 xk = X[k].copy()
                 lk = loose[k].copy()
                 xk[P] = np.array([pts[i][j] for i, j in zip(P, peaks, strict=True)])
                 lk[P] = False
-                new = _path_cost(xk, lk, g, pred_sigma, step, resolution, ak)
+                new = _path_cost(xk, lk, g, pred_sigma, step, resolution, ak, fast_scale)
                 deltas.append(new - old - unclaimed_cost * len(P))
             deltas = np.array(deltas)
             best = int(np.argmin(deltas))
@@ -712,6 +779,17 @@ def _check_window(peaks: pd.DataFrame, samples: Sequence[str]) -> None:
         log.info("window edges differ by %.3f ppm across the series", top.max() - top.min())
 
 
+def _end_to_end_scale(pts: list[np.ndarray], quantile: float = 0.99) -> float | None:
+    """The large end-to-end moves of a series without assignments: a high percentile of the
+    optimal-pairing distances between the first and last points' peaks (the median residue
+    barely moves; the very largest pairings are wrong both ways, so not the maximum)."""
+    if len(pts) < 2 or not len(pts[0]) or not len(pts[-1]):
+        return None
+    d = cdist(pts[0], pts[-1])
+    ri, ci = linear_sum_assignment(d)
+    return float(np.quantile(d[ri, ci], quantile))
+
+
 def _typical_step(pts: list[np.ndarray], r: int) -> float:
     steps = []
     for i in range(len(pts) - 1):
@@ -743,16 +821,21 @@ def _prediction_spread(X: np.ndarray, g: np.ndarray, current: float) -> float:
 
 
 def _predict_loose(xk: np.ndarray, loose: np.ndarray, i: int, g: np.ndarray):
-    """Like `_predict`, but where the nearest linked points on either side are on shared peaks
-    (whose positions say little about this track), from the track's own unshared points: a
-    quadratic in ``g`` through them (a line with three or fewer)."""
+    """Like `_predict`, but where the points it would use (the nearest on either side, or the
+    two nearest on one side when extrapolating) include one on a shared peak (whose position
+    says little about this track), from the track's own unshared points: a quadratic in ``g``
+    through them (a line with three or fewer)."""
     p, f, span = _predict(xk, i, g)
     if loose is None or not np.isfinite(p[0]) or f < 0:
         return p, f, span
     linked = np.nonzero(np.isfinite(xk[:, 0]))[0]
     linked = linked[linked != i]
-    near = [linked[linked < i][-1:], linked[linked > i][:1]]
-    if not any(len(n) and loose[n[0]] for n in near):
+    before, after = linked[linked < i], linked[linked > i]
+    if len(before) and len(after):
+        used = [before[-1], after[0]]
+    else:  # extrapolation: the two nearest points on the one side
+        used = list((before[::-1] if len(before) else after)[:2])
+    if not any(loose[j] for j in used):
         return p, f, span
     firm = linked[~loose[linked]]
     if len(firm) < 2:
@@ -769,13 +852,15 @@ def _predict_loose(xk: np.ndarray, loose: np.ndarray, i: int, g: np.ndarray):
         np.abs(firm - i))]]))  # fmt: skip
 
 
-def _predictions(X, i, g, step, pred_sigma, r, seed_pos, loose=None, anchors=None):
-    """Prediction and spread per track at point ``i``: from the track's own linked points, with
-    its anchors (if any) standing in where it is not linked, and combined with its anchor at
-    ``i`` (inverse-variance)."""
+def _predictions(X, i, g, step, pred_sigma, r, seed_pos, loose=None, anchors=None,
+                 fast_scale=None):  # fmt: skip
+    """Prediction, spread and fast-mover width per track at point ``i``: from the track's own
+    linked points, with its anchors (if any) standing in where it is not linked, and combined
+    with its anchor at ``i`` (inverse-variance)."""
     k_n = X.shape[0]
     pred = np.full((k_n, 2), np.nan)
     spread = np.full(k_n, np.nan)
+    fast = np.full(k_n, np.nan)
     for k in range(k_n):
         lk = None if loose is None else loose[k]
         if i == r:  # at the reference, the seed is where the peak is
@@ -801,7 +886,9 @@ def _predictions(X, i, g, step, pred_sigma, r, seed_pos, loose=None, anchors=Non
                 else:
                     p, s = a[i].copy(), float(sa[i])
         pred[k], spread[k] = p, s
-    return pred, spread
+        if i != r:
+            fast[k] = _fast_width(X[k], i, g, fast_scale)
+    return pred, spread, fast
 
 
 def _anchor_arrays(anchors, default_spread, labels, samples, tables, scale):
@@ -907,7 +994,7 @@ def _apply_fixed(choice: np.ndarray, fixed_links, i: int) -> np.ndarray:
 
 def _build_links(X, link, g, step, pred_sigma, r, seed_pos, pts, tables, samples, labels,
                  scale, gap, fixed_links, spectra, repick_threshold,
-                 anchors=None) -> pd.DataFrame:  # fmt: skip
+                 anchors=None, fast_scale=None) -> pd.DataFrame:  # fmt: skip
     k_n, n = link.shape
     noise = {}
     if spectra:
@@ -916,7 +1003,8 @@ def _build_links(X, link, g, step, pred_sigma, r, seed_pos, pts, tables, samples
                 noise[s] = estimate_noise(spectra[s])
     rows = []
     for i, s in enumerate(samples):
-        pred, spread = _predictions(X, i, g, step, pred_sigma, r, seed_pos, anchors=anchors)
+        pred, spread, fast = _predictions(X, i, g, step, pred_sigma, r, seed_pos,
+                                          anchors=anchors, fast_scale=fast_scale)  # fmt: skip
         chi_all = cdist(pred, pts[i]) / spread[:, None] if len(pts[i]) else np.zeros((k_n, 0))
         users: dict[int, list[int]] = {}
         for k in range(k_n):
@@ -935,10 +1023,12 @@ def _build_links(X, link, g, step, pred_sigma, r, seed_pos, pts, tables, samples
                            source="fixed" if is_fixed else "cluster" if shared else "picked",
                            cluster=min(users[j]) if shared else pd.NA,
                            confidence=(1.0 if is_fixed
-                                       else _confidence(chi_all[k], j, gap)))  # fmt: skip
+                                       else _confidence(chi_all[k], j, gap,
+                                                        fast[k] / spread[k])))  # fmt: skip
             else:
                 row.update(_fill_gap(pred[k], spread[k], chi_all[k], s, spectra, noise, scale,
-                                     repick_threshold, gap, tables[i]))  # fmt: skip
+                                     repick_threshold, gap, tables[i],
+                                     fast[k] / spread[k]))  # fmt: skip
             rows.append(row)
     links = pd.DataFrame(rows)
     links["peak"] = links["peak"].astype("Int64")
@@ -946,9 +1036,10 @@ def _build_links(X, link, g, step, pred_sigma, r, seed_pos, pts, tables, samples
     return links
 
 
-def _fill_gap(pred, spread, chi_all, s, spectra, noise, scale, threshold, gap, table) -> dict:
+def _fill_gap(pred, spread, chi_all, s, spectra, noise, scale, threshold, gap, table,
+              rho=None) -> dict:  # fmt: skip
     ph, px = pred[0], pred[1] * scale
-    gap_conf = _confidence(chi_all, -1, gap) if np.isfinite(ph) else np.nan
+    gap_conf = _confidence(chi_all, -1, gap, rho) if np.isfinite(ph) else np.nan
     out = {"peak": pd.NA, "ppm_h": ph, "ppm_x": px, "intensity": np.nan, "source": "gap",
            "cluster": pd.NA, "confidence": gap_conf}  # fmt: skip
     if not spectra or s not in spectra or not np.isfinite(ph):

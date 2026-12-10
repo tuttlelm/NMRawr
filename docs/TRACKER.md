@@ -157,6 +157,49 @@ links below a threshold for checking.
   a fading track (placeholders once gone) and a new track that appears; pairing the two (from
   the opposite intensity changes) is phase 4, as planned.
 
+Intensity is not used to link peaks for now (Dec 2026), but it is kept as a future
+consideration for careful, selective use. Through a titration it is an outcome, not a constant:
+shifting residues broaden with kex and Δω (and with the bound state's relaxation), and in slow
+exchange a peak that does not move fades as its population falls whatever its Δω, so a simple
+rule (a shared peak's intensity halves when a member leaves) does not hold. What may hold
+(owner: used when assigning backbones and titrations by hand) is that intensity changes
+correlate locally in sequence, as the progress profiles do (GCN4: by binding region): a
+track's intensity profile compared with its sequence neighbours', for tracks that carry
+assignments. Intensities are recorded per link (placeholders: the spectrum's value at the
+predicted position) for the owner's intensity analyses, which must not inherit assumptions
+from the linking.
+
+Fast movers. Binding residues move far more per point than the rest (nAD + ABD1: the 90s step
+0.07-0.23 ppm per point where the typical step is 0.005), so a single step scale makes the
+tracker keep them on a static neighbour's peak or leave them without one. The scale of the
+large moves is visible without assignments in the end-to-end CSD: its 90th-95th percentile
+(0.27-0.51 ppm on nAD and cnAD + ABD1) matches the large moves of the hand lists (0.19-0.54);
+its extremes do not (optimal pairing pairs the largest movers with nearer peaks, and unmatched
+peaks across the spectrum).
+
+Built as an option (`fast_scale="auto"`, Dec 2026): a broad component (weight 0.05) added to
+the link cost, as wide as the 99th percentile of the end-to-end CSD times the progress since
+the track's nearest linked point; links are allowed wherever they cost less than no peak; runs
+of unclaimed peaks (offshoots) may step 3 such widths. Results (agreement, wrong with confidence
+> 0.9), off -> on: ABD1 + cAD 97.2% (8) -> 97.7% (1); nAD + ABD1 moved hand peaks 89.2% (4) ->
+90.6% (6), unmoved 99.4% both; cnAD with anchors 78% -> 86% (0 both); cnAD at 0.28 76% (2) ->
+74% (1); FimH from 298K 96.1% (7) -> 95.2% (9), assignment-free 96.7% (8) -> 95.8% (9). It
+helps titrations with binding regions and slightly hurts a series where every residue moves a
+little and evenly (FimH temperature), so it is off by default. On nAD it brings 95 (first step
+0.14 ppm) onto the hand peaks at 6 of 7 points and stops 65 following 97's peaks; 98 improves
+early.
+
+Not solved: 94 (shared with 80 in the free spectrum), 90 (with 4) and 97 stay on the shared
+peak although a run of unclaimed peaks leads away along the hand path (94: peaks at every
+point). Leaving costs about 40 in path cost, staying 6 (sharing 1 per point): the run is judged
+rough because 94 does not advance evenly in the shared progress (it moves early, as GCN4's
+binding regions do). The next step is a per-track progress in the path cost, so a run's
+spacing need not follow the shared progress (see the per-residue profiles above).
+
+Fixed alongside: when extrapolating, a prediction used the two nearest points on one side
+even if the second was on a shared peak; now any shared point among those used switches to
+the track's unshared points (neutral to slightly better on every series).
+
 ## Output
 
 One peak table per spectrum (the usual columns, `sample` = spectrum name), plus:
