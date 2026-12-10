@@ -301,7 +301,7 @@ When a label's residue name differs from the sequence, the label's is kept unles
 
 ## Notes
 
-- **Assignment transfer between homologs.** The Ube2W folder holds `ubc-16_WT_NHSQC08112026`
+- **Assignment transfer between homologs.** `Nicole/peaklists_Ube2W` holds `ubc-16_WT_NHSQC08112026`
   (UBC-16, a homolog from another species, 800 MHz, 114 of 150 peaks assigned, better spectra
   in general) with human Ube2W lists (`WT-CSD-ref-08212026` and mutants, unassigned). Their CSD
   of about 0.25 ppm reflects the different proteins; the Ube2W mutants sit close to
@@ -310,6 +310,21 @@ When a label's residue name differs from the sequence, the label's is kept unles
   sequence alignment to map residue numbers (`renumber(mapping=...)`), peak pairing, and a
   confidence per proposed transfer, since only conserved regions will carry over. A good test
   case once the tracker exists.
+  Two features, in this order (owner, Dec 2026):
+  1. *Assignment transfer* (wanted first): expected positions for the target's residues from
+     the aligned residues of the assigned homolog (identical residues tight; substitutions
+     looser, perhaps corrected by residue-type random-coil differences; nothing across
+     alignment gaps), then one assignment of the target's peaks to residues with the tracker's
+     cost (heavy tail, "unassigned" allowed, shared peaks) and a confidence per transfer.
+  2. *Titration helper*: anchors from a related series (built, optional mode,
+     `docs/TRACKER.md`); for homologs it would need the same residue map and per-residue
+     spreads.
+  Most Ube2W and UBC-16 datasets are not available yet (the `.nv` files the Ube2W lists name
+  are not in nmrdata), so neither can be tested on them. The machinery can be tested now on
+  constructs of one protein: nAD (1-100) and cAD (101-134) assignments transferred to cnAD
+  (free shifts agree to 0.011 ppm), and nAD to mini-nAD (nAD with 21-40 and 52-60 deleted, or
+  22-41 by another note; its lists keep nAD numbering, so the deletions change neighbours'
+  shifts without needing an alignment), all with hand lists to score against.
 
 ## Sources
 

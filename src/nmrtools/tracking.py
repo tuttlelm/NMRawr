@@ -18,6 +18,8 @@ Design and the data behind it: ``docs/TRACKER.md``. In short:
 - With spectra, a track left without a peak is searched for a local maximum near its prediction
   at a lower threshold (**re-picked**), and failing that gets a **placeholder** at the
   prediction with the spectrum's value there.
+- Optionally, **anchors**: expected positions from outside the series (e.g. a related
+  construct's titration, `anchors_from_template`), as soft observations of labelled tracks.
 
 Distances are combined shifts, ``sqrt(dH**2 + (dX/scale)**2)`` (`nmrtools.peaks.resolve_scale`).
 Positions are those seen in the spectra: the series must share one heteronucleus spectral
@@ -271,6 +273,8 @@ def track_series(
     max_iter: int = 15,
     repick_threshold: float = 3.0,
     fixed: pd.DataFrame | None = None,
+    anchors: pd.DataFrame | None = None,
+    anchor_spread: float = 0.03,
 ) -> TrackResult:
     """Track peaks through a series.
 
@@ -289,6 +293,15 @@ def track_series(
       links far out are possible because the error model has a heavy tail), and the point at
       which no peak becomes as likely as a peak.
     - ``fixed``: links to keep (columns ``track``, ``sample``, ``peak``), e.g. from hand lists.
+    - ``anchors`` (optional mode): expected positions of labelled tracks at some points, from
+      outside the series (columns ``label``, ``sample``, ``ppm_h``, ``ppm_x``, optionally
+      ``spread`` in combined ppm, default ``anchor_spread``), e.g. from a related construct's
+      titration (`anchors_from_template`). An anchor is a soft observation: at its point it is
+      combined with the track's own prediction (inverse-variance), where the track is not
+      linked there it stands in for interpolation at the points around it, and path
+      comparisons (swap tests) count the distance from it. It never fixes a link. Useful where
+      a track's own path cannot predict across a large step, as when residues do not share one
+      binding curve (fuzzy binders, several sites, flexibly linked domains).
     """
     samples = list(samples)
     if reference not in samples:
@@ -329,6 +342,7 @@ def track_series(
         g = vals.copy()
 
     fixed_links = _fixed_links(fixed, samples, tables)
+    anc = _anchor_arrays(anchors, anchor_spread, labels, samples, tables, scale)
 
     # typical step between neighbouring points: median optimal-pairing distance
     step = _typical_step(pts, r)
@@ -340,15 +354,7 @@ def track_series(
     X[:, r] = seed_pos
     order = list(range(r, n)) + list(range(r - 1, -1, -1))
     for i in order:
-        known = np.isfinite(X[:, :, 0]).any(axis=1)
-        pred = np.full((k_n, 2), np.nan)
-        spread = np.full(k_n, np.nan)
-        for k in np.nonzero(known)[0]:
-            if i == r:
-                pred[k], spread[k] = seed_pos[k], pred_sigma
-            else:
-                p, f, span = _predict(X[k], i, g)
-                pred[k], spread[k] = p, _spread(pred_sigma, f, step, span)
+        pred, spread = _predictions(X, i, g, step, pred_sigma, r, seed_pos, anchors=anc)
         choice, _ = _assign(pred, spread, pts[i], gap, resolution, max_cluster, share_cost)
         choice = _apply_fixed(choice, fixed_links, i)
         link[:, i] = choice
@@ -371,7 +377,7 @@ def track_series(
         before = link.copy()
         for i in order:
             loose = _shared(link)
-            pred, spread = _predictions(X, i, g, step, pred_sigma, r, seed_pos, loose)
+            pred, spread = _predictions(X, i, g, step, pred_sigma, r, seed_pos, loose, anc)
             choice, _ = _assign(pred, spread, pts[i], gap, resolution, max_cluster, share_cost)
             choice = _apply_fixed(choice, fixed_links, i)
             link[:, i] = choice
@@ -391,13 +397,13 @@ def track_series(
         log.warning("tracking did not settle in %d iterations", max_iter)
 
     X, link, branch_conf = _offshoots(X, link, pts, g, pred_sigma, step, resolution, share_cost,
-                                      fixed_links)  # fmt: skip
+                                      fixed_links, anchors=anc)  # fmt: skip
     X, link, swap_conf = _swap_tests(X, link, g, pred_sigma, step, resolution, fixed_links, r,
-                                     seed_pos)  # fmt: skip
+                                     seed_pos, anchors=anc)  # fmt: skip
     swap_conf = np.minimum(swap_conf, branch_conf)
     links = _build_links(
         X, link, g, step, pred_sigma, r, seed_pos, pts, tables, samples, labels, scale, gap,
-        fixed_links, spectra, repick_threshold,
+        fixed_links, spectra, repick_threshold, anc,
     )  # fmt: skip
     links["confidence"] = links["confidence"] * swap_conf[links["track"], links["point"]]
     links = _carry_doubt(links, r)
@@ -422,11 +428,13 @@ def _path_cost(
     pred_sigma: float,
     step: float,
     resolution: float,
+    anchor: tuple[np.ndarray, np.ndarray] | None = None,
 ) -> float:
     """How far a track's path is from smooth: the summed link cost of each point against the
     interpolation between its neighbours. Points on a shared peak (``loose``) only say that the
     track is within ``resolution`` of that peak: they cost only beyond it, and they are not used
-    to interpolate."""
+    to interpolate. ``anchor``: the track's expected positions (n x 2, NaN where none) and their
+    spreads; each linked point also costs its distance from its anchor."""
     firm = np.isfinite(xk[:, 0]) & ~loose
     xf = np.where(firm[:, None], xk, np.nan)
     total = 0.0
@@ -439,10 +447,16 @@ def _path_cost(
         if loose[i]:
             d = max(0.0, d - resolution)
         total += float(_cost(d / spread))
+    if anchor is not None:
+        a, sa = anchor
+        on = np.isfinite(xk[:, 0]) & np.isfinite(a[:, 0])
+        if on.any():
+            total += float(_cost(np.linalg.norm(xk[on] - a[on], axis=1) / sa[on]).sum())
     return total
 
 
-def _swap_tests(X, link, g, pred_sigma, step, resolution, fixed_links, r, seed_pos, rounds=5):
+def _swap_tests(X, link, g, pred_sigma, step, resolution, fixed_links, r, seed_pos, rounds=5,
+                anchors=None):
     """Where two tracks come together (within ``resolution``) and part again, which branch
     belongs to which track is not shown by the positions at the meeting point. For each such
     pair, the branches before and after the shared stretch are swapped if that makes the two
@@ -475,14 +489,15 @@ def _swap_tests(X, link, g, pred_sigma, step, resolution, fixed_links, r, seed_p
                 if not (np.isfinite(X[k, side, 0]).any() and np.isfinite(X[m, side, 0]).any()):
                     continue
                 loose = _shared(link)
-                c_keep = sum(_path_cost(X[t], loose[t], g, pred_sigma, step, resolution)
-                             for t in (k, m))  # fmt: skip
+                c_keep = sum(_path_cost(X[t], loose[t], g, pred_sigma, step, resolution,
+                                        _track_anchor(anchors, t)) for t in (k, m))  # fmt: skip
                 Y = X[[k, m]].copy()
                 Z = loose[[k, m]].copy()
                 Y[0, side], Y[1, side] = X[m, side], X[k, side]
                 Z[0, side], Z[1, side] = loose[m, side], loose[k, side]
-                c_swap = sum(_path_cost(Y[t], Z[t], g, pred_sigma, step, resolution)
-                             for t in (0, 1))  # fmt: skip
+                c_swap = sum(_path_cost(Y[t], Z[t], g, pred_sigma, step, resolution,
+                                        _track_anchor(anchors, km))
+                             for t, km in ((0, k), (1, m)))  # fmt: skip
                 if c_swap < c_keep:
                     X[k, side], X[m, side] = Y[0, side], Y[1, side]
                     link[k, side], link[m, side] = link[m, side].copy(), link[k, side].copy()
@@ -522,7 +537,7 @@ def _orphan_chains(link: np.ndarray, pts: list[np.ndarray], reach: float) -> lis
 
 
 def _offshoots(X, link, pts, g, pred_sigma, step, resolution, share_cost, fixed_links,
-               unclaimed_cost=1.0, rounds=5):  # fmt: skip
+               unclaimed_cost=1.0, rounds=5, anchors=None):  # fmt: skip
     """Branches out of clusters (as in FuDA): unclaimed peaks that form a path next to a cluster
     are given to the cluster member whose path they continue best. A member leaving a shared
     peak saves the sharing cost, claimed peaks save ``unclaimed_cost`` each, against the change
@@ -557,13 +572,14 @@ def _offshoots(X, link, pts, g, pred_sigma, step, resolution, share_cost, fixed_
                 continue
             deltas = []
             for k in cands:
-                old = _path_cost(X[k], loose[k], g, pred_sigma, step, resolution)
+                ak = _track_anchor(anchors, k)
+                old = _path_cost(X[k], loose[k], g, pred_sigma, step, resolution, ak)
                 old += share_cost * loose[k, P].sum()
                 xk = X[k].copy()
                 lk = loose[k].copy()
                 xk[P] = np.array([pts[i][j] for i, j in zip(P, peaks, strict=True)])
                 lk[P] = False
-                new = _path_cost(xk, lk, g, pred_sigma, step, resolution)
+                new = _path_cost(xk, lk, g, pred_sigma, step, resolution, ak)
                 deltas.append(new - old - unclaimed_cost * len(P))
             deltas = np.array(deltas)
             best = int(np.argmin(deltas))
@@ -679,17 +695,105 @@ def _predict_loose(xk: np.ndarray, loose: np.ndarray, i: int, g: np.ndarray):
         np.abs(firm - i))]]))  # fmt: skip
 
 
-def _predictions(X, i, g, step, pred_sigma, r, seed_pos, loose=None):
+def _predictions(X, i, g, step, pred_sigma, r, seed_pos, loose=None, anchors=None):
+    """Prediction and spread per track at point ``i``: from the track's own linked points, with
+    its anchors (if any) standing in where it is not linked, and combined with its anchor at
+    ``i`` (inverse-variance)."""
     k_n = X.shape[0]
     pred = np.full((k_n, 2), np.nan)
     spread = np.full(k_n, np.nan)
     for k in range(k_n):
+        lk = None if loose is None else loose[k]
         if i == r:  # at the reference, the seed is where the peak is
             p, f, span = seed_pos[k], 1.0, 0.0
         else:
-            p, f, span = _predict_loose(X[k], None if loose is None else loose[k], i, g)
-        pred[k], spread[k] = p, _spread(pred_sigma, f, step, span)
+            p, f, span = _predict_loose(X[k], lk, i, g)
+        s = _spread(pred_sigma, f, step, span)
+        if anchors is not None and i != r:
+            a, sa = anchors[0][k], anchors[1][k]
+            stand_in = ~np.isfinite(X[k, :, 0]) & np.isfinite(a[:, 0])
+            stand_in[i] = False
+            if stand_in.any():
+                xa = np.where(stand_in[:, None], a, X[k])
+                pa, fa, spa = _predict_loose(xa, lk, i, g)
+                if np.isfinite(pa[0]) and not (np.isfinite(p[0]) and np.allclose(pa, p)):
+                    p = pa
+                    s = float(np.hypot(_spread(pred_sigma, fa, step, spa), np.max(sa[stand_in])))
+            if np.isfinite(a[i, 0]):
+                if np.isfinite(p[0]) and np.isfinite(s):
+                    w, wa = 1.0 / s**2, 1.0 / sa[i] ** 2
+                    p = (w * p + wa * a[i]) / (w + wa)
+                    s = float(1.0 / np.sqrt(w + wa))
+                else:
+                    p, s = a[i].copy(), float(sa[i])
+        pred[k], spread[k] = p, s
     return pred, spread
+
+
+def _anchor_arrays(anchors, default_spread, labels, samples, tables, scale):
+    """(positions, spreads): tracks x points (x 2) arrays of expected positions in combined-shift
+    coordinates (NaN where none), matched to the tracks by label; None without anchors."""
+    if anchors is None or not len(anchors):
+        return None
+    k_n, n = len(labels), len(samples)
+    A = np.full((k_n, n, 2), np.nan)
+    SA = np.full((k_n, n), np.nan)
+    track_of = {lab: k for k, lab in enumerate(labels) if isinstance(lab, str)}
+    unmatched = set()
+    for row in anchors.itertuples(index=False):
+        k = track_of.get(row.label)
+        if k is None:
+            unmatched.add(row.label)
+            continue
+        if row.sample not in samples:
+            raise ValueError(f"anchor for {row.label} at {row.sample}, which is not in the series")
+        i = samples.index(row.sample)
+        x = float(row.ppm_x)
+        window = tables[i][["sw_x", "top_x"]].dropna()
+        if len(window):  # expected shifts are true shifts: fold into the spectrum's window
+            top, sw = float(window["top_x"].iloc[0]), float(window["sw_x"].iloc[0])
+            x = float(fold_shift(x, top, sw)[0])
+        A[k, i] = (float(row.ppm_h), x / scale)
+        sp = getattr(row, "spread", np.nan)
+        SA[k, i] = sp if pd.notna(sp) and sp > 0 else default_spread
+    if unmatched:
+        log.warning("%d anchors have labels that no track carries (e.g. %s)", len(unmatched),
+                    sorted(map(str, unmatched))[0])  # fmt: skip
+    return A, SA
+
+
+def _track_anchor(anchors, k):
+    return None if anchors is None else (anchors[0][k], anchors[1][k])
+
+
+def anchors_from_template(
+    seeds: pd.DataFrame,
+    template_start: pd.DataFrame,
+    template_end: pd.DataFrame,
+    sample: str,
+    factor: float = 1.0,
+    spread: float = 0.03,
+) -> pd.DataFrame:
+    """Anchors from a related series (optional mode): the expected position of each seed at
+    ``sample`` is its own position plus ``factor`` times the change of the same label between
+    two lists of the template (e.g. the free and bound lists of an isolated domain, a construct
+    with a flexible linker, a mutant). Only the change is used, so referencing offsets between
+    the datasets cancel. ``factor`` scales the change (e.g. for a different degree of
+    saturation); ``spread`` (combined ppm) is how well the template is expected to predict.
+
+    Whether a template fits is a property of the system, not of the method: check it on peaks
+    assigned in both (the GCN4 cAD/cnAD comparison in docs/TRACKER.md)."""
+    a = seeds.dropna(subset=["label"]).drop_duplicates("label", keep=False).set_index("label")
+    t0 = template_start.dropna(subset=["label"]).drop_duplicates("label", keep=False)
+    t1 = template_end.dropna(subset=["label"]).drop_duplicates("label", keep=False)
+    t0, t1 = t0.set_index("label"), t1.set_index("label")
+    common = a.index.intersection(t0.index).intersection(t1.index)
+    d = t1.loc[common, ["ppm_h", "ppm_x"]] - t0.loc[common, ["ppm_h", "ppm_x"]]
+    exp = a.loc[common, ["ppm_h", "ppm_x"]] + factor * d
+    out = exp.reset_index()
+    out.insert(1, "sample", sample)
+    out["spread"] = spread
+    return out
 
 
 def _fixed_links(fixed, samples, tables) -> dict[int, dict[int, int]]:
@@ -713,7 +817,8 @@ def _apply_fixed(choice: np.ndarray, fixed_links, i: int) -> np.ndarray:
 
 
 def _build_links(X, link, g, step, pred_sigma, r, seed_pos, pts, tables, samples, labels,
-                 scale, gap, fixed_links, spectra, repick_threshold) -> pd.DataFrame:  # fmt: skip
+                 scale, gap, fixed_links, spectra, repick_threshold,
+                 anchors=None) -> pd.DataFrame:  # fmt: skip
     k_n, n = link.shape
     noise = {}
     if spectra:
@@ -722,7 +827,7 @@ def _build_links(X, link, g, step, pred_sigma, r, seed_pos, pts, tables, samples
                 noise[s] = estimate_noise(spectra[s])
     rows = []
     for i, s in enumerate(samples):
-        pred, spread = _predictions(X, i, g, step, pred_sigma, r, seed_pos)
+        pred, spread = _predictions(X, i, g, step, pred_sigma, r, seed_pos, anchors=anchors)
         chi_all = cdist(pred, pts[i]) / spread[:, None] if len(pts[i]) else np.zeros((k_n, 0))
         users: dict[int, list[int]] = {}
         for k in range(k_n):

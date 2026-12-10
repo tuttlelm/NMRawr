@@ -300,6 +300,28 @@ ppm (median; 0.016-0.046 for the large movers 121-124, whose nearest other end-l
 series can give a track an expected end position (an anchor with a spread), which is what the
 joining lacked.
 
+**Anchors (optional mode, Dec 2026).** Not a general approach: it suits systems whose parts
+behave much as they do alone, as the owner put it: other IDPs, structured systems with flexible
+linkers, domains joined flexibly. `track_series(..., anchors=...)` takes expected positions of
+labelled tracks at some points (`label`, `sample`, `ppm_h`, `ppm_x`, optional `spread`,
+default `anchor_spread` = 0.03 combined ppm); `anchors_from_template(seeds, start, end,
+sample, factor, spread)` makes them from a related series (seed position plus the template's
+change for the same label, so referencing offsets cancel). An anchor is a soft observation:
+combined with the track's prediction at its point (inverse-variance), standing in for
+interpolation where the track is not linked, and counted in path comparisons (swap tests,
+offshoots), so it never fixes a link.
+
+On cnAD + ABD1, anchors at ratio 0.28 from nAD + ABD1 (2014, free and 0.57 lists; 88
+residues) and cAD + ABD1 (2009, free and 3x lists; 28 residues), factor 1: end point 81% (47
+of 58; 72% without), confident errors 0 (2 without); every remaining disagreement has
+confidence below 0.8. Against the end list (diagnosis only), the nAD template is off by 0.012
+ppm (median) and the cAD one by 0.036. The result moves between 76% and 85% for spreads of
+0.01-0.05 without a trend, because the tracker does not settle on this series (the result
+depends on where it stops); the median distance from an anchor to the confidently linked peak
+there (about 0.015) could set the spread from the data once the refinement settles. A step in
+a track's own progress cannot be interpolated: the point just before it is placed between its
+neighbours and can join a neighbouring peak, flagged (synthetic test).
+
 Known weaknesses, all where peaks overlap:
 
 - A track whose peak is a shoulder at the reference (no picked maximum) can start along a

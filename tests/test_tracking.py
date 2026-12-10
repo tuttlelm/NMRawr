@@ -15,7 +15,7 @@ from nmrtools import io
 from nmrtools import peaks as pk
 from nmrtools.picking import pick_peaks
 from nmrtools.spectrum import Axis, Spectrum
-from nmrtools.tracking import _carry_doubt, track_series
+from nmrtools.tracking import _carry_doubt, anchors_from_template, track_series
 
 DATA = Path(os.environ.get("NMRTOOLS_TESTDATA", "/data/tuttle/nmrdata"))
 FIMH = DATA / "FimH/10-24-20_15NLDK12_TempStudy/15NK12LD"
@@ -152,6 +152,84 @@ def test_doubt_is_carried_outward_from_the_reference():
     assert list(out["confidence"]) == [0.4, 0.4, 0.4, 1.0, 0.95, 0.3, 0.3]
     fixed = links.assign(source=["picked"] * 5 + ["fixed", "picked"])
     assert list(_carry_doubt(fixed, r=3)["confidence"])[4:] == [0.95, 1.0, 1.0]
+
+
+def _late_jump():
+    """Twelve tracks moving with the shared progress, and two (labels 1 and 2) that stay put
+    and then jump after point 4 (their own binding curve, as in a fuzzy complex): no path of
+    their own predicts where they go. Label 1 jumps 8.00 -> 8.40, past label 2's start; label 2
+    jumps 8.20 -> 8.10, towards label 1's start."""
+    rng = np.random.default_rng(7)
+    starts, moves = _grid(12, rng)
+    starts = np.r_[[[8.00, 120.0], [8.20, 120.0]], starts]
+    moves = np.r_[[[0.0, 0.0], [0.0, 0.0]], moves]
+    table, truth = _series(starts, moves)
+    jump = {0: (0.40, 0.0), 1: (-0.10, 0.0)}  # track 0: 8.00 -> 8.40, track 1: 8.20 -> 8.10
+    for i, s in enumerate(SAMPLES):
+        for k, (dh, dx) in jump.items():
+            if i >= 5:  # the jump, after point 4
+                sel = (table["sample"] == s) & (table["peak"] == truth[(k, i)])
+                table.loc[sel, "ppm_h"] += dh
+                table.loc[sel, "ppm_x"] += dx
+    return table, truth, starts, jump
+
+
+def test_anchors_carry_tracks_across_a_jump():
+    table, truth, starts, jump = _late_jump()
+    seeds = _seeds(table, truth)
+    plain = track_series(table, SAMPLES, "p0", seeds=seeds, progress="index")
+    end = [(k, i) for k in jump for i in (5, 6)]
+
+    def right(res):
+        return sum(int(res.links.loc[(res.links["track"] == k) & (res.links["point"] == i),
+                                     "peak"].fillna(-1).iloc[0]) == truth[(k, i)]
+                   for k, i in end)  # fmt: skip
+
+    assert right(plain) < len(end)  # without anchors the jumpers are lost or crossed
+    anchors = pd.DataFrame({
+        "label": ["1.HN", "2.HN"], "sample": ["p6", "p6"],
+        "ppm_h": [starts[0, 0] + jump[0][0] + 0.01, starts[1, 0] + jump[1][0] - 0.01],
+        "ppm_x": [starts[0, 1], starts[1, 1]],
+    })  # fmt: skip
+    res = track_series(table, SAMPLES, "p0", seeds=seeds, progress="index", anchors=anchors)
+    assert right(res) == len(end)
+    links = res.links
+    for (k, i), peak in truth.items():
+        row = links[(links["track"] == k) & (links["point"] == i)].iloc[0]
+        if k >= 2:  # the other tracks are unaffected
+            assert row["peak"] == peak
+        elif not row["peak"] == peak:
+            # just before the jump the track is interpolated between its last point before
+            # it and the anchored point after it, which a step cannot follow: flagged
+            assert i == 4 and row["confidence"] < 0.9
+
+
+def test_anchors_with_unknown_labels_warn(caplog):
+    table, truth, starts, jump = _late_jump()
+    anchors = pd.DataFrame({"label": ["99.HN"], "sample": ["p6"], "ppm_h": [8.0], "ppm_x": [120.0]})
+    with caplog.at_level("WARNING", logger="nmrtools.tracking"):
+        track_series(table, SAMPLES, "p0", seeds=_seeds(table, truth), anchors=anchors)
+    assert "no track carries" in caplog.text
+    bad = anchors.assign(label="1.HN", sample="elsewhere")
+    with pytest.raises(ValueError, match="not in the series"):
+        track_series(table, SAMPLES, "p0", seeds=_seeds(table, truth), anchors=bad)
+
+
+def test_anchors_from_template_uses_the_change_only():
+    def lst(rows):
+        return pk.make_table([{"sample": "t", "peak": i + 1, "label_h_raw": f"{r}.hn", "ppm_h": h,
+                               "ppm_x": x, "nucleus_x": "15N"}
+                              for i, (r, h, x) in enumerate(rows)])  # fmt: skip
+    seeds = lst([(5, 8.00, 120.0), (6, 7.50, 118.0), (7, 9.0, 125.0)])
+    # the template is referenced differently (+0.05, -0.3) and lacks residue 7
+    free = lst([(5, 8.05, 119.7), (6, 7.55, 117.7)])
+    bound = lst([(5, 8.25, 120.7), (6, 7.55, 117.7)])
+    a = anchors_from_template(seeds, free, bound, "end", factor=0.5, spread=0.02)
+    a = a.set_index("label")
+    assert list(a.index) == ["5.HN", "6.HN"] and (a["sample"] == "end").all()
+    np.testing.assert_allclose(a.loc["5.HN", ["ppm_h", "ppm_x"]].astype(float), [8.10, 120.5])
+    np.testing.assert_allclose(a.loc["6.HN", ["ppm_h", "ppm_x"]].astype(float), [7.50, 118.0])
+    assert (a["spread"] == 0.02).all()
 
 
 def test_window_must_match():
@@ -349,6 +427,33 @@ def test_gcn4_cnad_titration():
 
 
 NAD = DATA / "nAD_ABD1"
+CAD_2009 = DATA / "titrations/cAD_ABD1"
+
+
+@pytest.mark.skipif(not ((CNAD / "hsqc/cnAD_ABD1_ratio4p8.xpk").exists()
+                         and (NAD / "hsqc/nAD_ABD1_ratio0p57.xpk").exists()
+                         and (CAD_2009 / "gcn+3xgal11.xpk").exists()),
+                    reason="cnAD, nAD or cAD titration data not present")  # fmt: skip
+def test_gcn4_cnad_with_anchors_from_the_halves():
+    # optional mode: the isolated halves (nAD 1-100, cAD 101-134, titrated with ABD1) give each
+    # cnAD residue an expected end position: its free position plus the half's change
+    names = [f"cnAD_ABD1_ratio{r}" for r in
+             ("Inf", "11p2", "4p8", "3p1", "2p0", "1p1", "0p67", "0p5", "0p28")]  # fmt: skip
+    spectra = {n: io.read_spectrum(CNAD / f"{n}.nv") for n in names}
+    picked = pk.concat([pick_peaks(spectra[n], n, threshold=5) for n in names])
+    hand = {n: _hand(CNAD / f"hsqc/{n}.xpk", n) for n in (names[0], names[-1])}
+    seeds = hand[names[0]]
+    anchors = pd.concat([
+        anchors_from_template(seeds, _hand(NAD / "hsqc/nAD_ABD1_ratioInf.xpk", "n0"),
+                              _hand(NAD / "hsqc/nAD_ABD1_ratio0p57.xpk", "n1"), names[-1]),
+        anchors_from_template(seeds, _hand(CAD_2009 / "gcn4-alone-adj.xpk", "c0"),
+                              _hand(CAD_2009 / "gcn+3xgal11.xpk", "c1"), names[-1]),
+    ])  # fmt: skip
+    assert len(anchors) == 116  # 88 from nAD, 28 from cAD
+    res = track_series(picked, names, names[0], seeds=seeds, spectra=spectra, anchors=anchors)
+    acc, confident_wrong = _score(res, picked, hand, names[-1:], spectra)
+    assert acc > 0.78  # 81% when written (72% without anchors)
+    assert confident_wrong == 0  # 2 without anchors
 
 
 @pytest.mark.skipif(not (NAD / "hsqc/nAD_ABD1_ratio0p57.xpk").exists(),
