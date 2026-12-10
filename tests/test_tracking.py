@@ -14,7 +14,7 @@ from nmrtools import io
 from nmrtools import peaks as pk
 from nmrtools.picking import pick_peaks
 from nmrtools.spectrum import Axis, Spectrum
-from nmrtools.tracking import track_series
+from nmrtools.tracking import _carry_doubt, track_series
 
 DATA = Path(os.environ.get("NMRTOOLS_TESTDATA", "/data/tuttle/nmrdata"))
 FIMH = DATA / "FimH/10-24-20_15NLDK12_TempStudy/15NK12LD"
@@ -134,6 +134,16 @@ def test_fixed_links_are_kept():
     assert row["peak"] == truth[(1, 4)] and row["source"] == "fixed" and row["confidence"] == 1
 
 
+def test_doubt_is_carried_outward_from_the_reference():
+    own = [0.9, 1.0, 0.4, 1.0, 0.95, 0.3, 1.0]  # reference at point 3
+    links = pd.DataFrame({"track": 0, "point": range(7), "confidence": own})
+    out = _carry_doubt(links, r=3)
+    assert list(out["confidence_link"]) == own
+    assert list(out["confidence"]) == [0.4, 0.4, 0.4, 1.0, 0.95, 0.3, 0.3]
+    fixed = links.assign(source=["picked"] * 5 + ["fixed", "picked"])
+    assert list(_carry_doubt(fixed, r=3)["confidence"])[4:] == [0.95, 1.0, 1.0]
+
+
 def test_window_must_match():
     rng = np.random.default_rng(5)
     starts, moves = _grid(5, rng)
@@ -207,7 +217,7 @@ def test_fimh_temperature_series():
     acc, confident_wrong = _score(res, picked, hand, temps)
     # 96.1% when written (Dec 2026); the misses are overlapped residues (docs/TRACKER.md)
     assert acc > 0.955
-    assert confident_wrong < 25
+    assert confident_wrong < 12  # 7 when written, with doubt carried along the tracks
     assert np.all(np.diff(res.progress) > 0)
 
 
@@ -253,3 +263,23 @@ def _score(res, picked, hand, samples, spectra=None):
             ok += good
             wrong_sure += (not good) and row["confidence"] > 0.9
     return ok / n, wrong_sure
+
+
+GCN4 = DATA / "titrations/GCN4_ABD1/hsqc"
+
+
+@pytest.mark.skipif(not (GCN4 / "cnAD_ABD1_ratio0p28.xpk").exists(), reason="GCN4 data not present")
+def test_gcn4_cnad_titration_end_point():
+    # 15N cnAD (disordered, crowded) titrated with ABD1; hand assignments at both ends only
+    names = [f"cnAD_ABD1_ratio{r}" for r in
+             ("Inf", "11p2", "4p8", "3p1", "2p0", "1p1", "0p67", "0p5", "0p28")]  # fmt: skip
+    spectra = {n: io.read_spectrum(GCN4 / f"{n}.nv") for n in names}
+    picked = pk.concat([pick_peaks(spectra[n], n, threshold=5) for n in names])
+    ends = {}
+    for n in (names[0], names[-1]):
+        h = io.read_xpk(GCN4 / f"{n}.xpk", n)
+        ends[n] = h[h["resid"].notna() & ~h["label"].duplicated(keep=False)]
+    res = track_series(picked, names, names[0], seeds=ends[names[0]], spectra=spectra)
+    acc, confident_wrong = _score(res, picked, {names[-1]: ends[names[-1]]}, names[-1:], spectra)
+    assert acc > 0.68  # 72% when written (42 of 58 end-point peaks on a picked peak)
+    assert confident_wrong <= 4  # 2 when written: the disagreements are flagged

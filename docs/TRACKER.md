@@ -187,7 +187,7 @@ Built: seeds (assigned list or picked peaks of the reference), shared progress, 
 prediction, per-point optimal assignment with gaps and shared peaks, re-picking near
 predictions and placeholders (with spectra), fixed links, confidence, peak-table output.
 Not yet: new tracks from leftover peaks (step 9), assignment-free runs checked against the hand
-tracks, the GCN4 cnAD + ABD1 test, true-shift modelling across different window edges (the
+tracks, true-shift modelling across different window edges (the
 series must share one spectral width; edges may differ slightly).
 
 Changes from the design, found on the FimH and ABD1 + cAD series:
@@ -217,12 +217,27 @@ at every point where the hand peak lies on a picked peak):
 
 | series | links correct | wrong with confidence > 0.9 |
 |---|---|---|
-| FimH temperature, from 298K (7 points, 149 residues) | 96.1% | 17 of 1038 |
+| FimH temperature, from 298K (7 points, 149 residues) | 96.1% | 7 of 1038 (17 before doubt was carried along tracks) |
 | ABD1 + cAD titration, from free ABD1 (8 points, 75 residues) | 97.2% | |
+| GCN4 cnAD + ABD1 titration, free to ratio 0.28 (9 points; end point only) | 72% (42 of 58) | 2 of 58 |
+
+**Doubt is carried along tracks**: a link's `confidence` is the lowest link confidence from
+the reference out to it (each link's own is kept as `confidence_link`; a fixed link starts
+afresh). Every link that was wrong with confidence above 0.9 on FimH lay on a track with a
+doubtful link or a shared peak somewhere; crowding around the prediction did not mark them
+(once a track is on the wrong path its prediction sits on the wrong peak). Carrying doubt
+outward cut the confident errors from 17 to 7, and flags 26 of the 998 correct links for
+checking (11 before).
 
 The hand lists are not ground truth: 74 and 117 are swapped at 308K and 313K in the FimH lists
 (confirmed by the owner); the tests correct for it. The progress estimated for ABD1 + cAD
 (0, 0.20, 0.38, 0.70, 0.88, 0.96, 0.99, 1) matches the hand lists.
+
+GCN4 cnAD (disordered, crowded) is the hard case: only 58 of the 116 assigned peaks of the end
+list lie on a picked peak, 42 of the end-point links share a peak, and the tracker does not
+settle within 15 rounds. Of its 16 disagreements with the hand list, 14 are flagged (most below
+0.1). The estimated progress (0, 0.02, 0.06, 0.14, 0.18, 0.46, 0.74, 0.84, 1) lags the
+ABD1:cnAD ratio, as weak binding would.
 
 Known weaknesses, all where peaks overlap:
 

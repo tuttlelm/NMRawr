@@ -58,7 +58,9 @@ class TrackResult:
       ``peak`` (number of the picked peak, NA otherwise), ``ppm_h``, ``ppm_x`` (of the peak,
       or the prediction for placeholders and gaps), ``intensity``, ``source`` (picked,
       cluster, repicked, placeholder, gap, fixed), ``cluster`` (number shared by the tracks on
-      one peak, NA if alone), ``confidence``, ``pred_h``, ``pred_x``.
+      one peak, NA if alone), ``confidence`` (the lowest link confidence from the reference out
+      to this point: doubt is carried along the track), ``confidence_link`` (this link's
+      own), ``pred_h``, ``pred_x``.
     - ``tracks``: one row per track: ``track``, ``label``, counts per source, ``shift``
       (combined shift between the first and last points with a peak), ``curvature`` (largest
       sideways deviation from that line / shift), ``off_progress`` (largest departure of the
@@ -398,6 +400,7 @@ def track_series(
         fixed_links, spectra, repick_threshold,
     )  # fmt: skip
     links["confidence"] = links["confidence"] * swap_conf[links["track"], links["point"]]
+    links = _carry_doubt(links, r)
     tracks = _summarise(links, X, g, labels, samples)
     return TrackResult(samples, g, links, tracks, pred_sigma, scale, iterations, resolution)
 
@@ -577,6 +580,32 @@ def _offshoots(X, link, pts, g, pred_sigma, step, resolution, share_cost, fixed_
         if not moved:
             break
     return X, link, conf
+
+
+def _carry_doubt(links: pd.DataFrame, r: int) -> pd.DataFrame:
+    """A track's identity is only as sure as its least sure link between the reference and the
+    point: ``confidence_link`` keeps each link's own confidence, ``confidence`` becomes the
+    lowest one from the reference out to the point, starting afresh at a fixed link. (On the
+    FimH series every link that was
+    wrong with confidence above 0.9 lay on a track with a doubtful link or a shared peak
+    somewhere, most often between it and the reference.)"""
+    links = links.copy()
+    links["confidence_link"] = links["confidence"]
+    out = links["confidence"].to_numpy(dtype=float).copy()
+    for _, idx in links.groupby("track").groups.items():
+        rows = links.loc[idx].sort_values("point")  # one row per point of the series
+        conf = rows["confidence_link"].to_numpy(dtype=float)
+        fixed = (rows["source"] == "fixed").to_numpy() if "source" in rows else np.zeros(len(conf))
+        carried = conf.copy()
+        for side in (range(r, len(conf)), range(r, -1, -1)):  # outward from the reference
+            run = 1.0
+            for j in side:
+                # a fixed (user-confirmed) link vouches for the track's identity from there on
+                run = 1.0 if fixed[j] else np.fmin(run, conf[j])
+                carried[j] = run
+        out[rows.index] = carried
+    links["confidence"] = out
+    return links
 
 
 def _check_window(peaks: pd.DataFrame, samples: Sequence[str]) -> None:
