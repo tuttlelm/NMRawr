@@ -201,3 +201,196 @@ def test_read_bmrb_online():
     t = d.table
     assert t.set_index("label").loc["2.HN", ["ppm_h", "ppm_x"]].tolist() == [8.607, 123.656]
     assert d.sequences["1"].residues.startswith("MQIFVKTLTGKT")
+
+
+# NMR-STAR 2.1, as NMRViewJ wrote it: sequence numbered from 1 with author numbers from 277,
+# shifts with author numbers, and a 2D peak list (proton dimension named "HN")
+STAR21 = """data_test21
+save_prot
+_Saveframe_category    monomeric_polymer
+_Mol_residue_sequence    @
+loop_
+   _Residue_seq_code
+   _Residue_author_seq_code
+   _Residue_label
+   1 277 ASN
+   2 278 TRP
+   3 279 PRO
+stop_
+save_
+save_assignments_prot
+_Saveframe_category    assigned_chemical_shifts
+loop_
+  _Atom_shift_assign_ID
+  _Residue_seq_code
+  _Residue_label
+  _Atom_name
+  _Atom_type
+  _Chem_shift_value
+0 277 ASN HN H 8.464
+1 277 ASN N N 120.275
+2 278 TRP HN H 8.10
+3 278 TRP N N 121.0
+4 278 TRP HE1 H 10.1
+5 278 TRP NE1 N 129.2
+6 279 PRO CA C 63.591
+stop_
+save_
+save_spectral_peak_list_hsqc
+_Saveframe_category    spectral_peak_list
+_Text_data    '  @   '
+loop_
+      _Peaklist_label
+      _Peaklist_dim
+'HN' 0
+'N' 1
+stop_
+loop_
+      _Peak_list_number
+      _Intensity_height
+      _Intensity_volume
+      _Peak_status
+      _comment
+      _Dim_1_label
+      _Dim_1_chem_shift
+      _Dim_2_label
+      _Dim_2_chem_shift
+
+0 9.0682 92.1 0 ""
+"277.hn" 8.46347
+"277.n" 120.27
+1 23.40 635.5 0 "a note"
+"" 8.76095
+"" 125.76214
+stop_
+save_
+"""
+
+BARE_LOOP = """loop_
+  _Atom_shift_assign_ID
+  _Residue_seq_code
+  _Residue_label
+  _Atom_name
+  _Chem_shift_value
+1 5 GLY HN 8.3
+2 5 GLY N 109.0
+3 6 SER HN 8.1
+stop_
+"""
+
+# NMRViewJ version 3 save: no data_ line, peaks labelled through resonances
+NVJ_V3 = """save_entity_1
+   _Entity.Sf_category   entity
+   _Entity.Sf_framecode  entity_1
+   _Entity.ID            1
+   _Entity.Polymer_type  polypeptide(L)
+   loop_
+      _Entity_comp_index.ID
+      _Entity_comp_index.Auth_seq_ID
+      _Entity_comp_index.Comp_ID
+      _Entity_comp_index.Entity_ID
+      1 76 GLY 1
+      2 77 SER 1
+   stop_
+save_
+
+save_my-hsqc
+   _Spectral_peak_list.Sf_category   spectral_peak_list
+   _Spectral_peak_list.Sf_framecode  my-hsqc
+   _Spectral_peak_list.ID            1
+   loop_
+      _Spectral_dim.ID
+      _Spectral_dim.Atom_type
+      1 H
+      2 N
+   stop_
+   loop_
+      _Peak.ID
+      _Peak.Status
+      0 0
+      1 0
+   stop_
+   loop_
+      _Peak_general_char.Peak_ID
+      _Peak_general_char.Intensity_val
+      _Peak_general_char.Measurement_method
+      0 0.13 height
+      0 2.5  volume
+      1 8.09 height
+   stop_
+   loop_
+      _Peak_char.Peak_ID
+      _Peak_char.Spectral_dim_ID
+      _Peak_char.Chem_shift_val
+      _Peak_char.Line_width_val
+      0 1 8.47 20.5
+      0 2 118.6 15.2
+      1 1 7.40 19.0
+      1 2 110.1 14.0
+   stop_
+   loop_
+      _Assigned_peak_chem_shift.Peak_ID
+      _Assigned_peak_chem_shift.Spectral_dim_ID
+      _Assigned_peak_chem_shift.Resonance_ID
+      0 1 0
+      0 2 1
+   stop_
+save_
+
+save_resonance_linker_list
+   _Resonance_linker_list.Sf_category   resonance_linker
+   _Resonance_linker_list.Sf_framecode  resonance_linker_list
+   loop_
+      _Resonance.ID
+      _Resonance.Name
+      0 77.HN
+      1 77.N
+   stop_
+save_
+"""
+
+
+def test_nmrstar_21(tmp_path):
+    p = tmp_path / "old.str"
+    p.write_text(STAR21)
+    d = io.read_nmrstar(p)
+    shifts = d.table[d.table["sample"] == "old"]
+    assert shifts["label"].tolist() == ["277.HN", "278.HN", "278.HE1"]
+    seq = d.sequences["prot"]
+    assert (seq.residues, seq.start) == ("NWP", 277)
+    peaks = d.table[d.table["sample"] == "hsqc"]
+    assert peaks["label"].tolist()[0] == "277.HN" and peaks["label"].isna().tolist()[1]
+    assert peaks["ppm_x"].tolist() == [120.27, 125.76214]
+    assert peaks["intensity"].tolist() == [9.0682, 23.40]
+    assert peaks["comment"].tolist() == ["", "a note"]
+
+
+def test_bare_star_loop(tmp_path):
+    p = tmp_path / "bare.str"
+    p.write_text(BARE_LOOP)
+    d = io.read_nmrstar(p)
+    assert d.table["label"].tolist() == ["5.HN"] and d.sequences == {}
+
+
+def test_nmrview_v3_save_without_data_line(tmp_path):
+    p = tmp_path / "proj.str"
+    p.write_text(NVJ_V3)
+    d = io.read_nmrstar(p)
+    t = d.table
+    assert set(t["sample"]) == {"my-hsqc"}
+    assert t["label"].tolist()[0] == "77.HN" and t["label"].isna().tolist()[1]
+    assert t["intensity"].tolist() == [0.13, 8.09] and t["volume"].tolist()[0] == 2.5
+    assert t["width_h"].tolist() == [20.5, 19.0]
+    assert (d.sequences["1"].residues, d.sequences["1"].start) == ("GS", 76)
+
+
+def test_parse_star_quotes_and_text_fields():
+    from nmrtools.io.star21 import parse_star
+
+    frames = parse_star(
+        "data_x\n_tag1 'it''s quoted'\n_tag2\n;\nmulti\nline\n;\n_tag3 \"a b\"\n"
+        "loop_\n_a\n_b\n1 'x y'\n2 \"\" # comment\nstop_\n"
+    )
+    top = frames[0]
+    assert top.tags["_tag2"] == "multi\nline" and top.tags["_tag3"] == "a b"
+    assert top.loops[0].rows == [["1", "x y"], ["2", ""]]

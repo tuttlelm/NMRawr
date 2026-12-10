@@ -35,9 +35,11 @@ in the middle of a series and come back.
   FimH NMRPipe spectra) behind nmrtools' own reading functions. nmrglue has no NMRViewJ `.nv`
   reader, so that one is written here. The fork nmrglue-ng is not used (it installs under the
   same import name and changes processing results).
-- NMR-STAR files, BMRB entries and NEF files are read with **pynmrstar** (MIT, maintained by
-  BMRB; NEF uses STAR syntax and NEF-Pipelines is built on it). Assigned shifts become peak
-  tables (one sample per shift list) and the sequence comes with them. Writing STAR/NEF later.
+- NMR-STAR v3 files, BMRB entries and NEF files are read with **pynmrstar** (MIT, maintained
+  by BMRB; NEF uses STAR syntax and NEF-Pipelines is built on it); NMR-STAR 2.1, which the
+  owner's older NMRViewJ exports use, with a small parser of our own. Assigned shifts become
+  peak tables (one sample per shift list), peak lists become peak tables, and the sequence comes
+  with them. Writing STAR/NEF later.
 
 ## Phases
 
@@ -73,10 +75,13 @@ penalties), peak-count differences, CSD pairings, per-label CSPs, nearest and pa
 and temperature-coefficient slopes. The reference itself was checked to give identical pairings
 (by peak number) and scores under the notebooks' pandas 1.5.3 and under pandas 3.1.
 
-Also done: NMR-STAR v3 files, BMRB entries by ID and NEF files (`io.star`, with pynmrstar):
-assigned shifts become HSQC-type peak tables with sequences; NEF 2D peak lists are read too.
-NMR-STAR 2.1 files are not read (pynmrstar refuses them; BMRB serves every entry as v3). Writing
-STAR/NEF is left for later.
+Also done: NMR-STAR files of both versions, BMRB entries by ID and NEF files (`io.star`):
+assigned shifts become HSQC-type peak tables with sequences, and 2D peak lists are read too
+(NMR-STAR spectral peak lists, NMRViewJ project saves in either version, NEF peak lists).
+Version 3 and NEF use pynmrstar; NMRViewJ v3 saves lack the `data_` line STAR requires and get
+one. Version 2.1 and bare STAR loops use a small parser (`io.star21`), since pynmrstar refuses
+them. All 11 STAR files found under `/data/tuttle/nmrdata` read, and every list fits its own
+sequence (no conflicts in `check_numbering`). Writing STAR/NEF is left for later.
 
 Not yet done: porting the newer HDX-NMR and relaxation notebooks (listed in "Sources"), which
 belong to phase 4.
