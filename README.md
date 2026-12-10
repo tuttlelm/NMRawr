@@ -23,7 +23,8 @@ import glob
 from nmrtools import compare, io, peaks, plots
 from nmrtools.sequence import Sequence, apply_sequence
 
-table = io.load_peaklists(sorted(glob.glob("peaklists/*.xpk")))   # or Sparky .list files
+table = io.load_peaklists(sorted(glob.glob("peaklists/*.xpk")))   # or .list, .str, .nef
+# a BMRB entry as an HSQC peak table, with its sequence: io.read_bmrb(36081).table / .sequences
 # optional: give the sequence (any start number, 0 and negatives allowed); it resolves
 # side-chain atom names such as a bare "E" (Trp indole or Arg NE-H). Each list's numbering is
 # checked first; a list that fits better at another offset is refused with that offset,

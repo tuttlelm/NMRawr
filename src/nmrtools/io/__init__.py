@@ -1,7 +1,8 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Peak-list reading and writing.
 
-Phase 0: NMRViewJ ``.xpk`` (`xpk`) and Sparky ``.list`` (`sparky`). Phase 1 adds spectra
+Phase 0: NMRViewJ ``.xpk`` (`xpk`), Sparky ``.list`` (`sparky`), and NMR-STAR v3, BMRB
+entries and NEF (`star`, assigned shifts as HSQC-type peak tables). Phase 1 adds spectra
 (NMRPipe first, then NMRViewJ ``.nv``).
 """
 
@@ -15,11 +16,17 @@ import pandas as pd
 from nmrtools import peaks as pk
 from nmrtools.checks import report_duplicate_labels
 from nmrtools.io.sparky import read_sparky, write_sparky
+from nmrtools.io.star import StarData, hsqc_from_shifts, read_bmrb, read_nef, read_nmrstar
 from nmrtools.io.xpk import XpkFile, XpkHeader, read_xpk, read_xpk_file, write_xpk
 
 __all__ = [
+    "StarData",
     "XpkFile",
     "XpkHeader",
+    "hsqc_from_shifts",
+    "read_bmrb",
+    "read_nef",
+    "read_nmrstar",
     "load_peaklists",
     "read_peaklist",
     "read_sparky",
@@ -31,14 +38,22 @@ __all__ = [
 
 
 def read_peaklist(path: str | Path, sample: str | None = None) -> pd.DataFrame:
-    """Read one peak list, choosing the reader by suffix (``.xpk`` or ``.list``)."""
+    """Read one peak list, choosing the reader by suffix: ``.xpk``, ``.list``, ``.str`` (NMR-STAR
+    v3) or ``.nef``. A STAR or NEF file can hold several lists; ``sample`` then names them all
+    as a prefix (see `read_nmrstar`, `read_nef`), and their sequences are not returned."""
     path = Path(path)
     suffix = path.suffix.lower()
     if suffix == ".xpk":
         return read_xpk(path, sample)
     if suffix == ".list":
         return read_sparky(path, sample)
-    raise ValueError(f"{path}: unknown peak-list type {suffix!r} (expected .xpk or .list)")
+    if suffix == ".str":
+        return read_nmrstar(path, sample).table
+    if suffix == ".nef":
+        return read_nef(path, sample).table
+    raise ValueError(
+        f"{path}: unknown peak-list type {suffix!r} (expected .xpk, .list, .str or .nef)"
+    )
 
 
 def load_peaklists(

@@ -19,6 +19,9 @@ uv pip install --python .venv/bin/python -e ".[dev]"
 Regression tests read research data from `$NMRTOOLS_TESTDATA` (default `/data/tuttle/nmrdata`)
 and skip when it is absent. Never copy that data into the repository; it is public.
 
+`tests/test_star.py` has one test that fetches a BMRB entry; it runs only with
+`NMRTOOLS_ONLINE=1`.
+
 PyMOL: use PyMOL 3 (`/usr/software/pymol/bin/pymol`, licensed, works from the command line and
 as a library in its own Python 3.10). The `pymol` first on the PATH is an old 2.5.4 in the base
 conda environment that cannot read the PyMOL 3 licence. `tests/test_pymol_run.py` runs generated

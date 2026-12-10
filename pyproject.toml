@@ -27,6 +27,8 @@ dependencies = [
     "scipy>=1.11",
     "pandas>=2.1",
     "matplotlib>=3.8",
+    # NMR-STAR, BMRB and NEF (MIT; maintained by BMRB)
+    "pynmrstar>=3.6",
 ]
 
 [project.optional-dependencies]

@@ -31,6 +31,14 @@ in the middle of a series and come back.
   `ipykernel`, so a notebook kernel with both is possible later (nmrtools would then need to
   support 3.10).
 
+- Spectra are read with **nmrglue** (BSD; 0.12 tested with NumPy 2.4 and Python 3.11 on the
+  FimH NMRPipe spectra) behind nmrtools' own reading functions. nmrglue has no NMRViewJ `.nv`
+  reader, so that one is written here. The fork nmrglue-ng is not used (it installs under the
+  same import name and changes processing results).
+- NMR-STAR files, BMRB entries and NEF files are read with **pynmrstar** (MIT, maintained by
+  BMRB; NEF uses STAR syntax and NEF-Pipelines is built on it). Assigned shifts become peak
+  tables (one sample per shift list) and the sequence comes with them. Writing STAR/NEF later.
+
 ## Phases
 
 0. **Core library** (in progress): peak table, `.xpk` and Sparky input/output, CSP, CSD,
@@ -65,8 +73,13 @@ penalties), peak-count differences, CSD pairings, per-label CSPs, nearest and pa
 and temperature-coefficient slopes. The reference itself was checked to give identical pairings
 (by peak number) and scores under the notebooks' pandas 1.5.3 and under pandas 3.1.
 
-Not yet done: BMRB input (pybmrb, an optional dependency), and porting the newer HDX-NMR,
-relaxation and pybmrb notebooks (listed in "Sources").
+Also done: NMR-STAR v3 files, BMRB entries by ID and NEF files (`io.star`, with pynmrstar):
+assigned shifts become HSQC-type peak tables with sequences; NEF 2D peak lists are read too.
+NMR-STAR 2.1 files are not read (pynmrstar refuses them; BMRB serves every entry as v3). Writing
+STAR/NEF is left for later.
+
+Not yet done: porting the newer HDX-NMR and relaxation notebooks (listed in "Sources"), which
+belong to phase 4.
 
 ## Deliberate differences from the notebook code
 
@@ -176,8 +189,19 @@ When a label's residue name differs from the sequence, the label's is kept unles
 
 ## Open questions
 
-- **Sample `ubc-16_WT_NHSQC08112026` vs `WT-CSD-ref-08212026`** (Ube2W): the same peak count
-  but a CSD of 0.25 ppm, higher than against the mutants; possibly a referencing offset.
+- None at present.
+
+## Notes
+
+- **Assignment transfer between homologs.** The Ube2W folder holds `ubc-16_WT_NHSQC08112026`
+  (UBC-16, a homolog from another species, 800 MHz, 114 of 150 peaks assigned, better spectra
+  in general) with human Ube2W lists (`WT-CSD-ref-08212026` and mutants, unassigned). Their CSD
+  of about 0.25 ppm reflects the different proteins; the Ube2W mutants sit close to
+  `WT-CSD-ref` (0.05 to 0.12). The reason to compare them is to transfer assignments from
+  UBC-16 to Ube2W where the structure is conserved. That uses the tracker's machinery: a
+  sequence alignment to map residue numbers (`renumber(mapping=...)`), peak pairing, and a
+  confidence per proposed transfer, since only conserved regions will carry over. A good test
+  case once the tracker exists.
 
 ## Sources
 
