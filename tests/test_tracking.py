@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Tracking peaks through a series: synthetic series with known answers, and the owner's
-hand-assigned series (FimH temperature, ABD1 + cAD titration; skipped when absent)."""
+hand-assigned series (FimH temperature; ABD1 + cAD, cnAD + ABD1 and nAD + ABD1 titrations;
+skipped when absent)."""
 
 import os
 from pathlib import Path
@@ -276,9 +277,10 @@ def test_abd1_cad_titration():
     np.testing.assert_allclose(res.progress, [0, 0.20, 0.38, 0.69, 0.87, 0.96, 0.99, 1], atol=0.03)
 
 
-def _score(res, picked, hand, samples, spectra=None):
+def _score(res, picked, hand, samples, spectra=None, skip=None):
     """Fraction of hand-assigned peaks (on a picked peak) whose track has that peak, and the
-    number of wrong links with confidence above 0.9."""
+    number of wrong links with confidence above 0.9. ``skip``: labels per sample left out (hand
+    peaks left where the previous list had them, which may not have been moved)."""
     links = res.links
     ok = n = wrong_sure = 0
     for s in samples:
@@ -290,8 +292,9 @@ def _score(res, picked, hand, samples, spectra=None):
         dist, j = cKDTree(np.c_[p["ppm_h"], p["ppm_x"] / 5]).query(np.c_[h["ppm_h"], x / 5])
         lt = links[(links["sample"] == s) & links["label"].notna()]
         lt = lt.drop_duplicates("label").set_index("label")
+        left_out = (skip or {}).get(s, set())
         for lab, dd, jj in zip(h["label"], dist, j, strict=True):
-            if dd >= 0.01 or pd.isna(lab) or lab not in lt.index:
+            if dd >= 0.01 or pd.isna(lab) or lab not in lt.index or lab in left_out:
                 continue
             n += 1
             row = lt.loc[lab]
@@ -301,21 +304,66 @@ def _score(res, picked, hand, samples, spectra=None):
     return ok / n, wrong_sure
 
 
-GCN4 = DATA / "titrations/GCN4_ABD1/hsqc"
+def _unmoved(hand, samples):
+    """Labels per sample whose hand position is exactly that of the previous list: possibly
+    copied forward without being moved (the owner: this happens in the titration lists)."""
+    out = {samples[0]: set()}
+    for a, b in zip(samples, samples[1:], strict=False):
+        pa, pb = hand[a].set_index("label"), hand[b].set_index("label")
+        c = pa.index.intersection(pb.index)
+        same = ((pa.loc[c, "ppm_h"] - pb.loc[c, "ppm_h"]).abs() < 1e-4) & (
+            (pa.loc[c, "ppm_x"] - pb.loc[c, "ppm_x"]).abs() < 1e-3)  # fmt: skip
+        out[b] = set(c[same.to_numpy()])
+    return out
 
 
-@pytest.mark.skipif(not (GCN4 / "cnAD_ABD1_ratio0p28.xpk").exists(), reason="GCN4 data not present")
-def test_gcn4_cnad_titration_end_point():
-    # 15N cnAD (disordered, crowded) titrated with ABD1; hand assignments at both ends only
+def _hand(path, sample):
+    h = io.read_xpk(path, sample)
+    return h[h["resid"].notna() & ~h["label"].duplicated(keep=False)].reset_index(drop=True)
+
+
+# the consolidated titrations are at the top level of nmrdata (nmrdata/titrations has older
+# copies: the same spectra, but the Jan 2015 cnAD 0.28 list, before 99 was moved 0.54 ppm)
+CNAD = DATA / "cnAD_ABD1"
+
+
+@pytest.mark.skipif(not (CNAD / "hsqc/cnAD_ABD1_ratio4p8.xpk").exists(),
+                    reason="cnAD/ABD1 data not present")  # fmt: skip
+def test_gcn4_cnad_titration():
+    # 15N cnAD (disordered, crowded) titrated with ABD1; hand lists at ratio Inf, 4.8, 0.28
     names = [f"cnAD_ABD1_ratio{r}" for r in
              ("Inf", "11p2", "4p8", "3p1", "2p0", "1p1", "0p67", "0p5", "0p28")]  # fmt: skip
-    spectra = {n: io.read_spectrum(GCN4 / f"{n}.nv") for n in names}
+    spectra = {n: io.read_spectrum(CNAD / f"{n}.nv") for n in names}
     picked = pk.concat([pick_peaks(spectra[n], n, threshold=5) for n in names])
-    ends = {}
-    for n in (names[0], names[-1]):
-        h = io.read_xpk(GCN4 / f"{n}.xpk", n)
-        ends[n] = h[h["resid"].notna() & ~h["label"].duplicated(keep=False)]
-    res = track_series(picked, names, names[0], seeds=ends[names[0]], spectra=spectra)
-    acc, confident_wrong = _score(res, picked, {names[-1]: ends[names[-1]]}, names[-1:], spectra)
+    listed = [names[0], names[2], names[-1]]
+    hand = {n: _hand(CNAD / f"hsqc/{n}.xpk", n) for n in listed}
+    res = track_series(picked, names, names[0], seeds=hand[names[0]], spectra=spectra)
+    acc, confident_wrong = _score(res, picked, hand, names[-1:], spectra)
     assert acc > 0.68  # 72% when written (42 of 58 end-point peaks on a picked peak)
     assert confident_wrong <= 4  # 2 when written: the disagreements are flagged
+    # ratio 4.8: 45 of 116 hand peaks are where the free list has them; score the rest
+    skip = _unmoved(hand, listed)
+    acc, confident_wrong = _score(res, picked, hand, names[2:3], spectra, skip)
+    assert acc > 0.92  # 95% when written (the 45 left in place: all agree)
+    assert confident_wrong <= 3  # 1 when written
+
+
+NAD = DATA / "nAD_ABD1"
+
+
+@pytest.mark.skipif(not (NAD / "hsqc/nAD_ABD1_ratio0p57.xpk").exists(),
+                    reason="nAD/ABD1 data not present")  # fmt: skip
+def test_nad_abd1_titration():
+    # 15N nAD (1-100, disordered) titrated with ABD1; hand lists at every point
+    names = [f"nAD_ABD1_ratio{r}" for r in ("Inf", "9p9", "5p0", "3p1", "2p1", "1p0", "0p57")]
+    spectra = {n: io.read_spectrum(NAD / f"hsqc/{n}.nv") for n in names}
+    picked = pk.concat([pick_peaks(spectra[n], n, threshold=5) for n in names])
+    hand = {n: _hand(NAD / f"hsqc/{n}.xpk", n) for n in names}
+    res = track_series(picked, names, names[0], seeds=hand[names[0]], spectra=spectra)
+    unmoved = _unmoved(hand, names)
+    moved = {s: set(hand[s]["label"]) - unmoved[s] for s in names}
+    acc, confident_wrong = _score(res, picked, hand, names[1:], spectra, unmoved)
+    assert acc > 0.87  # 88.7% when written; the large disagreements are around 88-100
+    assert confident_wrong <= 10  # 8 when written
+    acc, confident_wrong = _score(res, picked, hand, names[1:], spectra, moved)
+    assert acc > 0.97  # 98.2% of the hand peaks left in place

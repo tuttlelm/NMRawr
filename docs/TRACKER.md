@@ -176,9 +176,12 @@ the binding fit in phase 4).
 3. **ABD1 + cAD titration** (hand lists at all 8 points): clusters (226/227/236), the fading peak
    234 (placeholders from 1:1 on), the peaks without signal (175, 196), and the shared progress
    against the values above.
-4. **GCN4 cnAD + ABD1** (`titrations/GCN4_ABD1/hsqc`, assigned at both ends, ratio Inf and
-   0.28): assignments carried from free to the last point against the hand list there.
-5. Synthetic series: crossing tracks, a track crossing the window edge (folding), a peak that
+4. **GCN4 cnAD + ABD1** (`cnAD_ABD1`, hand lists at ratio Inf, 4.8 and 0.28): assignments
+   carried from free against the hand lists at 4.8 and 0.28. The consolidated titrations are
+   at the top level of nmrdata; `nmrdata/titrations` has older copies (same spectra; its 0.28
+   list is from Jan 2015, before 99 was moved 0.54 ppm).
+5. **nAD + ABD1, ABD2, ABD3, ABD123** (`nAD_ABD*/hsqc`, hand lists at every point).
+6. Synthetic series: crossing tracks, a track crossing the window edge (folding), a peak that
    vanishes and returns.
 
 ## Status (first implementation, `nmrtools.tracking`)
@@ -220,7 +223,22 @@ at every point where the hand peak lies on a picked peak):
 | FimH temperature, from 298K (7 points, 149 residues) | 96.1% | 7 of 1038 (17 before doubt was carried along tracks) |
 | ABD1 + cAD titration, from free ABD1 (8 points, 75 residues) | 97.2% | |
 | FimH, assignment-free (tracks from the 261 peaks picked at 298K; scored by the hand labels of their starting peaks) | 96.8% (813 of 840) | 10 |
-| GCN4 cnAD + ABD1 titration, free to ratio 0.28 (9 points; end point only) | 72% (42 of 58) | 2 of 58 |
+| GCN4 cnAD + ABD1 titration, free to ratio 0.28 (9 points), at 0.28 | 72% (42 of 58) | 2 of 58 |
+| the same, at ratio 4.8 (hand peaks moved from the free list) | 95% | 1 |
+| nAD + ABD1, from free nAD (7 points, 88 residues) | 88.7% moved, 98.2% unmoved | 8 moved, 1 unmoved |
+| nAD + ABD2 (8 points) | 89.8% moved, 95.4% unmoved | 8, 2 |
+| nAD + ABD3 (7 points) | 94.0% moved, 99.0% unmoved | 8, 0 |
+| nAD + ABD123 (7 points) | 91.3% moved, 96.0% unmoved | 13, 2 |
+
+Hand lists may hold peaks that were never moved from the previous list (owner, Dec 2026: "some
+peaks could have been left without moving and forward copying is possible"). A hand peak at
+exactly the previous list's position is scored apart as "unmoved" (nAD + ABD1: 58 of 88 at the
+first step, 15 at the last; cnAD at 4.8: 45 of 116). Every hand position lies on signal (median
+S/N above 50), but a quarter to a third are more than 0.01 ppm from a picked maximum (shoulders,
+overlaps, positions set by eye) and are not scored. In nAD + ABD1 the large disagreements are
+in the binding region (90, 91, 94, 95, 97, 98, up to 1.6 ppm) and at 23, 49, 56, 65, 81 (mostly
+flagged). Progress estimated, in equal steps, or as the ABD:AD ratio changes these results by
+about 2 points either way.
 
 **Doubt is carried along tracks**: a link's `confidence` is the lowest link confidence from
 the reference out to it (each link's own is kept as `confidence_link`; a fixed link starts
