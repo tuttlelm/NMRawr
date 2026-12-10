@@ -31,7 +31,7 @@ temperature); assigned seeds with true shifts are folded into the reference wind
 from __future__ import annotations
 
 import logging
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 
 import numpy as np
@@ -42,6 +42,7 @@ from scipy.spatial.distance import cdist
 from nmrtools import peaks as pk
 from nmrtools.folding import fold_shift
 from nmrtools.picking import estimate_noise, pick_near, value_at
+from nmrtools.sites import Residues, map_residues, mapping_sites, site_factors
 from nmrtools.spectrum import Spectrum
 
 log = logging.getLogger(__name__)
@@ -204,6 +205,51 @@ def _cost(chi):
 # assignment of one point
 
 
+def _assignment_costs(
+    pred: np.ndarray,
+    spread: np.ndarray,
+    pts: np.ndarray,
+    gap: float,
+    resolution: float,
+    max_cluster: int,
+    share_cost: float,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """The cost matrix of assigning the peaks ``pts`` to the active tracks (rows; those with a
+    prediction): one column per peak, ``max_cluster - 1`` further copies of each peak for tracks
+    sharing it (within ``resolution`` of their predictions, at ``share_cost`` extra), and one
+    "no peak" column per row. Returns the matrix, the active rows and the normalised distances
+    (rows x peaks)."""
+    m = len(pts)
+    active = np.isfinite(pred[:, 0]) & np.isfinite(spread)
+    rows = np.nonzero(active)[0]
+    if not len(rows) or m == 0:
+        return np.zeros((len(rows), 0)), rows, np.zeros((len(rows), m))
+    d = cdist(pred[rows], pts)
+    chi = d / spread[rows, None]
+    copies = max_cluster - 1
+    cost = np.full((len(rows), m * (1 + copies) + len(rows)), _FORBID)
+    link_cost = _cost(chi)
+    cost[:, :m] = np.where(chi < gap, link_cost, _FORBID)
+    shared = np.where((chi < gap) & (d < resolution), link_cost + share_cost, _FORBID)
+    for c in range(copies):
+        cost[:, m * (1 + c) : m * (2 + c)] = shared
+    cost[np.arange(len(rows)), m * (1 + copies) + np.arange(len(rows))] = _cost(gap)
+    return cost, rows, chi
+
+
+def _solve(cost: np.ndarray, m: int) -> tuple[np.ndarray, float]:
+    """Optimal assignment of a cost matrix from `_assignment_costs`: per row the peak index (-1
+    for none), and the total cost."""
+    choice = np.full(cost.shape[0], -1)
+    if cost.shape[1] == 0:
+        return choice, 0.0
+    r, c = linear_sum_assignment(cost)
+    for ri, ci in zip(r, c, strict=True):
+        if ci < cost.shape[1] - cost.shape[0] and cost[ri, ci] < _FORBID:
+            choice[ri] = ci % m
+    return choice, float(cost[r, c].sum())
+
+
 def _assign(
     pred: np.ndarray,
     spread: np.ndarray,
@@ -219,24 +265,13 @@ def _assign(
     k_n, m = len(pred), len(pts)
     choice = np.full(k_n, -1)
     chi_out = np.full(k_n, np.nan)
-    active = np.isfinite(pred[:, 0]) & np.isfinite(spread)
-    if not active.any() or m == 0:
+    cost, rows, chi = _assignment_costs(pred, spread, pts, gap, resolution, max_cluster,
+                                        share_cost)  # fmt: skip
+    if not len(rows) or m == 0:
         return choice, chi_out
-    rows = np.nonzero(active)[0]
-    d = cdist(pred[rows], pts)
-    chi = d / spread[rows, None]
-    copies = max_cluster - 1
-    cost = np.full((len(rows), m * (1 + copies) + len(rows)), _FORBID)
-    link_cost = _cost(chi)
-    cost[:, :m] = np.where(chi < gap, link_cost, _FORBID)
-    shared = np.where((chi < gap) & (d < resolution), link_cost + share_cost, _FORBID)
-    for c in range(copies):
-        cost[:, m * (1 + c) : m * (2 + c)] = shared
-    cost[np.arange(len(rows)), m * (1 + copies) + np.arange(len(rows))] = _cost(gap)
-    r, c = linear_sum_assignment(cost)
-    for ri, ci in zip(r, c, strict=True):
-        if ci < m * (1 + copies) and cost[ri, ci] < _FORBID:
-            j = ci % m
+    sub, _ = _solve(cost, m)
+    for ri, j in enumerate(sub):
+        if j >= 0:
             choice[rows[ri]] = j
             chi_out[rows[ri]] = chi[ri, j]
     return choice, chi_out
@@ -812,16 +847,29 @@ def anchors_from_template(
     sample: str,
     factor: float = 1.0,
     spread: float = 0.03,
+    mapping: Residues | None = None,
+    sites: Iterable[float] = (),
+    site_width: float = 4,
+    site_factor: float = 4.0,
 ) -> pd.DataFrame:
     """Anchors from a related series (optional mode): the expected position of each seed at
-    ``sample`` is its own position plus ``factor`` times the change of the same label between
+    ``sample`` is its own position plus ``factor`` times the change of the same residue between
     two lists of the template (e.g. the free and bound lists of an isolated domain, a construct
     with a flexible linker, a mutant). Only the change is used, so referencing offsets between
     the datasets cancel. ``factor`` scales the change (e.g. for a different degree of
     saturation); ``spread`` (combined ppm) is how well the template is expected to predict.
 
+    ``mapping`` renumbers the template into the seeds' numbering (residues it leaves out get no
+    anchor); ``sites`` are where the seeds' construct differs from the template's (mutations,
+    template ends the seeds' construct continues past, e.g. 100.5 for nAD 1-100 in cnAD 1-134;
+    junctions of ``mapping`` are added): anchors within ``site_width`` of one get
+    ``site_factor`` times the spread (`nmrtools.sites`).
+
     Whether a template fits is a property of the system, not of the method: check it on peaks
     assigned in both (the GCN4 cAD/cnAD comparison in docs/TRACKER.md)."""
+    sites = list(sites) + mapping_sites(mapping, template_start["resid"].dropna().astype(int))
+    template_start = map_residues(template_start, mapping)
+    template_end = map_residues(template_end, mapping)
     a = seeds.dropna(subset=["label"]).drop_duplicates("label", keep=False).set_index("label")
     t0 = template_start.dropna(subset=["label"]).drop_duplicates("label", keep=False)
     t1 = template_end.dropna(subset=["label"]).drop_duplicates("label", keep=False)
@@ -831,7 +879,9 @@ def anchors_from_template(
     exp = a.loc[common, ["ppm_h", "ppm_x"]] + factor * d
     out = exp.reset_index()
     out.insert(1, "sample", sample)
-    out["spread"] = spread
+    resid = a.loc[common, "resid"].astype(int).to_numpy()
+    near = site_factors(resid, sites, site_width, site_factor)
+    out["spread"] = [spread * near[int(r)] for r in resid]
     return out
 
 

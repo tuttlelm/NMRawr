@@ -323,7 +323,11 @@ sample, factor, spread)` makes them from a related series (seed position plus th
 change for the same label, so referencing offsets cancel). An anchor is a soft observation:
 combined with the track's prediction at its point (inverse-variance), standing in for
 interpolation where the track is not linked, and counted in path comparisons (swap tests,
-offshoots), so it never fixes a link.
+offshoots), so it never fixes a link. `anchors_from_template` also takes a residue `mapping` (a template
+numbered differently) and `sites` where the constructs differ (mutations, ends, junctions;
+`nmrtools.sites`): anchors within 4 residues get 4 times the spread. On cnAD a site at 100.5
+(nAD's end) loosens 4 anchors and changes the end-point score within noise (79% against 81%,
+no confident errors either way).
 
 On cnAD + ABD1, anchors at ratio 0.28 from nAD + ABD1 (2014, free and 0.57 lists; 88
 residues) and cAD + ABD1 (2009, free and 3x lists; 28 residues), factor 1: end point 81% (47

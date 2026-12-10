@@ -13,6 +13,9 @@ Phase 0 modules:
 - `tcoeff`: amide proton temperature coefficients.
 - `export`: per-residue values for PyMOL.
 - `plots`: matplotlib figures (each function returns a figure and never calls ``show()``).
+
+Later phases: `spectrum` and `io` (spectra), `picking`, `folding`, `tracking` (peaks through a
+series) and `transfer` (assignments carried to another spectrum).
 """
 
 __version__ = "0.0.1.dev0"

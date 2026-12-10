@@ -322,9 +322,48 @@ When a label's residue name differs from the sequence, the label's is kept unles
   Most Ube2W and UBC-16 datasets are not available yet (the `.nv` files the Ube2W lists name
   are not in nmrdata), so neither can be tested on them. The machinery can be tested now on
   constructs of one protein: nAD (1-100) and cAD (101-134) assignments transferred to cnAD
-  (free shifts agree to 0.011 ppm), and nAD to mini-nAD (nAD with 21-40 and 52-60 deleted, or
-  22-41 by another note; its lists keep nAD numbering, so the deletions change neighbours'
-  shifts without needing an alignment), all with hand lists to score against.
+  (free shifts agree to 0.011 ppm), and nAD to mini-nAD, all with hand lists to score against.
+  The mini-nAD lists are numbered on the mini construct's own sequence (shifts match nAD with
+  the map nAD 1-20 as is, 41-51 -> 21-31, 61-100 -> 32-71; deletions 21-40 and 52-60).
+
+  Status (Dec 2026): `nmrtools.transfer.transfer_assignments` (feature 1). Expected positions
+  from the source (renumbered by an optional map; residues it leaves out are not transferred),
+  one optimal assignment of the target's peaks with the tracker's cost, a confidence per
+  transfer from how much worse the best assignment gets without it, and a referencing offset
+  and spread estimated from the confident transfers (`spread="auto"`); `spread_scale` loosens
+  residues known to differ otherwise. `TransferResult.peak_table` labels the target's peaks (a shared
+  peak is listed once per residue). Results against the target hand lists (peaks picked at 5 x
+  noise; scorable = hand peak on a picked peak):
+
+  Sites (`nmrtools.sites`): where the target's sequence differs from the source's (deletion
+  junctions, found from the map; construct ends the target continues past and mutations, given
+  as `sites`, e.g. 100.5 for nAD's end inside cnAD), residues within `site_width` (4) get
+  `site_factor` (4) times the spread and at most `site_confidence` (0.5): their transfers are
+  proposals to check, because where surroundings change a peak near the old position may be
+  another's. Anchors (`anchors_from_template`) take the same `mapping` and `sites` (looser
+  spread only). Results against the target hand lists (peaks picked at 5 x noise; scorable =
+  hand peak on a picked peak):
+
+  | source -> target | transferred right | confidence > 0.9 (wrong) |
+  |---|---|---|
+  | nAD free -> cnAD free (2014, same conditions), site 100.5 | 51 of 53 (57 scorable) | 51 (0); 52 (1) without the site |
+  | cAD free (2009) -> cnAD free (2014), site 100.5 | 18 of 18 | 18 (0) |
+  | nAD 0.57 -> cnAD 0.28 (bound), site 100.5 | 41 of 44 | 38 (0); 39 (1) without |
+  | nAD free -> mini-nAD free (2012), map (junctions 20.5, 31.5) | 36 of 59 | 31 (1); 40 (10) without sites |
+
+  Next to a difference the source's shifts may not hold at all: mini-nAD residues within a few
+  of a deletion sit 0.05-0.4 ppm from their nAD shifts (median elsewhere 0.019), cnAD 99 sits
+  0.07 ppm from nAD 99 with an unassigned peak 0.007 ppm from the expected position, and the
+  terminal 100 moves 1.2 ppm. A looser spread alone did not stop 99 going to that peak with
+  confidence 1; the cap does. The confidence says a transfer is unambiguous given the spreads,
+  not that the residue's surroundings are unchanged.
+
+  Not yet: building the residue map from a sequence alignment (homologs: spreads by sequence
+  identity); effects through space (folded proteins; owner: possible for any of these sites,
+  less likely in an IDP), planned as a helper that reads residue neighbours within a distance
+  of a site from a PDB file (coordinate lines parsed directly, no new dependency) and gives
+  them a factor through `spread_scale`; transfer into a crowded target where several residues
+  are missing (the "no peak" choice costs as much as a peak at 15 spreads).
 
 ## Sources
 
