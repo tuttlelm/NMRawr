@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 import numpy as np
+import pandas as pd
 import pytest
 from matplotlib.figure import Figure
 
@@ -31,22 +32,70 @@ def test_temperature_coefficients(series):
     assert tc2["label"].tolist() == ["2.HN", "3.HN"]
 
 
-def test_write_pymol_values(tmp_path):
-    p = tmp_path / "v.txt"
-    export.write_pymol_values({2: 0.1, 4: 0.3}, p)
-    assert p.read_text().split() == ["0.1", "-10.0", "0.3"]
-    export.write_pymol_values({2: 0.1}, p, residues=range(1, 4))
-    assert p.read_text().split() == ["-10.0", "0.1", "-10.0"]
+def test_residue_values_selects_atoms_and_states():
+    tab = pd.DataFrame(
+        {
+            "label": ["5.HN", "5.HE1", "5b.HN", "6.HN", "7.HD21", "7.HD22", "8.HN"],
+            "csp": [0.1, 0.2, 0.3, np.nan, 0.4, 0.5, 0.6],
+        }
+    )
+    bb = export.residue_values(tab, "csp")
+    assert bb.values.tolist() == [[5, "HN", 0.1], [8, "HN", 0.6]]
+    allv = export.residue_values(tab, "csp", atoms=None)
+    assert allv["atom"].tolist() == ["HE1", "HN", "HD21", "HD22", "HN"]
+    minor = export.residue_values(tab, "csp", state="b")
+    assert minor.values.tolist() == [[5, "HN", 0.3]]
+    with pytest.raises(ValueError, match="select one sample first"):
+        export.residue_values(pd.concat([tab, tab]), "csp")
 
 
 def test_write_pymol_script(tmp_path):
+    tab = pd.DataFrame({"label": ["2.HN", "4.HN", "4.HE1", "-3.HN"], "v": [0.0, 0.3, 0.15, 0.3]})
+    vals = export.residue_values(tab, "v", atoms=None)
     p = tmp_path / "v.pml"
-    export.write_pymol_script({2: 0.1, 4: 0.3}, p, "prot")
+    scale = export.write_pymol_script(vals, p, "prot and chain A", title="test")
     text = p.read_text()
-    assert "alter ((prot) and name CA) and resi 4, b=0.3" in text
-    assert (
-        "spectrum b, white_red, ((prot) and name CA) and b > -9.5, minimum=0.1, maximum=0.3" in text
-    )
+    assert scale == export.ColorScale("Reds", 0.0, 0.3)
+    assert "color grey70, (prot and chain A)" in text
+    assert "alter (prot and chain A) and resi 4 and name CA, b=0.3" in text
+    assert "alter (prot and chain A) and resi 4 and name NE1, b=0.15" in text
+    assert "show spheres, (prot and chain A) and resi 4 and name NE1" in text
+    assert "color nmrtools_c" in text and "and resi 2 and name N+CA+C+O" in text
+    assert "resi \\-3 and name CA" in text  # negative number escaped
+    assert "cmd.count_atoms(s) == 0" in text  # numbering check
+    # the same value gets the same colour
+    c4 = [ln for ln in text.splitlines() if ln.endswith("resi 4 and name N+CA+C+O")][0]
+    cm3 = [ln for ln in text.splitlines() if ln.endswith("resi \\-3 and name N+CA+C+O")][0]
+    assert c4.split()[1] == cm3.split()[1]
+
+
+def test_write_pymol_script_numbering_and_clashes(tmp_path):
+    p = tmp_path / "v.pml"
+    export.write_pymol_script({2: 0.1, 4: 0.3}, p, "prot", offset=-1)
+    assert "resi 1 and name CA" in p.read_text() and "resi 3 and name CA" in p.read_text()
+    export.write_pymol_script({2: 0.1, 4: 0.3}, p, "prot", mapping={2: 102}, offset=0)
+    assert "resi 102 and name CA" in p.read_text() and "resi 4 and name CA" in p.read_text()
+    nh2 = pd.DataFrame({"resid": [7, 7], "atom": ["HD21", "HD22"], "value": [0.4, 0.5]})
+    with pytest.raises(ValueError, match="7.HD21 -> ND2"):
+        export.write_pymol_script(nh2, p, "prot")
+
+
+def test_color_scale_bins():
+    cont = export.ColorScale("Reds", 0.0, 1.0)
+    binned = export.ColorScale("Reds", 0.0, 1.0, bins=2)
+    assert not np.allclose(cont.rgb([0.1]), cont.rgb([0.4]))
+    np.testing.assert_allclose(binned.rgb([0.1]), binned.rgb([0.4]))
+    np.testing.assert_allclose(cont.rgb([2.0]), cont.rgb([1.0]))  # clipped
+
+
+def test_plot_tcoeff_side_chains(series):
+    table, temps = series
+    tc = tcoeff.temperature_coefficients(table, temps)
+    extra = tc.iloc[:1].assign(label="1.HE1", atom="HE1")
+    tc = pd.concat([tc, extra], ignore_index=True)
+    labels = lambda f: [t.get_text() for t in f.axes[0].get_xticklabels()]  # noqa: E731
+    assert "1.HE1" not in labels(plots.plot_tcoeff(tc))
+    assert "1.HE1" in labels(plots.plot_tcoeff(tc, side_chains=True))
 
 
 def test_plots_return_figures(series):
@@ -64,5 +113,14 @@ def test_plots_return_figures(series):
         plots.plot_residue_bars(per_res, dist, "t303", pairing),
         plots.plot_csp_vs_nearest(per_res, dist, "t303"),
         plots.plot_tcoeff(tcoeff.temperature_coefficients(table, temps)),
+        plots.plot_colorbar(export.ColorScale("Reds", 0, 0.3, bins=6), "CSP, ppm"),
     ]
     assert all(isinstance(f, Figure) for f in figs)
+
+
+def test_pymol_comments_have_no_semicolons(tmp_path):
+    """PyMOL splits lines at ";" even inside comments and runs the rest as a command."""
+    p = tmp_path / "v.pml"
+    export.write_pymol_script({2: 0.1}, p, "prot; and chain A", title="a; b")
+    comments = [ln for ln in p.read_text().splitlines() if ln.startswith("#")]
+    assert comments and not any(";" in ln for ln in comments)

@@ -371,7 +371,7 @@ def label_shifts(
                 ", ".join(dup_labels),
             )
         rows = rows[~rows["label"].isin(dup_labels)]
-    return rows.set_index("label")[["peak", "resid", "ppm_h", "ppm_x"]]
+    return rows.set_index("label")[["peak", "resid", "state", "atom", "ppm_h", "ppm_x"]]
 
 
 def coordinates(

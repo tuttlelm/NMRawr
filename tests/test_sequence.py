@@ -138,7 +138,8 @@ def test_negative_and_zero_numbers_through_analysis(tmp_path):
     assert c["resid"].tolist() == [-2, 0]
     p = tmp_path / "v.pml"
     export.write_pymol_script(dict(zip(c["resid"], c["csp"], strict=True)), p, "prot")
-    assert "and resi \\-2, b=" in p.read_text() and "and resi 0, b=" in p.read_text()
+    assert "and resi \\-2 and name CA, b=" in p.read_text()
+    assert "and resi 0 and name CA, b=" in p.read_text()
 
 
 def test_states_share_residue_type():

@@ -6,14 +6,17 @@ from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
 
+import matplotlib as mpl
 import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
+from matplotlib.cm import ScalarMappable
 from matplotlib.colors import LinearSegmentedColormap, Normalize
 from matplotlib.figure import Figure
 
 from nmrtools import peaks as pk
 from nmrtools.compare import Pairing
+from nmrtools.export import ColorScale
 from nmrtools.tcoeff import HBOND_THRESHOLD
 
 _RED_WHITE_RED = LinearSegmentedColormap.from_list(
@@ -313,25 +316,62 @@ def plot_csp_vs_nearest(
     return fig
 
 
-def plot_tcoeff(tcoeff: pd.DataFrame, threshold: float = HBOND_THRESHOLD) -> Figure:
-    """Temperature coefficients per label with standard errors and the H-bond threshold."""
-    order = _label_order(tcoeff)
-    t = tcoeff.set_index("label").loc[order]
+def plot_tcoeff(
+    tcoeff: pd.DataFrame,
+    threshold: float = HBOND_THRESHOLD,
+    side_chains: bool = False,
+    minor_states: bool = False,
+) -> Figure:
+    """Temperature coefficients per label with standard errors and the H-bond threshold.
+
+    Backbone amides of the major state are coloured by the threshold (blue above it: probably
+    hydrogen-bonded), which was established for backbone amides. ``side_chains`` and
+    ``minor_states`` add those labels, hatched and not coloured by the threshold.
+    """
+    backbone = (tcoeff["atom"] == "HN") & tcoeff["state"].isna()
+    keep = backbone.copy()
+    if side_chains:
+        keep |= (tcoeff["atom"] != "HN") & tcoeff["state"].isna()
+    if minor_states:
+        keep |= tcoeff["state"].notna() & ((tcoeff["atom"] == "HN") | side_chains)
+    sel = tcoeff[keep]
+    order = _label_order(sel)
+    t = sel.set_index("label").loc[order]
+    is_bb = (t["atom"] == "HN") & t["state"].isna()
     above = t["tcoeff"] > threshold
+    colors = np.where(~is_bb, "white", np.where(above, "tab:blue", "tab:gray"))
     fig, ax = plt.subplots(figsize=(max(8, 0.14 * len(order) + 2), 4))
-    ax.bar(
-        range(len(order)),
-        t["tcoeff"],
-        yerr=t["tcoeff_se"],
-        width=0.8,
-        color=np.where(above, "tab:blue", "tab:gray"),
-        error_kw={"lw": 0.6},
-    )
-    ax.axhline(threshold, ls="--", color="k", lw=0.8, label=f"{threshold} ppb/K")
-    ax.set_xticks(range(len(order)), order, rotation=90, fontsize=7)
+    x = np.arange(len(order))
+    bars = ax.bar(x, t["tcoeff"], yerr=t["tcoeff_se"], width=0.8, color=colors,
+                  edgecolor=np.where(is_bb, "none", "0.3"), error_kw={"lw": 0.6})  # fmt: skip
+    for bar, bb in zip(bars, is_bb, strict=True):
+        if not bb:
+            bar.set_hatch("///")
+    ax.axhline(threshold, ls="--", color="k", lw=0.8, label=f"{threshold} ppb/K (backbone)")
+    if (~is_bb).any():
+        ax.bar(
+            [], [], color="white", edgecolor="0.3", hatch="///", label="side chain / minor state"
+        )
+    ax.set_xticks(x, order, rotation=90, fontsize=7)
     ax.set_xlim(-1, len(order))
     ax.set_ylabel(r"$T_{coeff}$, ppb/K")
     ax.set_xlabel("residue")
     ax.legend()
     fig.tight_layout()
+    return fig
+
+
+def plot_colorbar(scale: ColorScale, label: str = "", horizontal: bool = True) -> Figure:
+    """A colour bar for a `nmrtools.export.ColorScale`, for example the one returned by
+    `nmrtools.export.write_pymol_script`, to go with a structure figure."""
+    size = (4, 0.9) if horizontal else (1.2, 4)
+    fig, ax = plt.subplots(figsize=size, layout="constrained")
+    mappable = ScalarMappable(norm=scale.norm(), cmap=mpl.colormaps[scale.cmap])
+    fig.colorbar(
+        mappable,
+        cax=ax,
+        orientation="horizontal" if horizontal else "vertical",
+        label=label,
+        extend="both",
+    )
     return fig

@@ -25,6 +25,12 @@ in the middle of a series and come back.
   set aside: NMRViewJ and NMRFx script in Jython (no numpy/scipy), so the tracker would have to be
   rewritten in Java.
 
+- PyMOL 3 is the target for structure output (`/usr/software/pymol/bin/pymol`). nmrtools writes
+  self-contained `.pml` scripts and does not import PyMOL, so it keeps its own environment
+  (PyMOL 3 bundles Python 3.10; nmrtools requires 3.11). PyMOL 3's Python already has
+  `ipykernel`, so a notebook kernel with both is possible later (nmrtools would then need to
+  support 3.10).
+
 ## Phases
 
 0. **Core library** (in progress): peak table, `.xpk` and Sparky input/output, CSP, CSD,
@@ -85,13 +91,24 @@ they are wrong or fragile, nmrtools does better; each difference is listed here 
    good pairings is chosen.
 4. **Each pair of samples is paired once** and the result mirrored; the optimal pairing is the
    same in both directions.
-5. **The CSP penalty uses the value given**; the notebooks used 0.5 ppm whenever any penalty
-   was set.
+5. **The CSP penalty counts labels found in only one of the two lists**:
+   `(sum of CSPs over shared labels + penalty * unshared) / (shared + unshared)`. The notebooks
+   used the difference in label counts, `(sum + penalty * |n_ref - n_sample|) / max(n)`, which
+   misses labels lost from one list and gained in the other (FimH GtoP `L34K_Mannose` vs `R60P`:
+   count difference 1, 9 unshared labels), and used 0.5 ppm whatever penalty was given. A penalty
+   below the mean CSP lowers the score. Labels missing by design (a residue mutated to proline)
+   are still penalised; excluding them needs a sequence per sample (later).
 6. **Nearest and paired distances are keyed by peak number**, so they cannot be misaligned with
    the CSP table (the notebooks matched them by row position, which needed a re-sort).
-7. **PyMOL values are set by residue number** in a `.pml` script and coloured with PyMOL's
-   `spectrum`; the old one-value-per-CA text format is still available. The notebooks' format
-   relies on the structure having exactly one CA per value, in order.
+7. **PyMOL scripts match values by residue number and atom, not by order.** The notebooks wrote
+   one value per line and a `.pml` assigned them in turn to the CAs of the object (coloured with
+   `color_b.py`), so any gap or numbering offset shifted every later value. `write_pymol_script`
+   writes one self-contained script: values in the b-factors of CA (backbone) or the side-chain
+   nitrogen (NE1, ND2, ...), explicit colours from the same `ColorScale` as
+   `plots.plot_colorbar`, side-chain nitrogens as spheres, grey for residues without a value, a
+   numbering offset or mapping to the structure, and a check that prints values that found no
+   atom. `residue_values` picks one value per residue and atom (backbone `HN` and the major
+   state by default) and refuses ambiguous input. The one-value-per-line format is dropped.
 8. **Shifts are float64.** Some older copies stored them as float16; on the FimH lists that
    gave CSP errors of median 0.003 ppm and up to 0.017 ppm (proton spacing in float16 is about
    0.008 ppm near 8 to 10 ppm). Affected: `read_xpks.ipynb` and
@@ -102,7 +119,10 @@ they are wrong or fragile, nmrtools does better; each difference is listed here 
 10. **Minor-state letters are kept** (`280b.hn` is state `b` of residue 280). The notebooks
     kept only the digits, so a minor state collided with the major peak of the same residue.
 11. **Figures use matplotlib only** (no seaborn), return the figure and never call `show()`.
-12. **Temperature coefficients are fitted per series**: `temperature_coefficients` takes the
+12. **The temperature-coefficient figure shows backbone amides by default**, coloured by the
+    -4.5 ppb/K threshold, which was established for backbone amides; side chains and minor
+    states are optional and hatched, not coloured by the threshold.
+13. **Temperature coefficients are fitted per series**: `temperature_coefficients` takes the
     samples of one series. The temperature notebook's loop collects points across all reference
     series before each fit, so loading two series together (such as with and without mannose)
     would mix them into the second series' fits.
@@ -156,15 +176,8 @@ When a label's residue name differs from the sequence, the label's is kept unles
 
 ## Open questions
 
-- **CSP penalty.** It counts the difference in the numbers of labelled peaks, not labels missing
-  from one of the two lists. Keep, or penalise unmatched labels?
 - **Sample `ubc-16_WT_NHSQC08112026` vs `WT-CSD-ref-08212026`** (Ube2W): the same peak count
   but a CSD of 0.25 ppm, higher than against the mutants; possibly a referencing offset.
-
-- **Temperature-coefficient figure** colours side-chain NH (such as Trp HE1) against the
-  backbone-amide H-bond threshold; show backbone only, or mark side chains?
-- **PyMOL export** takes one value per residue, so for residues with a side-chain NH the caller
-  chooses which atom; add an atom filter defaulting to `HN`?
 
 ## Sources
 

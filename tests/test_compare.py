@@ -42,6 +42,12 @@ def test_csp_matrix_and_penalty(table):
     t = pk.concat([table, make_peaks("C", [("1.hn", 8.01, 120.1)])])
     mp = compare.csp_matrix(t, penalty=0.5)
     assert mp.loc["A", "C"] == pytest.approx((STEP + 0.5 * 2) / 3)
+    # same number of labels, but one label differs in each list: 2 unshared labels
+    d = pk.concat(
+        [table, make_peaks("D", [("1.hn", 8.01, 120.1), ("2.hn", 8.51, 115.1), ("4.hn", 7, 110)])]
+    )
+    md = compare.csp_matrix(d, penalty=0.5)
+    assert md.loc["A", "D"] == pytest.approx((2 * STEP + 0.5 * 2) / 4)
 
 
 def test_csd_pairs_shifted_peaks(table):

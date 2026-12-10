@@ -33,8 +33,8 @@ def temperature_coefficients(
     ``min_points`` samples are left out. A label on more than one peak in a list is left out of
     that list's points with a warning (``duplicates``, see `nmrtools.peaks.label_shifts`).
 
-    Returns one row per label: ``label``, ``resid``, ``n`` (points), ``tcoeff`` (ppb/K),
-    ``tcoeff_se`` (standard error, ppb/K), ``intercept`` (ppm) and ``r2``.
+    Returns one row per label: ``label``, ``resid``, ``state``, ``atom``, ``n`` (points),
+    ``tcoeff`` (ppb/K), ``tcoeff_se`` (standard error, ppb/K), ``intercept`` (ppm) and ``r2``.
     """
     shifts = []
     for sample, temp in temperatures.items():
@@ -44,6 +44,8 @@ def temperature_coefficients(
                 {
                     "label": s.index,
                     "resid": s["resid"].to_numpy(),
+                    "state": s["state"].to_numpy(),
+                    "atom": s["atom"].to_numpy(),
                     "t": float(temp),
                     "ppm_h": s["ppm_h"].to_numpy(float),
                 }
@@ -62,6 +64,8 @@ def temperature_coefficients(
             {
                 "label": label,
                 "resid": grp["resid"].iloc[0],
+                "state": grp["state"].iloc[0],
+                "atom": grp["atom"].iloc[0],
                 "n": len(grp),
                 "tcoeff": fit.slope * 1000.0,
                 "tcoeff_se": fit.stderr * 1000.0,
@@ -70,7 +74,8 @@ def temperature_coefficients(
             }
         )
     out = pd.DataFrame(
-        rows, columns=["label", "resid", "n", "tcoeff", "tcoeff_se", "intercept", "r2"]
+        rows,
+        columns=["label", "resid", "state", "atom", "n", "tcoeff", "tcoeff_se", "intercept", "r2"],
     )
     out["resid"] = out["resid"].astype("Int64")
     return out.sort_values(["resid", "label"], na_position="last", ignore_index=True)

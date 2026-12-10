@@ -19,6 +19,11 @@ uv pip install --python .venv/bin/python -e ".[dev]"
 Regression tests read research data from `$NMRTOOLS_TESTDATA` (default `/data/tuttle/nmrdata`)
 and skip when it is absent. Never copy that data into the repository; it is public.
 
+PyMOL: use PyMOL 3 (`/usr/software/pymol/bin/pymol`, licensed, works from the command line and
+as a library in its own Python 3.10). The `pymol` first on the PATH is an old 2.5.4 in the base
+conda environment that cannot read the PyMOL 3 licence. `tests/test_pymol_run.py` runs generated
+scripts in PyMOL 3 (`$NMRTOOLS_PYMOL`) and skips when it is absent.
+
 ## Conventions
 
 - Every `.py` file starts with `# SPDX-License-Identifier: GPL-3.0-or-later`.

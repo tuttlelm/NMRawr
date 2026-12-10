@@ -39,6 +39,12 @@ ref, other = csd.samples[:2]
 per_residue = compare.assigned_csp(table, ref, [other])
 nearest = compare.peak_distances(table, ref, other, pairing=csd.pairings[(ref, other)])
 plots.plot_residue_bars(per_residue, nearest, other, csd.pairings[(ref, other)]).savefig("bars.pdf")
+
+# colour a structure by the CSPs (matched by residue number; Trp indoles on NE1 as spheres)
+from nmrtools import export
+values = export.residue_values(per_residue, "csp", atoms=["HN", "HE1"])
+scale = export.write_pymol_script(values, "csp.pml", "1x23 and chain A", title=f"{other} vs {ref}")
+plots.plot_colorbar(scale, "CSP, ppm").savefig("csp_colorbar.pdf")
 ```
 
 ## License

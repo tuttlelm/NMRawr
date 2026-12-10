@@ -1,28 +1,100 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Per-residue values for structure figures in PyMOL.
+"""Per-residue values on structures in PyMOL.
 
-`write_pymol_script` writes a ``.pml`` script that sets the b-factors of chosen atoms residue
-by residue (by residue number, so gaps in the structure or in the data cannot shift values onto
-the wrong residue) and colours them with PyMOL's built-in ``spectrum``. `write_pymol_values` writes
-the older format of the notebooks: one value per line for a range of residues, missing ones as
--10.
+`write_pymol_script` writes a self-contained ``.pml`` script. It matches values to the structure
+by residue number (and atom), never by order, so gaps in the structure or the data cannot shift
+values onto the wrong residues; it needs no other script (such as ``color_b.py``).
+
+For each value the script
+
+- stores it in the b-factor of one atom: CA for a backbone amide, and the nitrogen of a
+  side-chain NH (NE1 of a tryptophan indole, ND2/NE2 of an NH2 group, ...), so it remains
+  available to ``spectrum`` or ``color_b``;
+- colours the residue's backbone (or the side-chain nitrogen) explicitly, with colours from the
+  same `ColorScale` that `nmrtools.plots.plot_colorbar` draws, so the structure matches the
+  figures; side-chain nitrogens are shown as spheres;
+- colours residues without a value grey;
+- checks that every value found its atom, and prints those that did not (residue numbers that
+  do not match the structure).
+
+`residue_values` picks one value per residue and atom from a per-label table (CSPs,
+temperature coefficients, nearest-peak distances).
 """
 
 from __future__ import annotations
 
 from collections.abc import Iterable, Mapping
+from dataclasses import dataclass
 from pathlib import Path
 
+import matplotlib as mpl
 import numpy as np
 import pandas as pd
+from matplotlib.colors import BoundaryNorm, Normalize
 
-MISSING = -10.0
+from nmrtools import peaks as pk
+from nmrtools.nomenclature import bonded_x_atom
 
 
-def _as_series(values: Mapping[int, float] | pd.Series) -> pd.Series:
-    s = pd.Series(values, dtype=float)
-    s.index = s.index.astype(int)
-    return s
+@dataclass(frozen=True)
+class ColorScale:
+    """A colour scale: a matplotlib colormap between ``vmin`` and ``vmax``, continuous or in
+    ``bins`` equal steps. Values outside the range get the end colours."""
+
+    cmap: str = "Reds"
+    vmin: float = 0.0
+    vmax: float = 1.0
+    bins: int | None = None
+
+    def norm(self) -> Normalize:
+        if self.bins:
+            cmap = mpl.colormaps[self.cmap]
+            return BoundaryNorm(np.linspace(self.vmin, self.vmax, self.bins + 1), cmap.N)
+        return Normalize(self.vmin, self.vmax)
+
+    def rgb(self, values: Iterable[float]) -> np.ndarray:
+        """RGB rows (0 to 1) for the values."""
+        v = np.clip(np.asarray(list(values), dtype=float), self.vmin, self.vmax)
+        return np.asarray(mpl.colormaps[self.cmap](self.norm()(v)))[:, :3]
+
+
+def residue_values(
+    table: pd.DataFrame,
+    column: str,
+    atoms: Iterable[str] | None = ("HN",),
+    state: str | None = None,
+) -> pd.DataFrame:
+    """One value per residue and atom from a per-label table.
+
+    ``table`` has a ``label`` column and the value ``column``: for example the CSPs of one
+    sample (`nmrtools.compare.assigned_csp`), temperature coefficients or nearest-peak
+    distances. ``atoms`` chooses which labels to use (by default backbone amides; None for all,
+    including side chains) and ``state`` which state (None: the major state). Rows without a
+    value are dropped. Returns ``resid``, ``atom`` and ``value``. Raises ValueError if a label
+    occurs more than once (select one sample first).
+    """
+    parts = [pk.split_label(lab) for lab in table["label"]]
+    df = pd.DataFrame(
+        {
+            "label": table["label"].to_numpy(),
+            "resid": [p.resid for p in parts],
+            "state": [p.state for p in parts],
+            "atom": [pk.parse_label(lab)[1] for lab in table["label"]],
+            "value": pd.to_numeric(table[column], errors="coerce").to_numpy(),
+        }
+    )
+    df = df[df["resid"].notna() & df["value"].notna()]
+    df = df[df["state"].isna()] if state is None else df[df["state"] == state]
+    if atoms is not None:
+        df = df[df["atom"].isin(set(atoms))]
+    dup = df["label"].duplicated(keep=False)
+    if dup.any():
+        raise ValueError(
+            f"labels with more than one value (select one sample first): "
+            f"{sorted(set(df.loc[dup, 'label']))}"
+        )
+    out = df[["resid", "atom", "value"]].astype({"resid": int}).reset_index(drop=True)
+    return out.sort_values(["resid", "atom"], ignore_index=True)
 
 
 def _resi(r: int) -> str:
@@ -31,55 +103,114 @@ def _resi(r: int) -> str:
     return f"\\{int(r)}" if int(r) < 0 else str(int(r))
 
 
-def write_pymol_values(
-    values: Mapping[int, float] | pd.Series,
-    path: str | Path,
-    residues: Iterable[int] | None = None,
-    missing: float = MISSING,
-) -> None:
-    """Write one value per line for each residue in ``residues`` (default: lowest to highest
-    residue with a value), using ``missing`` for residues without a value."""
-    s = _as_series(values)
-    if residues is None:
-        residues = range(int(s.index.min()), int(s.index.max()) + 1) if len(s) else []
-    lines = []
-    for r in residues:
-        v = s.get(r, np.nan)
-        lines.append(str(missing if pd.isna(v) else float(v)))
-    Path(path).write_text("\n".join(lines) + "\n")
+def _comment(text: str) -> str:
+    """A ``.pml`` comment line. PyMOL splits command lines at ``;`` even after ``#`` and runs
+    the rest as a command, so semicolons are replaced."""
+    return "# " + text.replace(";", ",")
+
+
+def _target_atom(atom: str) -> str:
+    """The structure atom that carries a value: CA for the backbone amide, else the nitrogen of
+    the side-chain NH."""
+    return "CA" if atom == "HN" else bonded_x_atom(atom)
 
 
 def write_pymol_script(
-    values: Mapping[int, float] | pd.Series,
+    values: pd.DataFrame | Mapping[int, float] | pd.Series,
     path: str | Path,
     selection: str,
-    atoms: str = "name CA",
-    palette: str = "white_red",
-    minimum: float | None = None,
-    maximum: float | None = None,
+    scale: ColorScale | None = None,
+    offset: int = 0,
+    mapping: Mapping[int, int] | None = None,
     missing_color: str = "grey70",
-) -> None:
-    """Write a ``.pml`` script that maps per-residue values onto ``selection``.
+    side_chain_spheres: bool = True,
+    title: str = "",
+) -> ColorScale:
+    """Write a ``.pml`` script that colours ``selection`` by per-residue values.
 
-    The script sets ``b`` to the value on the ``atoms`` of each residue with a value, colours
-    those atoms with ``spectrum b, palette`` between ``minimum`` and ``maximum`` (by default the
-    value range) and colours residues without a value ``missing_color``.
+    ``values`` is a table from `residue_values` (``resid``, ``atom``, ``value``), or a mapping
+    from residue number to a backbone value. ``selection`` is the PyMOL selection to colour (an
+    object, or for example ``"1x23 and chain A"``). Structure residue numbers are
+    ``mapping[resid]`` where given, else ``resid + offset``. ``scale`` defaults to a white-to-red
+    scale over the range of the values. Returns the scale, for `nmrtools.plots.plot_colorbar`.
+
+    Raises ValueError if two values would land on one atom (for example both protons of an NH2
+    group: choose one with ``residue_values(..., atoms=...)``).
     """
-    s = _as_series(values).dropna()
-    if minimum is None:
-        minimum = float(s.min()) if len(s) else 0.0
-    if maximum is None:
-        maximum = float(s.max()) if len(s) else 1.0
-    sel = f"({selection}) and {atoms}"
-    out = [
-        "# per-residue values written by nmrtools",
-        f"alter {sel}, b={MISSING}",
+    if isinstance(values, pd.DataFrame):
+        v = values[["resid", "atom", "value"]].copy()
+    else:
+        s = pd.Series(values, dtype=float)
+        v = pd.DataFrame({"resid": s.index.astype(int), "atom": "HN", "value": s.to_numpy()})
+    v = v.dropna(subset=["value"])
+    v["resi"] = [
+        int(mapping[r]) if mapping and r in mapping else int(r) + offset for r in v["resid"]
     ]
-    out += [f"alter ({sel}) and resi {_resi(r)}, b={float(v)!r}" for r, v in s.items()]
-    out += [
-        f"color {missing_color}, {selection}",
-        f"spectrum b, {palette}, ({sel}) and b > {MISSING + 0.5}, "
-        f"minimum={minimum}, maximum={maximum}",
-        "rebuild",
+    v["target"] = [_target_atom(a) for a in v["atom"]]
+    clash = v.duplicated(["resi", "target"], keep=False)
+    if clash.any():
+        rows = v[clash]
+        raise ValueError(
+            "more than one value for the same structure atom: "
+            + ", ".join(f"{r.resid}.{r.atom} -> {r.target}" for r in rows.itertuples())
+        )
+    if scale is None:
+        lo = float(v["value"].min()) if len(v) else 0.0
+        hi = float(v["value"].max()) if len(v) else 1.0
+        scale = ColorScale("Reds", min(lo, 0.0), hi if hi > min(lo, 0.0) else 1.0)
+    rgb = scale.rgb(v["value"]) if len(v) else np.empty((0, 3))
+
+    sel = f"({selection})"
+    numbering = "residue numbers as in the peak lists"
+    if mapping:
+        numbering = f"structure residue numbers from a mapping ({len(mapping)} entries)"
+    elif offset:
+        numbering = f"structure residue number = peak-list number {offset:+d}"
+    bins = f" in {scale.bins} steps" if scale.bins else ""
+    n_bb = int((v["target"] == "CA").sum())
+    header = [
+        f"nmrtools: {title}" if title else "nmrtools per-residue values",
+        f"selection: {selection}",
+        f"{len(v)} values: {n_bb} backbone (on CA), {len(v) - n_bb} side-chain NH (on their N)",
+        f"colours: {scale.cmap} from {scale.vmin:g} to {scale.vmax:g}{bins}, "
+        f"no value: {missing_color}",
+        numbering,
+        "the b-factors of the atoms that carry values are replaced by the values",
     ]
+    # PyMOL splits lines at ";" even inside comments, so none may appear in them
+    out = [_comment(h) for h in header] + [
+        f"color {missing_color}, {sel}",
+    ]
+    names: dict[tuple, str] = {}
+    lines = []
+    checks = []
+    for row, colour in zip(v.itertuples(), rgb, strict=True):
+        key = tuple(np.round(colour, 4))
+        if key not in names:
+            names[key] = f"nmrtools_c{len(names)}"
+            out.append(f"set_color {names[key]}, [{key[0]:.4f}, {key[1]:.4f}, {key[2]:.4f}]")
+        res = f"{sel} and resi {_resi(row.resi)}"
+        atom = f"{res} and name {row.target}"
+        lines.append(f"alter {atom}, b={float(row.value)!r}")
+        if row.target == "CA":
+            lines.append(f"color {names[key]}, {res} and name N+CA+C+O")
+        else:
+            lines.append(f"color {names[key]}, {atom}")
+            if side_chain_spheres:
+                lines.append(f"show spheres, {atom}")
+        checks.append(atom)
+    out += lines
+    if checks:
+        out += [
+            "python",
+            f"_nmrtools_atoms = {checks!r}",
+            "_nmrtools_missing = [s for s in _nmrtools_atoms if cmd.count_atoms(s) == 0]",
+            "if _nmrtools_missing:",
+            "    print('nmrtools: %d values found no atom in the structure (check numbering):'"
+            " % len(_nmrtools_missing))",
+            "    for _s in _nmrtools_missing:",
+            "        print('  ' + _s)",
+            "python end",
+        ]
     Path(path).write_text("\n".join(out) + "\n")
+    return scale

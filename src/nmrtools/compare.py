@@ -63,10 +63,11 @@ def assigned_csp(
     """Per-label CSPs of each sample against a reference.
 
     Returns a long table with one row per (sample, reference label): ``reference``, ``sample``,
-    ``label``, ``resid``, ``ppm_h_ref``, ``ppm_x_ref``, ``ppm_h``, ``ppm_x``, ``d_h``, ``d_x`` and
-    ``csp``. Labels absent from a sample have NaN shifts and CSP. Rows are sorted by sample
-    (in the given order), then residue number, then label (descending, so ``HN`` comes before
-    ``HE1``), as in the notebooks. The reference itself is left out of ``samples``.
+    ``label``, ``resid``, ``state``, ``atom``, ``ppm_h_ref``, ``ppm_x_ref``, ``ppm_h``, ``ppm_x``,
+    ``d_h``, ``d_x`` and ``csp``. Labels absent from a sample have NaN shifts and CSP. Rows are
+    sorted by sample (in the given order), then residue number, then label (descending, so
+    ``HN`` comes before ``HE1``), as in the notebooks. The reference itself is left out of
+    ``samples``.
 
     A label used by more than one peak in a list is left out with a warning by default;
     ``duplicates`` (``"skip"`` or ``"error"``) and ``warn`` are passed to
@@ -84,6 +85,8 @@ def assigned_csp(
                 "sample": s,
                 "label": ref["label"].to_numpy(),
                 "resid": ref["resid"].to_numpy(),
+                "state": ref["state"].to_numpy(),
+                "atom": ref["atom"].to_numpy(),
                 "ppm_h_ref": ref["ppm_h"].to_numpy(float),
                 "ppm_x_ref": ref["ppm_x"].to_numpy(float),
                 "ppm_h": ref["label"].map(other["ppm_h"]).to_numpy(float),
@@ -101,6 +104,8 @@ def assigned_csp(
                 "sample",
                 "label",
                 "resid",
+                "state",
+                "atom",
                 "ppm_h_ref",
                 "ppm_x_ref",
                 "ppm_h",
@@ -124,19 +129,18 @@ def csp_matrix(
 ) -> pd.DataFrame:
     """Average assigned CSP for every (reference, sample) pair.
 
-    With ``penalty`` 0 the score is the mean CSP over labels found in both lists. Otherwise it
-    is ``(sum of CSPs + penalty * |n_ref - n_sample|) / max(n_ref, n_sample)``, where ``n`` is the
-    number of distinct labels in each list (as in the notebooks: it penalises a difference in
-    the number of labelled peaks, not labels missing from one list). NaN when the two lists
-    share no labels. The diagonal is 0. Labels on more than one peak in a list are handled as
-    ``duplicates`` says (see `assigned_csp`), with one warning per list.
+    With ``penalty`` 0 the score is the mean CSP over labels found in both lists. Otherwise each
+    label found in only one of the two lists counts as a CSP of ``penalty`` ppm:
+    ``(sum of CSPs over shared labels + penalty * unshared) / (shared + unshared)``. NaN when the
+    two lists share no labels. The diagonal is 0. Labels on more than one peak in a list are
+    handled as ``duplicates`` says (see `assigned_csp`), with one warning per list.
     """
     names = _sample_list(table, samples)
-    n_labels = {s: pk.label_shifts(table, s, duplicates).shape[0] for s in names}
+    labels = {s: set(pk.label_shifts(table, s, duplicates).index) for s in names}
     score = pd.DataFrame(np.nan, index=pd.Index(names, name="reference"), columns=names)
     for ref in names:
         score.loc[ref, ref] = 0.0
-        if n_labels[ref] == 0:
+        if not labels[ref]:
             score.loc[ref, :] = np.nan
             continue
         long = assigned_csp(table, ref, names, scale_x, duplicates, warn=False)
@@ -145,8 +149,8 @@ def csp_matrix(
             if vals.empty:
                 continue
             if penalty:
-                n_r, n_s = n_labels[ref], n_labels[s]
-                score.loc[ref, s] = (vals.sum() + penalty * abs(n_r - n_s)) / max(n_r, n_s)
+                unshared = len(labels[ref] ^ labels[s])
+                score.loc[ref, s] = (vals.sum() + penalty * unshared) / (len(vals) + unshared)
             else:
                 score.loc[ref, s] = vals.mean()
     return score

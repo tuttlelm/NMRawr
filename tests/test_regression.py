@@ -119,13 +119,33 @@ def test_csd_pairings_by_position(case):
         assert got == expected, k
 
 
-@pytest.mark.parametrize("penalty, key", [(0.0, "csp"), (0.5, "csp_pen")])
-def test_csp_scores(case, penalty, key):
+def test_csp_scores(case):
     _, ref, table = case
-    m = compare.csp_matrix(table, ref["samples"], penalty=penalty)
+    m = compare.csp_matrix(table, ref["samples"])
     np.testing.assert_allclose(
-        m.to_numpy(), ref[key]["score2d"], rtol=1e-12, atol=1e-12, equal_nan=True
+        m.to_numpy(), ref["csp"]["score2d"], rtol=1e-12, atol=1e-12, equal_nan=True
     )
+
+
+def test_csp_penalty_counts_unshared_labels(case):
+    """Deliberate difference: the penalty counts labels found in only one list (the notebooks
+    used the difference in label counts). Expected values use the notebook's per-label CSPs."""
+    _, ref, table = case
+    m = compare.csp_matrix(table, ref["samples"], penalty=0.5)
+    xp = ref["xpks"]
+    sets = {s: set(xp[(xp["sample"] == s)]["HN.L"]) - {"", "?.unk"} for s in ref["samples"]}
+    for r in ref["samples"]:
+        rc = ref["csp"]["all_csps"][r]
+        for i, s in enumerate(ref["csp"]["samp"][r]):
+            if i == 0 or rc.empty:
+                continue
+            vals = rc[f"ddHNavg_{i}"].astype(float).dropna()
+            if vals.empty:
+                assert np.isnan(m.loc[r, s])
+                continue
+            unshared = len(sets[r] ^ sets[s])
+            expected = (vals.sum() + 0.5 * unshared) / (len(vals) + unshared)
+            assert m.loc[r, s] == pytest.approx(expected, rel=1e-12), (r, s)
 
 
 def test_per_label_csp(case):
