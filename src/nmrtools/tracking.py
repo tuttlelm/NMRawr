@@ -378,6 +378,7 @@ def track_series(
     doubt_shared: bool = True,
     leftover: bool = True,
     min_left: int | None = None,
+    starts: int | Sequence[str] = 1,
 ) -> TrackResult:
     """Track peaks through a series.
 
@@ -420,6 +421,13 @@ def track_series(
     - ``leftover``: add tracks for runs of peaks no seeded track claims, linked between
       neighbouring points (within twice the typical step or the resolution), at ``min_left``
       or more points (default: half the series, at least 3); unlabelled, source "leftover".
+    - ``starts`` (optional): refine from several first arrangements (a number, the first of
+      `STARTS` that apply, or their names): "reference" (outward from the seeds), "steps"
+      (progress first from the steps between neighbouring points; estimated progress only),
+      "ends" (seeds first paired with the end points' peaks). The cheapest run is kept; where
+      another run's path for a track is about as cheap, the differing links lose confidence.
+      On the test series the reference start was always kept; the others cut FimH's confident
+      errors from 7 to 1 and changed little elsewhere, for about twice the time.
     """
     samples = list(samples)
     if reference not in samples:
@@ -472,65 +480,14 @@ def track_series(
         log.info("fast movers: end-to-end scale %.3f", fast_scale)
     pred_sigma = max(step / 4.0, 1e-3)
 
-    # initial links: outward from the reference, each point from the points already linked
-    X = np.full((k_n, n, 2), np.nan)
-    link = np.full((k_n, n), -1)
-    X[:, r] = seed_pos
-    order = list(range(r, n)) + list(range(r - 1, -1, -1))
-    for i in order:
-        pred, spread, fast = _predictions(X, i, g, step, pred_sigma, r, seed_pos, anchors=anc,
-                                          fast_scale=fast_scale)  # fmt: skip
-        choice, _ = _assign(pred, spread, pts[i], gap, resolution, max_cluster, share_cost, fast)
-        choice = _apply_fixed(choice, fixed_links, i)
-        link[:, i] = choice
-        X[:, i] = np.where(choice[:, None] >= 0, pts[i][np.maximum(choice, 0)], np.nan)
-        if i == r:
-            # keep the seed position where the reference spectrum has no peak for a track
-            X[:, r] = np.where(choice[:, None] >= 0, X[:, r], seed_pos)
-
-    # refine: re-link each point against predictions from all the others, using each re-linked
-    # point at once (in order outward from the reference); stop when nothing changes or the
-    # links return to an earlier state. Every round is kept: where the rounds do not settle,
-    # the cheapest one is used and links that kept changing lose confidence.
-    iterations = 0
-    seen = {link.tobytes()}
-    rounds = [(link.copy(), X.copy())]
-    settled = False
-    for iterations in range(1, max_iter + 1):
-        if isinstance(progress, str) and progress == "shared":
-            est = _estimate_progress(X, pred_sigma)
-            if est is not None:
-                g = est
-        pred_sigma = _prediction_spread(X, g, pred_sigma)
-        before = link.copy()
-        for i in order:
-            loose = _shared(link)
-            pred, spread, fast = _predictions(X, i, g, step, pred_sigma, r, seed_pos, loose, anc,
-                                              fast_scale)  # fmt: skip
-            choice, _ = _assign(pred, spread, pts[i], gap, resolution, max_cluster, share_cost,
-                                fast)  # fmt: skip
-            choice = _apply_fixed(choice, fixed_links, i)
-            link[:, i] = choice
-            X[:, i] = np.where(choice[:, None] >= 0, pts[i][np.maximum(choice, 0)], np.nan)
-            if i == r:
-                X[:, r] = np.where(np.isfinite(X[:, r]), X[:, r], seed_pos)
-        changed = int((link != before).sum())
-        log.debug("iteration %d: %d links changed, spread %.4f", iterations, changed, pred_sigma)
-        rounds.append((link.copy(), X.copy()))
-        key = link.tobytes()
-        if changed == 0:
-            settled = True
-            break
-        if key in seen:
-            log.info("tracking: links repeat an earlier state after %d iterations", iterations)
-            break
-        seen.add(key)
-    else:
-        log.warning("tracking did not settle in %d iterations", max_iter)
-    stability = np.ones(link.shape)
-    if not settled:
-        link, X, stability = _cheapest_round(rounds, g, pred_sigma, step, resolution, share_cost,
-                                             gap, anc, fast_scale)  # fmt: skip
+    ctx = _Ctx(pts, seed_pos, r, step, gap, resolution, max_cluster, share_cost, fixed_links,
+               anc, fast_scale, progress if isinstance(progress, str) else None)  # fmt: skip
+    runs = []
+    for start in _start_kinds(starts, ctx, g):
+        g0 = _start_progress(start, ctx, g)
+        link, X = _initial_links(ctx, g0, pred_sigma, start)
+        runs.append(_refine(ctx, link, X, g0, pred_sigma, max_iter, start))
+    link, X, g, pred_sigma, stability, iterations = _best_run(runs, ctx)
 
     X, link, branch_conf = _offshoots(X, link, pts, g, pred_sigma, step, resolution, share_cost,
                                       fixed_links, anchors=anc, fast_scale=fast_scale)  # fmt: skip
@@ -565,6 +522,233 @@ def track_series(
     tracks = _leftover_kinds(tracks, links, scale)
     links = _nhd_doubt(links, tracks, r)
     return TrackResult(samples, g, links, tracks, pred_sigma, scale, iterations, resolution)
+
+
+@dataclass
+class _Ctx:
+    """What every run of the refinement shares."""
+
+    pts: list
+    seed_pos: np.ndarray
+    r: int
+    step: float
+    gap: float
+    resolution: float
+    max_cluster: int
+    share_cost: float
+    fixed_links: dict
+    anchors: tuple | None
+    fast_scale: float | None
+    mode: str | None  # "shared", "index", or None (progress given)
+
+    @property
+    def n(self) -> int:
+        return len(self.pts)
+
+    @property
+    def order(self) -> list[int]:
+        return list(range(self.r, self.n)) + list(range(self.r - 1, -1, -1))
+
+
+STARTS = ("reference", "steps", "ends")
+
+
+def _start_kinds(starts, ctx: _Ctx, g: np.ndarray) -> list[str]:
+    """The starts to run: a number (the first that many of `STARTS` that apply) or names.
+    "steps" applies only to estimated progress; "ends" needs a point beyond the reference."""
+    if isinstance(starts, int | np.integer):
+        if starts < 1:
+            raise ValueError("starts must be at least 1")
+        usable = [s for s in STARTS if _start_applies(s, ctx)]
+        return usable[: int(starts)]
+    names = list(starts)
+    bad = [s for s in names if s not in STARTS]
+    if bad or not names:
+        raise ValueError(f"unknown starts {bad}; choose from {STARTS}")
+    return [s for s in names if _start_applies(s, ctx)] or ["reference"]
+
+
+def _start_applies(start: str, ctx: _Ctx) -> bool:
+    if start == "steps":
+        return ctx.mode == "shared" and ctx.n > 2
+    if start == "ends":
+        return ctx.n > 1
+    return True
+
+
+def _step_progress(pts: list[np.ndarray], quantile: float = 0.9) -> np.ndarray | None:
+    """Progress from the steps between neighbouring points: the cumulative ``quantile`` of
+    their optimal-pairing distances (the residues that move; most move little), from 0 to 1."""
+    steps = []
+    for a, b in zip(pts, pts[1:], strict=False):
+        if not len(a) or not len(b):
+            return None
+        d = cdist(a, b)
+        ri, ci = linear_sum_assignment(d)
+        steps.append(np.quantile(d[ri, ci], quantile))
+    c = np.r_[0.0, np.cumsum(steps)]
+    return c / c[-1] if c[-1] > 0 else None
+
+
+def _start_progress(start: str, ctx: _Ctx, g: np.ndarray) -> np.ndarray:
+    if start == "steps":
+        gs = _step_progress(ctx.pts)
+        if gs is not None:
+            return gs
+    return g.copy()
+
+
+def _initial_links(ctx: _Ctx, g, pred_sigma, start: str) -> tuple[np.ndarray, np.ndarray]:
+    """First links, outward from the reference, each point from the points already linked.
+    "ends" first pairs the seeds with the peaks of the series' end point(s) beyond the
+    reference (one assignment, nearest overall, pairs no further apart than the end-to-end
+    scale), so the points between are interpolated rather than extrapolated."""
+    k_n, n, r = len(ctx.seed_pos), ctx.n, ctx.r
+    X = np.full((k_n, n, 2), np.nan)
+    link = np.full((k_n, n), -1)
+    X[:, r] = ctx.seed_pos
+    preset = set()
+    if start == "ends":
+        reach = _end_to_end_scale(ctx.pts)
+        for e in {0, n - 1} - {r}:
+            if not len(ctx.pts[e]) or not k_n:
+                continue
+            d = cdist(ctx.seed_pos, ctx.pts[e])
+            ri, ci = linear_sum_assignment(d)
+            near = d[ri, ci] <= (reach if reach else np.inf)
+            choice = np.full(k_n, -1)
+            choice[ri[near]] = ci[near]
+            choice = _apply_fixed(choice, ctx.fixed_links, e)
+            link[:, e] = choice
+            X[:, e] = np.where(choice[:, None] >= 0, ctx.pts[e][np.maximum(choice, 0)], np.nan)
+            preset.add(e)
+    for i in ctx.order:
+        if i in preset:
+            continue
+        pred, spread, fast = _predictions(X, i, g, ctx.step, pred_sigma, r, ctx.seed_pos,
+                                          None, ctx.anchors, ctx.fast_scale)  # fmt: skip
+        choice, _ = _assign(pred, spread, ctx.pts[i], ctx.gap, ctx.resolution, ctx.max_cluster,
+                            ctx.share_cost, fast)  # fmt: skip
+        choice = _apply_fixed(choice, ctx.fixed_links, i)
+        link[:, i] = choice
+        X[:, i] = np.where(choice[:, None] >= 0, ctx.pts[i][np.maximum(choice, 0)], np.nan)
+        if i == r:
+            # keep the seed position where the reference spectrum has no peak for a track
+            X[:, r] = np.where(choice[:, None] >= 0, X[:, r], ctx.seed_pos)
+    return link, X
+
+
+@dataclass
+class _Run:
+    start: str
+    link: np.ndarray
+    X: np.ndarray
+    g: np.ndarray
+    pred_sigma: float
+    stability: np.ndarray
+    iterations: int
+    settled: bool
+
+
+def _refine(ctx: _Ctx, link, X, g, pred_sigma, max_iter: int, start: str) -> _Run:
+    """Re-link each point against predictions from all the others, using each re-linked point
+    at once (in order outward from the reference); stop when nothing changes or the links
+    return to an earlier state. Every round is kept: where the rounds do not settle, the
+    cheapest one is used and links that kept changing lose confidence."""
+    r = ctx.r
+    iterations = 0
+    seen = {link.tobytes()}
+    rounds = [(link.copy(), X.copy())]
+    settled = False
+    for iterations in range(1, max_iter + 1):
+        if ctx.mode == "shared":
+            est = _estimate_progress(X, pred_sigma)
+            if est is not None:
+                g = est
+        pred_sigma = _prediction_spread(X, g, pred_sigma)
+        before = link.copy()
+        for i in ctx.order:
+            loose = _shared(link)
+            pred, spread, fast = _predictions(X, i, g, ctx.step, pred_sigma, r, ctx.seed_pos,
+                                              loose, ctx.anchors, ctx.fast_scale)  # fmt: skip
+            choice, _ = _assign(pred, spread, ctx.pts[i], ctx.gap, ctx.resolution,
+                                ctx.max_cluster, ctx.share_cost, fast)  # fmt: skip
+            choice = _apply_fixed(choice, ctx.fixed_links, i)
+            link[:, i] = choice
+            X[:, i] = np.where(choice[:, None] >= 0, ctx.pts[i][np.maximum(choice, 0)], np.nan)
+            if i == r:
+                X[:, r] = np.where(np.isfinite(X[:, r]), X[:, r], ctx.seed_pos)
+        changed = int((link != before).sum())
+        log.debug("%s start, iteration %d: %d links changed, spread %.4f", start, iterations,
+                  changed, pred_sigma)  # fmt: skip
+        rounds.append((link.copy(), X.copy()))
+        key = link.tobytes()
+        if changed == 0:
+            settled = True
+            break
+        if key in seen:
+            log.info("tracking (%s start): links repeat an earlier state after %d iterations",
+                     start, iterations)  # fmt: skip
+            break
+        seen.add(key)
+    else:
+        log.warning("tracking (%s start) did not settle in %d iterations", start, max_iter)
+    stability = np.ones(link.shape)
+    if not settled:
+        link, X, stability = _cheapest_round(rounds, g, pred_sigma, ctx.step, ctx.resolution,
+                                             ctx.share_cost, ctx.gap, ctx.anchors,
+                                             ctx.fast_scale)  # fmt: skip
+    return _Run(start, link, X, g, pred_sigma, stability, iterations, settled)
+
+
+def _best_run(runs: list[_Run], ctx: _Ctx):
+    """The cheapest run (each costed with its own progress and the first run's spread, so a
+    looser arrangement does not look cheaper for widening its own spread), and per link its
+    stability within that run times the fraction of runs that agree with it."""
+    if len(runs) == 1:
+        b = runs[0]
+        return b.link, b.X, b.g, b.pred_sigma, b.stability, b.iterations
+    sigma = runs[0].pred_sigma
+    costs = [_total_cost(u.link, u.X, u.g, sigma, ctx.step, ctx.resolution, ctx.share_cost,
+                         ctx.gap, ctx.anchors, ctx.fast_scale) for u in runs]  # fmt: skip
+    j = int(np.argmin(costs))
+    b = runs[j]
+    doubt = _start_doubt([u for i, u in enumerate(runs) if i != j], b, ctx)
+    log.info("tracking starts: %s; kept %s; %d links differ between starts, %d doubted below "
+             "0.9", ", ".join(f"{u.start} {c:.1f}{'' if u.settled else ' (unsettled)'}"
+                              for u, c in zip(runs, costs, strict=True)),
+             b.start, int(sum((u.link != b.link).sum() for u in runs)),
+             int((doubt < 0.9).sum()))  # fmt: skip
+    return b.link, b.X, b.g, b.pred_sigma, np.minimum(b.stability, doubt), b.iterations
+
+
+def _track_cost(xk, lk, loose, ctx: _Ctx, g, sigma, k) -> float:
+    """One track's share of `_total_cost`."""
+    return (_path_cost(xk, loose, g, sigma, ctx.step, ctx.resolution,
+                       _track_anchor(ctx.anchors, k), ctx.fast_scale)
+            + ctx.share_cost * loose.sum() + _cost(ctx.gap) * (lk < 0).sum())  # fmt: skip
+
+
+def _start_doubt(others: list[_Run], b: _Run, ctx: _Ctx) -> np.ndarray:
+    """Per link, the probability that the kept run's path is right against the path another
+    run found for the same track, with every other track as kept (a peak another track holds
+    costs the sharing cost): 1 / (1 + exp(-(cost_other - cost_kept))) where they differ. A
+    worse run as a whole may still hold a path as good as the kept one for a track."""
+    doubt = np.ones(b.link.shape)
+    loose_b = _shared(b.link)
+    kept = {}
+    for u in others:
+        for k in np.nonzero((u.link != b.link).any(axis=1))[0]:
+            if k not in kept:
+                kept[k] = _track_cost(b.X[k], b.link[k], loose_b[k], ctx, b.g, b.pred_sigma, k)
+            alt = u.link[k]
+            rest = np.delete(b.link, k, axis=0)
+            loose = np.array([a >= 0 and bool((rest[:, i] == a).any()) for i, a in enumerate(alt)])
+            c = _track_cost(u.X[k], alt, loose, ctx, b.g, b.pred_sigma, k)
+            p = 1.0 / (1.0 + np.exp(-(c - kept[k])))
+            differ = alt != b.link[k]
+            doubt[k, differ] = np.minimum(doubt[k, differ], p)
+    return doubt
 
 
 def _total_cost(link, X, g, pred_sigma, step, resolution, share_cost, gap, anchors,
@@ -1003,32 +1187,40 @@ def _leftover_kinds(tracks: pd.DataFrame, links: pd.DataFrame, scale: float) -> 
     left = links[links["source"] == "leftover"]
     if left.empty:
         return tracks
-    pos = {t: g.set_index("point")[["ppm_h", "ppm_x", "intensity"]]
-           for t, g in left.groupby("track")}  # fmt: skip
     if "ridge" in left.columns:
         ridge = left.groupby("track")["ridge"].mean()
         for t, frac in ridge.items():
             if frac > 0.5:
                 tracks.loc[tracks["track"] == t, "kind"] = "ridge"
-    def region(t):
-        q = pos[t]
-        return (q["ppm_x"].between(*_NH2_N) & q["ppm_h"].between(*_NH2_H)).mean() > 0.5
+    # tracks x points arrays (NaN where a track has no value); `has`: the track has a row there
+    ids_all = np.array(sorted(left["track"].unique()), dtype=int)
+    row = {t: j for j, t in enumerate(ids_all)}
+    n = int(left["point"].max()) + 1
+    H, X, A = (np.full((len(ids_all), n), np.nan) for _ in range(3))
+    has = np.zeros((len(ids_all), n), bool)
+    tj = left["track"].map(row).to_numpy(int)
+    pj = left["point"].to_numpy(int)
+    has[tj, pj] = True
+    H[tj, pj] = left["ppm_h"].to_numpy(float)
+    X[tj, pj] = left["ppm_x"].to_numpy(float)
+    A[tj, pj] = np.abs(left["intensity"].to_numpy(float))
+    with np.errstate(invalid="ignore"):
+        inside = (X >= _NH2_N[0]) & (X <= _NH2_N[1]) & (H >= _NH2_H[0]) & (H <= _NH2_H[1])
+        region = (inside & has).sum(1) > 0.5 * has.sum(1)
+        common = has[:, None, :] & has[None, :, :]  # [b, a, point]
+        n_common = common.sum(2)
+        enough = (n_common >= 3) & ~np.eye(len(ids_all), dtype=bool)
 
-    # NHD: a weaker track at the same 1H, upfield in 15N, of an NH2-region track
+        # NHD: a weaker track (b) at the same 1H, upfield in 15N, of an NH2-region track (a)
+        dh = np.abs(H[:, None] - H[None, :])
+        dx = X[:, None] - X[None, :]
+        ok = (common & (dh < _NHD_H) & (dx >= _NHD_DX[0]) & (dx <= _NHD_DX[1])
+              & (A[:, None] < A[None, :]))  # fmt: skip
+        hit = enough & region[None, :] & (ok.sum(2) >= 0.75 * np.maximum(n_common, 1))
     nhd = []
-    for b, pb in pos.items():
-        for a, pa in pos.items():
-            if a == b or not region(a):
-                continue
-            common = pa.index.intersection(pb.index)
-            if len(common) < 3:
-                continue
-            dh = (pb.loc[common, "ppm_h"] - pa.loc[common, "ppm_h"]).abs()
-            dx = pb.loc[common, "ppm_x"] - pa.loc[common, "ppm_x"]
-            weaker = pb.loc[common, "intensity"].abs() < pa.loc[common, "intensity"].abs()
-            ok = (dh < _NHD_H) & dx.between(*_NHD_DX) & weaker
-            if ok.mean() >= 0.75:
-                nhd.append((abs(float(dx.median()) - np.mean(_NHD_DX)), b, a))
+    for bi, ai in zip(*np.nonzero(hit), strict=True):
+        med = float(np.nanmedian(np.where(common[bi, ai], dx[bi, ai], np.nan)))
+        nhd.append((abs(med - np.mean(_NHD_DX)), int(ids_all[bi]), int(ids_all[ai])))
     is_nhd, parents = set(), set()
     for _, b, a in sorted(nhd):
         if b in is_nhd or b in parents or a in is_nhd or a in parents:
@@ -1038,22 +1230,18 @@ def _leftover_kinds(tracks: pd.DataFrame, links: pd.DataFrame, scale: float) -> 
         sel = tracks["track"] == b
         tracks.loc[sel, "kind"] = "NHD"
         tracks.loc[sel, "pair"] = a
+
+    # NH2 pairs among the rest: same 15N, 1H apart, the first (lower id) in the NH2 region
+    with np.errstate(invalid="ignore"):
+        adx = np.abs(dx)
+        ok = common & (adx < _NH2_SAME_N) & (dh >= _NH2_DH[0]) & (dh <= _NH2_DH[1])
+        pair = enough & region[:, None] & (ok.sum(2) >= 0.75 * np.maximum(n_common, 1))
+    free = ~np.isin(ids_all, list(is_nhd))
+    pair &= np.triu(np.ones_like(pair), 1) & free[:, None] & free[None, :]
     cands = []
-    ids = sorted(t for t in pos if t not in is_nhd)
-    for a_i, a in enumerate(ids):
-        pa = pos[a]
-        if not region(a):
-            continue
-        for b in ids[a_i + 1 :]:
-            pb = pos[b]
-            common = pa.index.intersection(pb.index)
-            if len(common) < 3:
-                continue
-            dx = (pa.loc[common, "ppm_x"] - pb.loc[common, "ppm_x"]).abs()
-            dh = (pa.loc[common, "ppm_h"] - pb.loc[common, "ppm_h"]).abs()
-            ok = (dx < _NH2_SAME_N) & dh.between(*_NH2_DH)
-            if ok.mean() >= 0.75:
-                cands.append((float(dx.median()), a, b))
+    for ai, bi in zip(*np.nonzero(pair), strict=True):
+        med = float(np.nanmedian(np.where(common[ai, bi], adx[ai, bi], np.nan)))
+        cands.append((med, int(ids_all[ai]), int(ids_all[bi])))
     used: set[int] = set()
     for _, a, b in sorted(cands):
         if a in used or b in used:

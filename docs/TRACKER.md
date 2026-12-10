@@ -394,6 +394,53 @@ consistent in themselves, and a run can only doubt the arrangements it visits. N
 needed: several runs from different starts, keeping the cheapest and doubting links that differ
 between them.
 
+Several starts (tried Dec 2026; `starts`, opt-in, default 1). Three starts:
+- "reference": the usual first links, outward from the seeds.
+- "steps" (estimated progress only): progress first taken from the steps between neighbouring
+  points, the cumulative 90th percentile of their optimal-pairing distances.
+- "ends": the seeds first paired with the end points' peaks in one assignment, so the points
+  between are interpolated.
+
+Each start is refined as usual. Runs are compared by total cost, each with its own progress
+and the first run's spread.
+
+The reference start was the cheapest on every series, by a wide margin. Costs (reference /
+steps / ends):
+
+| Series | reference | steps | ends |
+|---|---|---|---|
+| FimH seeded | 1242 | 1436 | 1790 |
+| FimH free | 4332 | 4681 | 21307 |
+| ABD1 | 940 | 1937 | 1767 |
+| nAD | 1039 | 1269 | 3389 |
+| cnAD | 2393 | 3614 | 6673 |
+| cnAD with anchors | 2519 | 2698 | 4558 |
+
+Run alone, each other start also agreed less with the hand lists: cnAD end point 0.76 /
+0.64 / 0.59, FimH free 0.97 / 0.92 / 0.69. So the cost ranks arrangements the right way, and
+the other starts do not find better ones: the links kept are unchanged on every series. GCN4
+still depends on the round limit (end point 0.759 at 15 rounds, 0.776 at 30; ratio 4.8 0.975
+and 0.925, with or without the extra starts).
+
+As a doubt signal, the other starts help only where they offer a cheap alternative for a
+single track. Doubting every link any start disagrees with removed most confident errors but
+also many right links. The table counts wrong and right links with confidence above 0.9:
+
+| Series | one start | any disagreement | per-track cost |
+|---|---|---|---|
+| FimH seeded | 7 / 957 | 1 / 878 | 1 / 937 |
+| FimH free | 8 / 768 | 1 / 524 | 6 / 755 |
+| ABD1 | 5 / 479 | 1 / 416 | 5 / 470 |
+| nAD moved | 2 / 160 | 0 / 137 | 2 / 155 |
+| cnAD end point | 2 / 34 | 1 / 26 | 2 / 33 |
+| cnAD at 4.8 | 1 / 34 | 1 / 27 | 1 / 33 |
+| cnAD with anchors, end point | 0 / 29 | 0 / 21 | 0 / 29 |
+
+Per-track cost compares one track's path from another run against the kept one, with every
+other track as kept (a peak another track holds costs the sharing cost), and doubts the
+differing links by 1 / (1 + exp(-Δcost)). Only that rule is kept in the code. It helps FimH
+from the assignments clearly, and little elsewhere, for about twice the run time.
+
 Joining segments across the middle (tried on GCN4, Dec 2026, not adopted). Steps are small
 over points 0-4 (progress 0-0.18) and 6-8 (0.74-1) and large across point 5, so segments were
 tracked from each end (the far one from picked peaks, unlabelled) and joined by one assignment.

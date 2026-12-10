@@ -115,6 +115,25 @@ def test_reference_in_the_middle():
     assert _accuracy(res, truth) == 1.0
 
 
+def test_several_starts_keep_the_cheapest_run(caplog):
+    rng = np.random.default_rng(1)
+    starts, moves = _grid(40, rng)
+    table, truth = _series(starts, moves)
+    seeds = _seeds(table, truth)
+    with caplog.at_level("INFO", logger="nmrtools.tracking"):
+        res = track_series(table, SAMPLES, "p0", seeds=seeds, starts=3)
+    assert "tracking starts: reference" in caplog.text and "ends" in caplog.text
+    assert _accuracy(res, truth) == 1.0
+    assert (res.links["confidence"] > 0.9).all()
+    # a named subset; "steps" needs estimated progress, so it is left out with given progress
+    res = track_series(table, SAMPLES, "p0", seeds=seeds, progress=G_TRUE, starts=["steps"])
+    assert _accuracy(res, truth) == 1.0
+    with pytest.raises(ValueError, match="unknown starts"):
+        track_series(table, SAMPLES, "p0", seeds=seeds, starts=["middle"])
+    with pytest.raises(ValueError, match="at least 1"):
+        track_series(table, SAMPLES, "p0", seeds=seeds, starts=0)
+
+
 def test_crossing_tracks_keep_their_direction():
     # two tracks cross between p1 and p2, where each is closer (0.015) to the other's next
     # position than its own step (0.03): nearest-neighbour linking would swap them
@@ -407,6 +426,12 @@ def test_fimh_temperature_series():
     assert acc > 0.955
     assert confident_wrong < 12  # 7 when written, with doubt carried along the tracks
     assert np.all(np.diff(res.progress) > 0)
+    # optional: two more starts; the reference start is still kept, and where another start's
+    # path for a track is about as cheap, its links are doubted
+    more = track_series(picked, temps, "298K", seeds=hand["298K"], spectra=spectra, starts=3)
+    acc3, confident_wrong3 = _score(more, picked, hand, temps)
+    assert acc3 == acc
+    assert confident_wrong3 <= 2  # 1 when written
 
 
 @pytest.mark.skipif(not (FIMH / "FimHLD_313K.xpk").exists(), reason="FimH data not present")
