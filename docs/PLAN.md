@@ -170,6 +170,14 @@ Done: `spectrum` (`Spectrum`, `Axis`), `io.nmrview` (`.nv` and `.par`), `io.spec
 - **Water**: in that CHSQC 247 of 478 picks lie on the water line (1H 4.65-4.85 ppm, t1 noise).
   `pick_peaks(exclude=...)` leaves such bands out; nothing is excluded by default, since the
   water shift moves with temperature.
+- **t1 ridges** (Dec 2026; owner: flag, at least, rather than reject): each picked peak gets
+  `snr_column` (height over the robust noise of its own 1H column) and `ridge` (below 5 there,
+  under a peak at least 8 times stronger on the same 1H line), with the comment "possible t1
+  ridge"; `reject_ridges=True` drops them. Hand-listed peaks stand 8-80 times above their
+  column noise; the rule flags 0-51 peaks per spectrum (most on FimH 283K, 405 picks), of which
+  1 assigned peak in each of two cnAD spectra and none elsewhere. On nAD + ABD1 (a disordered
+  protein: intense, sharp peaks) about half the peaks left over by the tracker lie on such
+  ridges.
 
 - **Titration check** (ABD1 + cAD, `ABD1_cAD/15Nhsqc`, 8 spectra with hand-placed lists of 75
   peaks at every point). The `.xpk` dataset field is not a guide to the spectrum: all 8 lists

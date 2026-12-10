@@ -281,6 +281,31 @@ def test_leftover_peaks_become_unlabelled_tracks():
     assert "leftover" not in set(off.links["source"])
 
 
+def test_leftover_side_chain_nh2_pairs_and_ridges():
+    rng = np.random.default_rng(6)
+    starts, moves = _grid(10, rng)
+    # three tracks not among the seeds: an NH2 pair (one 15N, 1H 0.7 apart) and a lone one
+    starts = np.r_[starts, [[6.90, 112.0], [7.60, 112.02], [9.5, 126.0]]]
+    moves = np.r_[moves, [[0.01, 0.05], [0.012, 0.05], [0.0, 0.0]]]
+    table, truth = _series(starts, moves)
+    seeds = _seeds(table, truth)
+    seeds = seeds[seeds["peak"] <= 10]
+    # the lone one: flagged by the picker as a possible ridge at every point
+    table["ridge"] = [truth.get((12, i)) == p for i, p in zip(
+        [SAMPLES.index(s) for s in table["sample"]], table["peak"], strict=True)]  # fmt: skip
+    res = track_series(table, SAMPLES, "p0", seeds=seeds)
+    tr = res.tracks.set_index("track")
+    left = tr[tr["leftover"] > 0]
+    assert len(left) == 3
+    nh2 = left[left["kind"] == "NH2"]
+    assert len(nh2) == 2 and set(nh2["pair"]) == set(nh2.index)
+    assert list(left.loc[left["kind"] == "ridge"].index) == sorted(set(left.index) - set(nh2.index))
+    assert tr.loc[: len(seeds) - 1, "kind"].eq("").all()
+    assert res.links.loc[res.links["source"] == "leftover", "ridge"].sum() == len(SAMPLES)
+    out = res.peak_table(include_leftover=True)
+    assert (out["comment"] == "leftover (not from a seed); possible t1 ridge").sum() == len(SAMPLES)
+
+
 def test_window_must_match():
     rng = np.random.default_rng(5)
     starts, moves = _grid(5, rng)

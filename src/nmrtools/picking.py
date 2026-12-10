@@ -138,6 +138,9 @@ def pick_peaks(
     neighbourhood: int | tuple[int, ...] = 3,
     limits: dict[str, tuple[float, float]] | None = None,
     exclude: dict[str, Sequence[tuple[float, float]]] | None = None,
+    ridge_snr: float = 5.0,
+    ridge_ratio: float = 8.0,
+    reject_ridges: bool = False,
 ) -> pd.DataFrame:
     """Pick peaks in a 2D 1H-X spectrum and return them as a peak table.
 
@@ -157,6 +160,15 @@ def pick_peaks(
     NMRViewJ reports the value at the grid point,
     ``width_h``/``width_x`` full widths at half height in ppm, ``volume`` empty) and ``snr``
     (height / noise). Peaks are numbered from 1 in order of decreasing absolute height.
+
+    Ridges (t1 noise, truncation) are flagged, not dropped: ``snr_column`` is the height over
+    the noise of the peak's own 1H column (the X trace at its 1H position: robust standard
+    deviation), and ``ridge`` is True where that is below ``ridge_snr`` and a peak at least
+    ``ridge_ratio`` times stronger lies on the same 1H line (within half its 1H width); their
+    ``comment`` says "possible t1 ridge". ``reject_ridges`` drops them instead. (On the owner's
+    spectra this flags 0-51 peaks per spectrum, mostly not in the hand lists: 1 assigned peak
+    in each of two cnAD spectra, none elsewhere; peaks in the lists stand 8-80 times above
+    their column noise.)
     """
     if sign not in SIGNS:
         raise ValueError(f"sign must be one of {SIGNS}")
@@ -214,6 +226,19 @@ def pick_peaks(
             "label": "",
         }
     )
+    # ridges: weak against the noise of their own 1H column, under a much stronger peak
+    col_sigma = np.empty(len(table))
+    for n_, i in enumerate(np.round(idx_h).astype(int)):
+        trace = work[:, i] if h_ax == 1 else work[i, :]
+        col_sigma[n_] = 1.4826 * np.median(np.abs(trace - np.median(trace)))
+    height = np.abs(table["intensity"].to_numpy())
+    table["snr_column"] = height / np.where(col_sigma > 0, col_sigma, sigma)
+    hh = table["ppm_h"].to_numpy()
+    reach = np.maximum(0.5 * np.nan_to_num(table["width_h"].to_numpy()), ah.ppm_per_point)
+    under = np.array([np.any((np.abs(hh - hh[q]) < reach) & (height > ridge_ratio * height[q]))
+                      for q in range(len(table))], dtype=bool)  # fmt: skip
+    table["ridge"] = (table["snr_column"].to_numpy() < ridge_snr) & under
+    table["comment"] = np.where(table["ridge"], "possible t1 ridge", "")
 
     def column(nucleus: str) -> str:
         if nucleus == "1H":
@@ -228,10 +253,15 @@ def pick_peaks(
     for nucleus, ranges in (exclude or {}).items():
         for lo, hi in ranges:
             keep &= ~table[column(nucleus)].between(min(lo, hi), max(lo, hi)).to_numpy()
+    n_ridge = int((keep & table["ridge"].to_numpy()).sum())
+    if reject_ridges:
+        keep &= ~table["ridge"].to_numpy()
     table = table[keep]
     table = table.sort_values("intensity", key=np.abs, ascending=False, kind="stable")
     table["peak"] = np.arange(1, len(table) + 1)
-    log.info("%s: %d peaks above %g x noise (%.3g)", spectrum.name, len(table), threshold, sigma)
+    log.info("%s: %d peaks above %g x noise (%.3g), %d possible ridges%s", spectrum.name,
+             len(table), threshold, sigma, n_ridge,
+             " (dropped)" if reject_ridges else "")  # fmt: skip
     return pk.make_table(table)
 
 

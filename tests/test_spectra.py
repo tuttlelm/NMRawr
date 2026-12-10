@@ -390,3 +390,28 @@ def test_fimh_picking_finds_hand_picked_peaks(temp):
     # NMRViewJ's intensity is the grid value (x 1e-6 here); ours is the interpolated height
     ratio = picked.intensity.to_numpy()[j][found] / (hand.intensity.to_numpy()[found] * 1e6)
     assert 1.0 <= np.median(ratio) < 1.08  # 3-5% (Gaussian interpolation, ~2-pt 15N lines)
+
+
+def test_t1_ridges_are_flagged_not_dropped():
+    # a strong peak with t1 noise along its 1H column, and a weak real peak on another column
+    rng = np.random.default_rng(8)
+    shape = (128, 300)
+    data = _gauss2d(shape, [(40.0, 100.0, 5000.0), (90.0, 220.0, 40.0)])
+    i1 = np.arange(shape[1])
+    column = np.exp(-4 * np.log(2) * ((i1 - 100.0) / 6.0) ** 2)  # the strong peak's 1H line
+    data += np.outer(rng.normal(scale=40.0, size=shape[0]), column)
+    data += rng.normal(scale=1.0, size=shape)
+    s = _hsqc(data)
+    t = pick_peaks(s, noise=1.0, threshold=10)
+    h_strong = float(s.axes[1].ppm(100.0))
+    on_line = (t["ppm_h"] - h_strong).abs() < 0.01
+    strong = t["intensity"] > 2000
+    assert strong.sum() == 1 and not t.loc[strong, "ridge"].any()
+    ridges = t[on_line & ~strong]
+    assert len(ridges) >= 3 and ridges["ridge"].all()  # t1 noise maxima: flagged
+    assert (ridges["comment"] == "possible t1 ridge").all()
+    assert (ridges["snr"] > 10).all() and (ridges["snr_column"] < 5).all()
+    weak = t[(t["ppm_h"] - float(s.axes[1].ppm(220.0))).abs() < 0.01]
+    assert len(weak) == 1 and not weak["ridge"].any()  # a weak real peak elsewhere: kept clean
+    dropped = pick_peaks(s, noise=1.0, threshold=10, reject_ridges=True)
+    assert len(dropped) == len(t) - int(t["ridge"].sum()) == 2  # the strong and the weak peak

@@ -234,6 +234,16 @@ residue's peaks went: ABD1 182 stays on a shared peak with confidence 0.92 while
 from 1:1 on (7.319/117.30 to 7.316/117.11, as in the hand lists) form leftover track 115; nAD 98
 once.
 
+What leftover peaks are (by position): FimH 74% and ABD1 84% side-chain NH2 pairs; nAD 20%
+NH2 and 45% on the 1H line of a much stronger peak (t1 ridges of a disordered protein's
+intense, sharp peaks). The track summary now marks leftover tracks: `kind` "NH2" for two
+tracks that look like one Asn/Gln NH2 through the series (one 15N within 0.15 ppm, 1H 0.3-1.2
+ppm apart, in the NH2 region, at three quarters of their common points; `pair` names the
+other), "ridge" for those whose peaks the picker mostly flagged as possible t1 ridges (links
+carry the picker's `ridge` flag, and `peak_table` adds it to the comment). Leftover tracks:
+nAD 35 (3 NH2 pairs, 7 ridge, 22 other), FimH 58 (15 pairs, 28 other), ABD1 43 (14 pairs, 15
+other); the "other" ones are where missing residues or a lost track's peaks would show.
+
 Fixed alongside: when extrapolating, a prediction used the two nearest points on one side
 even if the second was on a shared peak; now any shared point among those used switches to
 the track's unshared points (neutral to slightly better on every series).

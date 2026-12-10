@@ -64,14 +64,17 @@ class TrackResult:
       tracks on
       one peak, NA if alone), ``confidence`` (the lowest link confidence from the reference out
       to this point: doubt is carried along the track), ``confidence_link`` (this link's
-      own), ``pred_h``, ``pred_x``. Tracks after the seeded ones (``label`` empty, source
+      own), ``pred_h``, ``pred_x``, ``ridge`` (the picker flagged the peak as a possible t1
+      ridge). Tracks after the seeded ones (``label`` empty, source
       ``leftover``, confidence not assessed: NaN) are runs of peaks no seeded track claims,
       linked between neighbouring points: side chains, residues missing from the seeds, a peak
       appearing (slow exchange), or where a wrong track's peaks went.
     - ``tracks``: one row per track: ``track``, ``label``, counts per source, ``shift``
       (combined shift between the first and last points with a peak), ``curvature`` (largest
       sideways deviation from that line / shift), ``off_progress`` (largest departure of the
-      track's own progress from ``g``).
+      track's own progress from ``g``), and for leftover tracks ``kind`` ("NH2": one of a
+      side-chain NH2 pair, whose other track is ``pair``; "ridge": mostly peaks the picker
+      flagged as possible t1 ridges; else empty).
     - ``sigma``: spread of the predictions (combined ppm); ``scale_x``: the divisor used;
       ``resolution``: the overlap distance used.
     """
@@ -107,6 +110,10 @@ class TrackResult:
             grp["comment"] = grp["source"].map(
                 {"placeholder": "placeholder (no peak found)", "repicked": "re-picked",
                  "gap": "gap", "leftover": "leftover (not from a seed)"}).fillna("")  # fmt: skip
+            if "ridge" in grp.columns:
+                ridge = grp["ridge"].fillna(False).astype(bool)
+                grp.loc[ridge, "comment"] = (grp.loc[ridge, "comment"] + "; possible t1 ridge"
+                                             ).str.lstrip("; ")  # fmt: skip
             out.append(grp)
         if not out:
             return pk.make_table([])
@@ -552,7 +559,9 @@ def track_series(
             labels = list(labels) + [None] * len(X_left)
             log.info("%d leftover tracks (unclaimed peaks at %d or more points)", len(X_left),
                      min_left or max(3, (n + 1) // 2))  # fmt: skip
+    links["ridge"] = _ridge_flags(links, tables, samples)
     tracks = _summarise(links, X, g, labels, samples)
+    tracks = _leftover_kinds(tracks, links, scale)
     return TrackResult(samples, g, links, tracks, pred_sigma, scale, iterations, resolution)
 
 
@@ -953,6 +962,70 @@ def _leftover_tracks(link, pts, tables, samples, step, resolution, first_track, 
                            source="gap")  # fmt: skip
             rows.append(row)
     return pd.DataFrame(rows), X
+
+
+def _ridge_flags(links: pd.DataFrame, tables, samples) -> pd.Series:
+    """Per link, the picker's possible-t1-ridge flag of its peak (False without one, or when
+    the peaks were not flagged)."""
+    flags = {}
+    for i, t in enumerate(tables):
+        if "ridge" in t.columns:
+            for p, f in zip(t["peak"], t["ridge"], strict=True):
+                flags[(i, int(p))] = bool(f)
+    return pd.Series([flags.get((int(pt), int(pe)), False) if pd.notna(pe) else False
+                      for pt, pe in zip(links["point"], links["peak"], strict=True)],
+                     index=links.index, dtype=bool)  # fmt: skip
+
+
+# side-chain NH2 (Asn, Gln): two protons on one nitrogen
+_NH2_N, _NH2_H, _NH2_SAME_N, _NH2_DH = (104.0, 118.0), (6.3, 8.2), 0.15, (0.3, 1.2)
+
+
+def _leftover_kinds(tracks: pd.DataFrame, links: pd.DataFrame, scale: float) -> pd.DataFrame:
+    """``kind`` and ``pair`` for leftover tracks: "NH2" for two tracks that look like one
+    side-chain NH2 (Asn/Gln) through the series (same 15N within 0.15 ppm, 1H 0.3-1.2 ppm
+    apart, in the NH2 region, at three quarters or more of the points where both have a peak;
+    paired one to one, closest 15N first), with ``pair`` the other track; "ridge" for one whose
+    peaks are mostly flagged as possible t1 ridges by the picker."""
+    tracks = tracks.copy()
+    tracks["kind"] = ""
+    tracks["pair"] = pd.array([pd.NA] * len(tracks), dtype="Int64")
+    left = links[links["source"] == "leftover"]
+    if left.empty:
+        return tracks
+    pos = {t: g.set_index("point")[["ppm_h", "ppm_x"]] for t, g in left.groupby("track")}
+    if "ridge" in left.columns:
+        ridge = left.groupby("track")["ridge"].mean()
+        for t, frac in ridge.items():
+            if frac > 0.5:
+                tracks.loc[tracks["track"] == t, "kind"] = "ridge"
+    cands = []
+    ids = sorted(pos)
+    for a_i, a in enumerate(ids):
+        pa = pos[a]
+        in_region = pa["ppm_x"].between(*_NH2_N) & pa["ppm_h"].between(*_NH2_H)
+        if in_region.mean() <= 0.5:
+            continue
+        for b in ids[a_i + 1 :]:
+            pb = pos[b]
+            common = pa.index.intersection(pb.index)
+            if len(common) < 3:
+                continue
+            dx = (pa.loc[common, "ppm_x"] - pb.loc[common, "ppm_x"]).abs()
+            dh = (pa.loc[common, "ppm_h"] - pb.loc[common, "ppm_h"]).abs()
+            ok = (dx < _NH2_SAME_N) & dh.between(*_NH2_DH)
+            if ok.mean() >= 0.75:
+                cands.append((float(dx.median()), a, b))
+    used: set[int] = set()
+    for _, a, b in sorted(cands):
+        if a in used or b in used:
+            continue
+        used |= {a, b}
+        for t, other in ((a, b), (b, a)):
+            sel = tracks["track"] == t
+            tracks.loc[sel, "kind"] = "NH2"
+            tracks.loc[sel, "pair"] = other
+    return tracks
 
 
 def _carry_doubt(links: pd.DataFrame, r: int) -> pd.DataFrame:
