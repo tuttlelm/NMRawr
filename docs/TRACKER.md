@@ -186,8 +186,8 @@ the binding fit in phase 4).
 Built: seeds (assigned list or picked peaks of the reference), shared progress, local
 prediction, per-point optimal assignment with gaps and shared peaks, re-picking near
 predictions and placeholders (with spectra), fixed links, confidence, peak-table output.
-Not yet: new tracks from leftover peaks (step 9), assignment-free runs checked against the hand
-tracks, true-shift modelling across different window edges (the
+Not yet: new tracks from leftover peaks (step 9), flagging tracks that are mostly placeholders
+(an assignment-free run seeds a track from every picked peak, noise included), true-shift modelling across different window edges (the
 series must share one spectral width; edges may differ slightly).
 
 Changes from the design, found on the FimH and ABD1 + cAD series:
@@ -219,6 +219,7 @@ at every point where the hand peak lies on a picked peak):
 |---|---|---|
 | FimH temperature, from 298K (7 points, 149 residues) | 96.1% | 7 of 1038 (17 before doubt was carried along tracks) |
 | ABD1 + cAD titration, from free ABD1 (8 points, 75 residues) | 97.2% | |
+| FimH, assignment-free (tracks from the 261 peaks picked at 298K; scored by the hand labels of their starting peaks) | 96.8% (813 of 840) | 10 |
 | GCN4 cnAD + ABD1 titration, free to ratio 0.28 (9 points; end point only) | 72% (42 of 58) | 2 of 58 |
 
 **Doubt is carried along tracks**: a link's `confidence` is the lowest link confidence from

@@ -221,6 +221,32 @@ def test_fimh_temperature_series():
     assert np.all(np.diff(res.progress) > 0)
 
 
+@pytest.mark.skipif(not (FIMH / "FimHLD_313K.xpk").exists(), reason="FimH data not present")
+def test_fimh_assignment_free():
+    # tracks from the peaks picked at 298K, without labels; labelled afterwards by the hand
+    # assignment on each track's starting peak, for scoring only
+    temps = ["283K", "288K", "293K", "298K", "303K", "308K", "313K"]
+    spectra = {t: io.read_spectrum(FIMH / f"nv_files/{t}.nv") for t in temps}
+    picked = pk.concat([pick_peaks(spectra[t], t, threshold=5) for t in temps])
+    hand = {t: io.read_xpk(FIMH / f"FimHLD_{t}.xpk", t) for t in temps}
+    for t in ("308K", "313K"):
+        hand[t]["label"] = hand[t]["label"].replace({"74.HN": "117.HN", "117.HN": "74.HN"})
+    hand = {t: h[~h["label"].duplicated(keep=False)] for t, h in hand.items()}
+    res = track_series(picked, temps, "298K", spectra=spectra)
+    p = pk.sample_rows(picked, "298K")
+    h = hand["298K"]
+    dist, j = cKDTree(np.c_[p["ppm_h"], p["ppm_x"] / 5]).query(np.c_[h["ppm_h"], h["ppm_x"] / 5])
+    peak_label = {int(p["peak"].iloc[jj]): lab for lab, dd, jj in
+                  zip(h["label"], dist, j, strict=True) if dd < 0.01}  # fmt: skip
+    start = res.links[res.links["sample"] == "298K"].set_index("track")["peak"]
+    label = {k: peak_label.get(int(v)) for k, v in start.items() if pd.notna(v)}
+    res.links["label"] = res.links["track"].map(label)
+    others = [t for t in temps if t != "298K"]
+    acc, confident_wrong = _score(res, picked, hand, others)
+    assert acc > 0.95  # 96.8% when written
+    assert confident_wrong < 15  # 10 when written
+
+
 @pytest.mark.skipif(not (ABD1 / "abd1_cAD_1to5.xpk").exists(), reason="ABD1/cAD data not present")
 def test_abd1_cad_titration():
     series = [("abd1_hsqc_c", "hsqcABD1c"), ("abd1_cAD_10to1", "hsqcABD1_cAD_ratio9p575"),
@@ -253,9 +279,10 @@ def _score(res, picked, hand, samples, spectra=None):
             x = spectra[s].axes[0].fold(x)[0]
         p = pk.sample_rows(picked, s)
         dist, j = cKDTree(np.c_[p["ppm_h"], p["ppm_x"] / 5]).query(np.c_[h["ppm_h"], x / 5])
-        lt = links[links["sample"] == s].drop_duplicates("label").set_index("label")
+        lt = links[(links["sample"] == s) & links["label"].notna()]
+        lt = lt.drop_duplicates("label").set_index("label")
         for lab, dd, jj in zip(h["label"], dist, j, strict=True):
-            if dd >= 0.01 or lab not in lt.index:
+            if dd >= 0.01 or pd.isna(lab) or lab not in lt.index:
                 continue
             n += 1
             row = lt.loc[lab]
