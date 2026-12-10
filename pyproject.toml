@@ -60,3 +60,4 @@ select = ["E", "F", "I", "UP", "B"]
 [tool.ruff.lint.per-file-ignores]
 # peak-list lines quoted verbatim
 "tests/test_io.py" = ["E501"]
+"tests/test_nucleus.py" = ["E501"]

@@ -87,7 +87,7 @@ class NumberingCheck:
     """How one sample's labels fit a sequence at its current numbering.
 
     Conflicts are amide (``HN``) labels on a proline, which has no amide proton; indole
-    (``HE1``) labels on a residue other than tryptophan (this assumes 15N spectra); and residue
+    (``HE1``) labels on a residue other than tryptophan (both for 15N lists only); and residue
     names in labels that differ from the sequence. ``outside`` lists labelled residues beyond
     the sequence.
 
@@ -158,6 +158,8 @@ def _check_sample(rows: pd.DataFrame, sample: str, sequence: Sequence) -> Number
     rows = rows.drop_duplicates("label")
     resid = rows["resid"].to_numpy(dtype=np.int64)
     atom = rows["atom"].to_numpy(dtype=object)
+    # the amide and indole checks apply to 15N lists (a 13C HE1 is a CH, as in His)
+    n15 = (rows["nucleus_x"].fillna("15N") == "15N").to_numpy()
     named = [pk.split_label(x).resname for x in rows["label_h_raw"]]
     label_res = np.array([x or "" for x in named], dtype=object)
     seq = np.array(list(sequence.residues), dtype=object)
@@ -169,8 +171,8 @@ def _check_sample(rows: pd.DataFrame, sample: str, sequence: Sequence) -> Number
         idx = resid + offset - sequence.start
         inside = (idx >= 0) & (idx < len(seq))
         res = np.where(inside, seq[np.clip(idx, 0, len(seq) - 1)], "")
-        pro = inside & (atom == "HN") & (res == "P")
-        trp = inside & (atom == "HE1") & (res != "W")
+        pro = inside & n15 & (atom == "HN") & (res == "P")
+        trp = inside & n15 & (atom == "HE1") & (res != "W")
         name = inside & (label_res != "") & (label_res != res)
         return pro, trp, name, inside, res
 

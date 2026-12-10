@@ -1,8 +1,10 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Comparing peak lists: assigned CSP and assignment-free CSD.
 
-All distances use the combined shift ``sqrt(d_h**2 + (d_x / scale_x)**2)`` in ppm, where
-``scale_x`` (5 for 15N) weights the heteronucleus against the proton.
+All distances use the combined shift ``sqrt(d_h**2 + (d_x / scale)**2)`` in ppm, where the
+divisor ``scale`` weights the heteronucleus against the proton. ``scale_x`` chooses it: by default
+from the lists' heteronucleus (15N 5, 13C 1), or a number, or a mapping per nucleus (see
+`nmrtools.peaks.resolve_scale`). Lists with different heteronuclei are not compared.
 
 - **CSP** (chemical shift perturbation) compares peaks with the same label.
 - **CSD** (chemical shift distance) needs no assignments: the peaks of two lists are paired
@@ -31,12 +33,10 @@ from nmrtools import peaks as pk
 
 log = logging.getLogger(__name__)
 
-DEFAULT_SCALE_X = 5.0  # 15N
 
-
-def combined_shift(d_h, d_x, scale_x: float = DEFAULT_SCALE_X):
-    """``sqrt(d_h**2 + (d_x / scale_x)**2)``, elementwise."""
-    return np.sqrt(np.square(d_h) + np.square(np.asarray(d_x) / scale_x))
+def combined_shift(d_h, d_x, scale: float = 5.0):
+    """``sqrt(d_h**2 + (d_x / scale)**2)``, elementwise."""
+    return np.sqrt(np.square(d_h) + np.square(np.asarray(d_x) / scale))
 
 
 def _sample_list(table: pd.DataFrame, samples: Sequence[str] | None) -> list[str]:
@@ -56,24 +56,26 @@ def assigned_csp(
     table: pd.DataFrame,
     reference: str,
     samples: Sequence[str] | None = None,
-    scale_x: float = DEFAULT_SCALE_X,
+    scale_x: pk.ScaleX = None,
     duplicates: str = "skip",
     warn: bool = True,
 ) -> pd.DataFrame:
     """Per-label CSPs of each sample against a reference.
 
     Returns a long table with one row per (sample, reference label): ``reference``, ``sample``,
-    ``label``, ``resid``, ``state``, ``atom``, ``ppm_h_ref``, ``ppm_x_ref``, ``ppm_h``, ``ppm_x``,
-    ``d_h``, ``d_x`` and ``csp``. Labels absent from a sample have NaN shifts and CSP. Rows are
-    sorted by sample (in the given order), then residue number, then label (descending, so
-    ``HN`` comes before ``HE1``), as in the notebooks. The reference itself is left out of
-    ``samples``.
+    ``label``, ``resid``, ``state``, ``atom``, ``nucleus_x``, ``ppm_h_ref``, ``ppm_x_ref``,
+    ``ppm_h``, ``ppm_x``, ``d_h``, ``d_x`` and ``csp``. Labels absent from a sample have NaN
+    shifts and CSP. Rows are sorted by sample (in the given order), then residue number, then
+    label (descending, so ``HN`` comes before ``HE1``), as in the notebooks. The reference
+    itself is left out of ``samples``.
 
     A label used by more than one peak in a list is left out with a warning by default;
     ``duplicates`` (``"skip"`` or ``"error"``) and ``warn`` are passed to
     `nmrtools.peaks.label_shifts`.
     """
     names = [s for s in _sample_list(table, samples) if s != reference]
+    scale = pk.resolve_scale(table, [reference, *names], scale_x)
+    nucleus = pk.sample_nucleus(table, reference)
     ref = pk.label_shifts(table, reference, duplicates, warn)
     ref = ref.reset_index().sort_values(["resid", "label"], ascending=[True, False])
     parts = []
@@ -87,6 +89,7 @@ def assigned_csp(
                 "resid": ref["resid"].to_numpy(),
                 "state": ref["state"].to_numpy(),
                 "atom": ref["atom"].to_numpy(),
+                "nucleus_x": nucleus,
                 "ppm_h_ref": ref["ppm_h"].to_numpy(float),
                 "ppm_x_ref": ref["ppm_x"].to_numpy(float),
                 "ppm_h": ref["label"].map(other["ppm_h"]).to_numpy(float),
@@ -95,7 +98,7 @@ def assigned_csp(
         )
         part["d_h"] = part["ppm_h"] - part["ppm_h_ref"]
         part["d_x"] = part["ppm_x"] - part["ppm_x_ref"]
-        part["csp"] = combined_shift(part["d_h"], part["d_x"], scale_x)
+        part["csp"] = combined_shift(part["d_h"], part["d_x"], scale)
         parts.append(part)
     if not parts:
         return pd.DataFrame(
@@ -106,6 +109,7 @@ def assigned_csp(
                 "resid",
                 "state",
                 "atom",
+                "nucleus_x",
                 "ppm_h_ref",
                 "ppm_x_ref",
                 "ppm_h",
@@ -123,7 +127,7 @@ def assigned_csp(
 def csp_matrix(
     table: pd.DataFrame,
     samples: Sequence[str] | None = None,
-    scale_x: float = DEFAULT_SCALE_X,
+    scale_x: pk.ScaleX = None,
     penalty: float = 0.0,
     duplicates: str = "skip",
 ) -> pd.DataFrame:
@@ -136,6 +140,7 @@ def csp_matrix(
     handled as ``duplicates`` says (see `assigned_csp`), with one warning per list.
     """
     names = _sample_list(table, samples)
+    scale = pk.resolve_scale(table, names, scale_x)
     labels = {s: set(pk.label_shifts(table, s, duplicates).index) for s in names}
     score = pd.DataFrame(np.nan, index=pd.Index(names, name="reference"), columns=names)
     for ref in names:
@@ -143,7 +148,7 @@ def csp_matrix(
         if not labels[ref]:
             score.loc[ref, :] = np.nan
             continue
-        long = assigned_csp(table, ref, names, scale_x, duplicates, warn=False)
+        long = assigned_csp(table, ref, names, scale, duplicates, warn=False)
         for s, grp in long.groupby("sample", sort=False):
             vals = grp["csp"].dropna()
             if vals.empty:
@@ -205,11 +210,12 @@ class Pairing:
 
 
 def pair_peaks(
-    table: pd.DataFrame, reference: str, sample: str, scale_x: float = DEFAULT_SCALE_X
+    table: pd.DataFrame, reference: str, sample: str, scale_x: pk.ScaleX = None
 ) -> Pairing:
     """Pair the peaks of two lists one-to-one, minimising the summed combined-shift distance."""
-    a, peaks_a = pk.coordinates(table, reference, scale_x)
-    b, peaks_b = pk.coordinates(table, sample, scale_x)
+    scale = pk.resolve_scale(table, [reference, sample], scale_x)
+    a, peaks_a = pk.coordinates(table, reference, scale)
+    b, peaks_b = pk.coordinates(table, sample, scale)
     dist = cdist(a, b, metric="euclidean")
     rows, cols = linear_sum_assignment(dist)
     pairs = pd.DataFrame(
@@ -239,14 +245,14 @@ class CsdResult:
     score: pd.DataFrame
     missing: pd.DataFrame
     pairings: dict[tuple[str, str], Pairing]
-    scale_x: float
+    scale_x: float  # the divisor used
     penalty: float
 
 
 def csd_matrix(
     table: pd.DataFrame,
     samples: Sequence[str] | None = None,
-    scale_x: float = DEFAULT_SCALE_X,
+    scale_x: pk.ScaleX = None,
     penalty: float = 0.0,
 ) -> CsdResult:
     """CSD scores for every pair of samples (all peaks, labelled or not).
@@ -254,19 +260,20 @@ def csd_matrix(
     The optimal pairing is the same in both directions, so each pair of samples is solved once.
     """
     names = _sample_list(table, samples)
+    scale = pk.resolve_scale(table, names, scale_x)
     idx = pd.Index(names, name="reference")
     score = pd.DataFrame(np.nan, index=idx, columns=names)
     missing = pd.DataFrame(0, index=idx, columns=names)
     pairings: dict[tuple[str, str], Pairing] = {}
     for i, ref in enumerate(names):
         for s in names[i:]:
-            p = pair_peaks(table, ref, s, scale_x)
+            p = pair_peaks(table, ref, s, scale)
             pairings[(ref, s)] = p
             pairings[(s, ref)] = p.swapped()
             score.loc[ref, s] = score.loc[s, ref] = p.score(penalty)
             missing.loc[ref, s] = p.n_ref - p.n_sample
             missing.loc[s, ref] = p.n_sample - p.n_ref
-    return CsdResult(names, score, missing, pairings, scale_x, penalty)
+    return CsdResult(names, score, missing, pairings, scale, penalty)
 
 
 # ----------------------------------------------------------------------------------------------
@@ -277,7 +284,7 @@ def peak_distances(
     table: pd.DataFrame,
     reference: str,
     sample: str,
-    scale_x: float = DEFAULT_SCALE_X,
+    scale_x: pk.ScaleX = None,
     pairing: Pairing | None = None,
 ) -> pd.DataFrame:
     """For each reference peak, its nearest peak in ``sample`` and its CSD partner.
@@ -287,10 +294,11 @@ def peak_distances(
     (distance to its partner in the optimal pairing, NaN if unpaired) and ``paired_peak``.
     The pairing is computed when not given.
     """
+    scale = pk.resolve_scale(table, [reference, sample], scale_x)
     rows = pk.sample_rows(table, reference)
     rows = rows[rows["ppm_h"].notna() & rows["ppm_x"].notna()]
-    a, _ = pk.coordinates(table, reference, scale_x)
-    b, peaks_b = pk.coordinates(table, sample, scale_x)
+    a, _ = pk.coordinates(table, reference, scale)
+    b, peaks_b = pk.coordinates(table, sample, scale)
     dist = cdist(a, b, metric="euclidean")
     nearest = dist.argmin(axis=1)
     out = pd.DataFrame(
@@ -303,7 +311,7 @@ def peak_distances(
         }
     )
     if pairing is None:
-        pairing = pair_peaks(table, reference, sample, scale_x)
+        pairing = pair_peaks(table, reference, sample, scale)
     partner = pairing.pairs.set_index("peak_ref")
     out["paired"] = out["peak"].map(partner["distance"]).astype(float)
     out["paired_peak"] = out["peak"].map(partner["peak"]).astype("Int64")

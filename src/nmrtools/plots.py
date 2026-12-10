@@ -29,11 +29,20 @@ def _colors(names: Sequence[str], colors: Mapping[str, object] | None) -> dict[s
     return {s: (colors or {}).get(s, cycle[i % len(cycle)]) for i, s in enumerate(names)}
 
 
-def _spectrum_axes(ax) -> None:
+_AXIS = {"15N": r"$^{15}$N, ppm", "13C": r"$^{13}$C, ppm"}
+
+
+def _nucleus(table: pd.DataFrame, samples: Sequence[str]) -> str | None:
+    """The heteronucleus of the plotted samples (15N when not recorded, None if mixed)."""
+    nuclei = set(table.loc[table["sample"].isin(set(samples)), "nucleus_x"].dropna())
+    return "15N" if not nuclei else (nuclei.pop() if len(nuclei) == 1 else None)
+
+
+def _spectrum_axes(ax, nucleus: str | None = "15N") -> None:
     ax.invert_xaxis()
     ax.invert_yaxis()
     ax.set_xlabel(r"$^1$H, ppm")
-    ax.set_ylabel(r"$^{15}$N, ppm")
+    ax.set_ylabel(_AXIS.get(nucleus, "heteronucleus, ppm"))
 
 
 def plot_score_matrix(
@@ -136,7 +145,7 @@ def plot_overlay(
                         color=cmap[s],
                         alpha=0.7,
                     )
-    _spectrum_axes(ax)
+    _spectrum_axes(ax, _nucleus(table, names))
     ax.legend(loc="upper left", bbox_to_anchor=(1.01, 1), frameon=False)
     fig.tight_layout()
     return fig
@@ -176,7 +185,7 @@ def plot_pair(
     ax.scatter(a.loc[common, "ppm_h"], a.loc[common, "ppm_x"], s=30, color=cr, label=reference)
     ax.scatter(b.loc[common, "ppm_h"], b.loc[common, "ppm_x"], s=30, color=co, label=sample)
     ax.set_title(f"{reference} vs. {sample}\nassigned ({len(common)} labels)", fontsize=10)
-    _spectrum_axes(ax)
+    _spectrum_axes(ax, _nucleus(table, [reference, sample]))
 
     ax = axes[1]
     _all(ax)
@@ -194,7 +203,7 @@ def plot_pair(
         f"{reference} vs. {sample}\nunassigned paired (CSD {pairing.mean_distance:.3f})",
         fontsize=10,
     )
-    _spectrum_axes(ax)
+    _spectrum_axes(ax, _nucleus(table, [reference, sample]))
     ax.legend(loc="upper left", bbox_to_anchor=(1.01, 0.9), frameon=False)
     fig.tight_layout()
     return fig

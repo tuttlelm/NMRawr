@@ -217,6 +217,7 @@ def peaklists_21(frames: list[Frame]) -> list[tuple[str, pd.DataFrame]]:
                    for d in (1, 2)}  # fmt: skip
             h = min(med, key=med.get)
         x = 3 - h
+        nucleus = dim_names.get(x)
 
         def col(name: str, df: pd.DataFrame = df) -> pd.Series:
             return df[name] if name in df else pd.Series([""] * len(df))
@@ -227,6 +228,7 @@ def peaklists_21(frames: list[Frame]) -> list[tuple[str, pd.DataFrame]]:
                 "peak": num(col("_Peak_list_number"), errors="coerce"),
                 "ppm_h": num(df[f"_Dim_{h}_chem_shift"], errors="coerce"),
                 "ppm_x": num(df[f"_Dim_{x}_chem_shift"], errors="coerce"),
+                "nucleus_x": nucleus,
                 "label_h_raw": col(f"_Dim_{h}_label"),
                 "label_x_raw": col(f"_Dim_{x}_label"),
                 "width_h": num(col(f"_Dim_{h}_line_width"), errors="coerce"),

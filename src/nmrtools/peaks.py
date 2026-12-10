@@ -17,6 +17,7 @@ resname       str/NA    one-letter residue type, from the label (``W103``) or a 
 atom          str/NA    normalised proton atom name (`nmrtools.nomenclature`)
 ppm_h         float     proton shift
 ppm_x         float     heteronucleus shift (15N or 13C)
+nucleus_x     str/NA    the heteronucleus, ``"15N"`` or ``"13C"`` (NA if the source does not say)
 label_h_raw   str       proton-dimension label as written in the source (renumbered by
                         `renumber`)
 label_x_raw   str       heteronucleus-dimension label as written in the source (likewise)
@@ -29,6 +30,11 @@ comment       str       comment field ("" if absent)
 ============  ========  =============================================================
 
 Peaks are matched between lists by ``label``, which comes from the proton-dimension label only.
+
+Combined shifts weight the heteronucleus as ``d_x / scale``; `resolve_scale` picks the divisor
+from the lists' heteronucleus (`DEFAULT_SCALES`: 15N 5, 13C 1, that is unscaled) unless one is
+given, as a number or per nucleus (``{"15N": 6.5}``; values differ between groups and between
+folded and disordered proteins). Lists with different heteronuclei are not compared.
 A minor state matches only the same state in other lists (``280b`` with ``280b``); it shares
 the residue number and type of the major state. Insertion codes (``52A`` in antibody numbering)
 are not supported: a letter after the residue number is always read as a state.
@@ -38,7 +44,7 @@ from __future__ import annotations
 
 import logging
 import re
-from collections.abc import Callable, Iterable, Mapping
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from typing import NamedTuple
 
 import numpy as np
@@ -48,6 +54,10 @@ from nmrtools.nomenclature import bonded_x_atom, normalize_atom, residue_code
 
 __all__ = [
     "COLUMNS",
+    "DEFAULT_SCALES",
+    "normalize_nucleus",
+    "resolve_scale",
+    "sample_nucleus",
     "bonded_x_atom",
     "concat",
     "coordinates",
@@ -78,6 +88,7 @@ COLUMNS: tuple[str, ...] = (
     "atom",
     "ppm_h",
     "ppm_x",
+    "nucleus_x",
     "label_h_raw",
     "label_x_raw",
     "width_h",
@@ -98,6 +109,7 @@ _DTYPES: dict[str, str] = {
     "atom": "object",
     "ppm_h": "float64",
     "ppm_x": "float64",
+    "nucleus_x": "object",
     "label_h_raw": "object",
     "label_x_raw": "object",
     "width_h": "float64",
@@ -374,18 +386,71 @@ def label_shifts(
     return rows.set_index("label")[["peak", "resid", "state", "atom", "ppm_h", "ppm_x"]]
 
 
+DEFAULT_SCALES: dict[str, float] = {"15N": 5.0, "13C": 1.0}
+"""Default divisors of the heteronucleus shift in combined shifts: 15N divided by 5; 13C
+unscaled."""
+
+ScaleX = float | Mapping[str, float] | None
+
+
+def normalize_nucleus(name: object) -> str | None:
+    """``"15N"`` or ``"13C"`` from a dimension or atom-type name (``N``, ``15N``, ``NH``, ``C``,
+    ``13C``, ``CA``...), else None."""
+    if not isinstance(name, str):
+        return None
+    n = name.strip().upper().lstrip("0123456789")
+    if n.startswith("N"):
+        return "15N"
+    if n.startswith("C"):
+        return "13C"
+    return None
+
+
+def sample_nucleus(table: pd.DataFrame, sample: str) -> str | None:
+    """The heteronucleus of one sample (None if not recorded)."""
+    nuclei = set(sample_rows(table, sample)["nucleus_x"].dropna())
+    if len(nuclei) > 1:
+        raise ValueError(f"sample {sample} mixes heteronuclei: {sorted(nuclei)}")
+    return nuclei.pop() if nuclei else None
+
+
+def resolve_scale(table: pd.DataFrame, samples: Sequence[str], scale_x: ScaleX = None) -> float:
+    """The heteronucleus divisor for comparing ``samples``.
+
+    ``scale_x`` may be a number (used as given), a mapping from nucleus to divisor (overriding
+    `DEFAULT_SCALES`) or None. Samples whose nucleus is not recorded are taken as 15N. Raises
+    ValueError for samples with different heteronuclei.
+    """
+    by_sample = {s: sample_nucleus(table, s) for s in samples}
+    nuclei = {n for n in by_sample.values() if n is not None}
+    if len(nuclei) > 1:
+        raise ValueError(
+            "lists with different heteronuclei cannot be compared: "
+            + ", ".join(f"{s} ({n or '?'})" for s, n in by_sample.items())
+        )
+    if isinstance(scale_x, int | float):
+        return float(scale_x)
+    scales = {**DEFAULT_SCALES, **(scale_x or {})}
+    nucleus = nuclei.pop() if nuclei else "15N"
+    if nucleus not in scales:
+        raise ValueError(f"no scale for nucleus {nucleus}; give scale_x")
+    return float(scales[nucleus])
+
+
 def coordinates(
-    table: pd.DataFrame, sample: str, scale_x: float = 5.0
+    table: pd.DataFrame, sample: str, scale_x: ScaleX = None
 ) -> tuple[np.ndarray, np.ndarray]:
-    """Scaled shift coordinates ``[ppm_h, ppm_x / scale_x]`` of every peak of one sample.
+    """Scaled shift coordinates ``[ppm_h, ppm_x / scale]`` of every peak of one sample (see
+    `resolve_scale` for ``scale_x``).
 
     Returns the coordinates (n, 2) and the matching peak numbers. Peaks with a missing shift
     are left out, with a warning.
     """
+    scale = resolve_scale(table, [sample], scale_x)
     rows = sample_rows(table, sample)
     ok = rows["ppm_h"].notna() & rows["ppm_x"].notna()
     if not ok.all():
         log.warning("sample %s: %d peaks without shifts left out", sample, int((~ok).sum()))
         rows = rows[ok]
-    xy = np.column_stack([rows["ppm_h"].to_numpy(float), rows["ppm_x"].to_numpy(float) / scale_x])
+    xy = np.column_stack([rows["ppm_h"].to_numpy(float), rows["ppm_x"].to_numpy(float) / scale])
     return xy, rows["peak"].to_numpy()

@@ -158,6 +158,7 @@ def read_xpk_file(
                 "peak": pd.to_numeric(raw["pk"], errors="coerce"),
                 "ppm_h": _num(f"{h}.P"),
                 "ppm_x": _num(f"{x}.P"),
+                "nucleus_x": pk.normalize_nucleus(x),
                 "label_h_raw": _text(f"{h}.L"),
                 "label_x_raw": _text(f"{x}.L"),
                 "width_h": _num(f"{h}.W"),

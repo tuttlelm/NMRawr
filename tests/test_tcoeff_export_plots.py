@@ -40,11 +40,11 @@ def test_residue_values_selects_atoms_and_states():
         }
     )
     bb = export.residue_values(tab, "csp")
-    assert bb.values.tolist() == [[5, "HN", 0.1], [8, "HN", 0.6]]
+    assert bb[["resid", "atom", "value"]].values.tolist() == [[5, "HN", 0.1], [8, "HN", 0.6]]
     allv = export.residue_values(tab, "csp", atoms=None)
     assert allv["atom"].tolist() == ["HE1", "HN", "HD21", "HD22", "HN"]
     minor = export.residue_values(tab, "csp", state="b")
-    assert minor.values.tolist() == [[5, "HN", 0.3]]
+    assert minor[["resid", "atom", "value"]].values.tolist() == [[5, "HN", 0.3]]
     with pytest.raises(ValueError, match="select one sample first"):
         export.residue_values(pd.concat([tab, tab]), "csp")
 

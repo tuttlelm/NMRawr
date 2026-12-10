@@ -98,6 +98,7 @@ def hsqc_from_shifts(shifts: pd.DataFrame, sample: str) -> pd.DataFrame:
                     "sample": sample,
                     "ppm_h": float(ppm_h),
                     "ppm_x": float(values[n_atom]),
+                    "nucleus_x": "15N",
                     "label_h_raw": f"{prefix}.{atom}",
                     "label_x_raw": f"{prefix}.{n_atom}",
                 }
@@ -306,6 +307,7 @@ def _peaklists_v3(entry: pynmrstar.Entry, numbering: str) -> list[pd.DataFrame]:
                     "peak": _int(pid),
                     "ppm_h": ph,
                     "ppm_x": px,
+                    "nucleus_x": pk.normalize_nucleus(dims[x]),
                     "width_h": wh,
                     "width_x": wx,
                     "label_h_raw": labels.get((pid, h), ""),
@@ -327,7 +329,8 @@ def _from_star21(text: str, name: str) -> StarData:
         for i, (_, df) in enumerate(shift_loops)
     ]
     for list_name, df in star21.peaklists_21(frames):
-        tables.append(pk.make_table(df.assign(sample=list_name)))
+        df = df.assign(sample=list_name, nucleus_x=df["nucleus_x"].map(pk.normalize_nucleus))
+        tables.append(pk.make_table(df))
     seqs = {
         fname or str(i + 1): _sequence(items, f"{name} {fname}")
         for i, (fname, items) in enumerate(star21.sequence_21(frames))
@@ -449,6 +452,7 @@ def read_nef(path: str | Path, sample: str | None = None) -> StarData:
                     "peak": _int(r.get("peak_id")),
                     "ppm_h": float(r[f"position_{h}"]),
                     "ppm_x": float(r[f"position_{x}"]),
+                    "nucleus_x": pk.normalize_nucleus(codes[x]),
                     "label_h_raw": f"{res1}{code_h}.{atom_h}" if code_h else "",
                     "label_x_raw": f"{res1}{code_x}.{atom_x}" if code_x else "",
                     "intensity": pd.to_numeric(r.get("height"), errors="coerce"),

@@ -22,7 +22,7 @@ def table():
 
 def test_combined_shift():
     assert compare.combined_shift(0.01, 0.1) == pytest.approx(STEP)
-    assert compare.combined_shift(0.0, 1.0, scale_x=4.0) == pytest.approx(0.25)
+    assert compare.combined_shift(0.0, 1.0, scale=4.0) == pytest.approx(0.25)
 
 
 def test_assigned_csp(table):

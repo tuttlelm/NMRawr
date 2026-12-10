@@ -41,6 +41,20 @@ in the middle of a series and come back.
   peak tables (one sample per shift list), peak lists become peak tables, and the sequence comes
   with them. Writing STAR/NEF later.
 
+- **Heteronucleus.** Every peak table records it (`nucleus_x`: 15N or 13C, from `.xpk` dimension
+  names, STAR/NEF axis types; Sparky lists default to 15N). The heteronucleus weighting is a
+  setting, not a constant: by default 15N divided by 5 and 13C unscaled (the owner does not
+  usually scale 13C), overridable as one number or per nucleus (`scale_x={"15N": 6.5}`), since
+  groups use different 15N weights, for example for disordered proteins. Lists with different
+  heteronuclei are never compared. Plot axes follow the nucleus; the amide/indole numbering
+  checks apply to 15N lists only; 13C values in PyMOL go on the bonded carbon.
+- **13C, deferred** (with the tracker, or when a 13C project needs it): methyl naming
+  (single proton `hd11`, pseudo-atoms `hd1*`/`QD1`/`MD1`, stereospecific Leu/Val methyls whose
+  names swap between systems) following the owner's conventions; 13C HSQC peak tables from
+  STAR shifts (one peak per methyl, CH2 pairs); 13C numbering checks (for example methyl labels
+  on residues without methyls); tracking test on the cnAD/ABD1 13C titration
+  (`titrations/GCN4_ABD1/chsqc`, ratios 0.28 to 11.2).
+
 ## Phases
 
 0. **Core library** (in progress): peak table, `.xpk` and Sparky input/output, CSP, CSD,

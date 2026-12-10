@@ -67,11 +67,13 @@ def read_sparky(
     sample: str | None = None,
     h_column: str = "w2",
     x_column: str = "w1",
+    nucleus_x: str = "15N",
 ) -> pd.DataFrame:
     """Read a Sparky ``.list`` file into a peak table.
 
     ``h_column`` and ``x_column`` say which shift columns hold the proton and heteronucleus
-    shifts (by default w2 and w1, as in a 15N HSQC). Peaks are numbered from 0 in file order.
+    shifts (by default w2 and w1, as in a 15N HSQC); Sparky lists do not record nuclei, so
+    ``nucleus_x`` says which heteronucleus it is. Peaks are numbered from 0 in file order.
     ``Height``/``Data Height`` become ``intensity`` and ``Volume`` becomes ``volume``.
     """
     path = Path(path)
@@ -101,6 +103,7 @@ def read_sparky(
             "peak": n,
             "ppm_h": float(values[h_column]),
             "ppm_x": float(values[x_column]),
+            "nucleus_x": pk.normalize_nucleus(nucleus_x),
             "label_h_raw": _proton_label(assignment, h_index),
             "label_x_raw": assignment,
         }

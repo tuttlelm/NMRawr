@@ -142,3 +142,37 @@ def bonded_x_atom(atom: str) -> str:
     """The nitrogen bonded to a normalised proton: HN -> N, HE1 -> NE1 (Trp indole), HE -> NE
     (Arg), HD21 -> ND2, HE21 -> NE2 (side-chain NH2), HZ1 -> NZ (Lys)."""
     return _BONDED_N.get(atom, "N" + (atom[1:-1] if len(atom) >= 4 else atom[1:]))
+
+
+def _carbons(resname: str) -> set[str]:
+    """BMRB carbon names of a residue (from the nomenclature table)."""
+    return {r["BMRB"] for r in _table().get(resname, []) if r["BMRB"].startswith("C")}
+
+
+def bonded_carbon(atom: str, resname: str | None = None) -> str:
+    """The carbon bonded to a carbon-bound proton: HA -> CA, HB2 -> CB, HD11 -> CD1 (methyl),
+    HD1 -> CD1 (aromatic), Lys HD2 -> CD, Met HE1 -> CE.
+
+    Methyl pseudo-atoms (``HD1*``, ``HD1#``, CYANA ``QD1``, ``MD1``) map to their carbon. With the
+    residue type the carbon is looked up in the BMRB table; without it, a proton index digit is
+    dropped from Hα/Hβ/Hγ names and from names with two digits, and aromatic-style names
+    (``HD1``, ``HE2``) keep theirs, which can be wrong for side chains such as Lys HD2.
+    """
+    a = atom.strip().upper().rstrip("*#%")
+    if a[:1] in ("Q", "M"):
+        a = "H" + a[1:]
+    stem = a[1:]
+    candidates = ["C" + stem]
+    if stem[-1:].isdigit():
+        candidates.append("C" + stem[:-1])
+    if stem[-2:].isdigit():
+        candidates.append("C" + stem[:-2])
+    if resname is not None:
+        carbons = _carbons(resname)
+        for c in candidates:
+            if c in carbons:
+                return c
+    digits = len(stem) - len(stem.rstrip("0123456789"))
+    if digits >= 2 or (digits == 1 and stem[:1] in ("A", "B", "G")):
+        return "C" + stem[:-1]
+    return "C" + stem

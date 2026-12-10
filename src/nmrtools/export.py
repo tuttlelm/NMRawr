@@ -33,7 +33,7 @@ import pandas as pd
 from matplotlib.colors import BoundaryNorm, Normalize
 
 from nmrtools import peaks as pk
-from nmrtools.nomenclature import bonded_x_atom
+from nmrtools.nomenclature import bonded_carbon, bonded_x_atom
 
 
 @dataclass(frozen=True)
@@ -70,10 +70,13 @@ def residue_values(
     sample (`nmrtools.compare.assigned_csp`), temperature coefficients or nearest-peak
     distances. ``atoms`` chooses which labels to use (by default backbone amides; None for all,
     including side chains) and ``state`` which state (None: the major state). Rows without a
-    value are dropped. Returns ``resid``, ``atom`` and ``value``. Raises ValueError if a label
-    occurs more than once (select one sample first).
+    value are dropped. Returns ``resid``, ``atom``, ``value``, ``resname`` and ``nucleus`` (from
+    the table's ``resname`` and ``nucleus_x`` columns when it has them). Raises ValueError if a
+    label occurs more than once (select one sample first).
     """
     parts = [pk.split_label(lab) for lab in table["label"]]
+    resname = table["resname"] if "resname" in table else pd.Series([p.resname for p in parts])
+    nucleus = table["nucleus_x"] if "nucleus_x" in table else pd.Series([None] * len(table))
     df = pd.DataFrame(
         {
             "label": table["label"].to_numpy(),
@@ -81,6 +84,8 @@ def residue_values(
             "state": [p.state for p in parts],
             "atom": [pk.parse_label(lab)[1] for lab in table["label"]],
             "value": pd.to_numeric(table[column], errors="coerce").to_numpy(),
+            "resname": resname.to_numpy(),
+            "nucleus": nucleus.to_numpy(),
         }
     )
     df = df[df["resid"].notna() & df["value"].notna()]
@@ -93,7 +98,8 @@ def residue_values(
             f"labels with more than one value (select one sample first): "
             f"{sorted(set(df.loc[dup, 'label']))}"
         )
-    out = df[["resid", "atom", "value"]].astype({"resid": int}).reset_index(drop=True)
+    out = df[["resid", "atom", "value", "resname", "nucleus"]].astype({"resid": int})
+    out = out.reset_index(drop=True)
     return out.sort_values(["resid", "atom"], ignore_index=True)
 
 
@@ -109,9 +115,11 @@ def _comment(text: str) -> str:
     return "# " + text.replace(";", ",")
 
 
-def _target_atom(atom: str) -> str:
-    """The structure atom that carries a value: CA for the backbone amide, else the nitrogen of
-    the side-chain NH."""
+def _target_atom(atom: str, resname: str | None, nucleus: str | None) -> str:
+    """The structure atom that carries a value: CA for the backbone amide; the nitrogen of a
+    side-chain NH; the carbon of a 13C-bound proton (CA for HA)."""
+    if nucleus == "13C":
+        return bonded_carbon(atom, resname)
     return "CA" if atom == "HN" else bonded_x_atom(atom)
 
 
@@ -125,6 +133,7 @@ def write_pymol_script(
     missing_color: str = "grey70",
     side_chain_spheres: bool = True,
     title: str = "",
+    nucleus: str | None = None,
 ) -> ColorScale:
     """Write a ``.pml`` script that colours ``selection`` by per-residue values.
 
@@ -134,19 +143,33 @@ def write_pymol_script(
     ``mapping[resid]`` where given, else ``resid + offset``. ``scale`` defaults to a white-to-red
     scale over the range of the values. Returns the scale, for `nmrtools.plots.plot_colorbar`.
 
+    Values from a 13C list (``nucleus`` column, or the ``nucleus`` argument for a mapping) go on
+    the bonded carbon (`nmrtools.nomenclature.bonded_carbon`; CA for HA, which colours the
+    backbone); others on CA (amide) or the side-chain nitrogen.
+
     Raises ValueError if two values would land on one atom (for example both protons of an NH2
     group: choose one with ``residue_values(..., atoms=...)``).
     """
     if isinstance(values, pd.DataFrame):
-        v = values[["resid", "atom", "value"]].copy()
+        v = values.copy()
+        for col, default in (("resname", None), ("nucleus", nucleus)):
+            if col not in v:
+                v[col] = default
+        v = v[["resid", "atom", "value", "resname", "nucleus"]]
     else:
         s = pd.Series(values, dtype=float)
-        v = pd.DataFrame({"resid": s.index.astype(int), "atom": "HN", "value": s.to_numpy()})
+        v = pd.DataFrame(
+            {"resid": s.index.astype(int), "atom": "HA" if nucleus == "13C" else "HN",
+             "value": s.to_numpy(), "resname": None, "nucleus": nucleus}
+        )  # fmt: skip
     v = v.dropna(subset=["value"])
     v["resi"] = [
         int(mapping[r]) if mapping and r in mapping else int(r) + offset for r in v["resid"]
     ]
-    v["target"] = [_target_atom(a) for a in v["atom"]]
+    v["target"] = [
+        _target_atom(a, r if isinstance(r, str) else None, n if isinstance(n, str) else None)
+        for a, r, n in zip(v["atom"], v["resname"], v["nucleus"], strict=True)
+    ]
     clash = v.duplicated(["resi", "target"], keep=False)
     if clash.any():
         rows = v[clash]
@@ -171,7 +194,7 @@ def write_pymol_script(
     header = [
         f"nmrtools: {title}" if title else "nmrtools per-residue values",
         f"selection: {selection}",
-        f"{len(v)} values: {n_bb} backbone (on CA), {len(v) - n_bb} side-chain NH (on their N)",
+        f"{len(v)} values: {n_bb} on CA (backbone), {len(v) - n_bb} on side-chain atoms",
         f"colours: {scale.cmap} from {scale.vmin:g} to {scale.vmax:g}{bins}, "
         f"no value: {missing_color}",
         numbering,
