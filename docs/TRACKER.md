@@ -180,3 +180,56 @@ the binding fit in phase 4).
    0.28): assignments carried from free to the last point against the hand list there.
 5. Synthetic series: crossing tracks, a track crossing the window edge (folding), a peak that
    vanishes and returns.
+
+## Status (first implementation, `nmrtools.tracking`)
+
+Built: seeds (assigned list or picked peaks of the reference), shared progress, local
+prediction, per-point optimal assignment with gaps and shared peaks, re-picking near
+predictions and placeholders (with spectra), fixed links, confidence, peak-table output.
+Not yet: new tracks from leftover peaks (step 9), assignment-free runs checked against the hand
+tracks, the GCN4 cnAD + ABD1 test, true-shift modelling across different window edges (the
+series must share one spectral width; edges may differ slightly).
+
+Changes from the design, found on the FimH and ABD1 + cAD series:
+
+- **Errors are heavy-tailed.** Hand-placed positions differ from the local prediction by a
+  median 0.002 ppm, but by up to 0.05 ppm in a few per cent of cases, and the error does not
+  grow with step size on FimH (it does for the largest steps of ABD1 + cAD). Link costs use a
+  mixture (90% narrow, 10% five times wider); the spread also grows with the distance a track
+  moves between its neighbours.
+- **Each point is re-linked in turn**, using each re-linked point at once (outward from the
+  reference): re-linking all points at once oscillated. The tracker stops when the links repeat
+  an earlier state.
+- **The seed is the position at the reference**, whatever the neighbours predict.
+- **Near clusters, predictions use the track's own unshared points** (a quadratic in progress),
+  because a shared peak's position says little about each member. In the path costs, points on
+  a shared peak count only beyond the overlap distance.
+- **Branch identities**: where two tracks meet and part, the branches on either side are swapped
+  if that makes both paths smoother (never across the reference when the seeds are apart); the
+  probability of the kept configuration is the links' confidence, about 0.5 for symmetric cases.
+  **Offshoots**: free peaks forming a path next to a track on a shared peak are given to the
+  member they continue best.
+- **Overlap distance 0.02 ppm** (combined): half the line width (0.04, from the picked widths or
+  the `.xpk` widths) tracked worse.
+
+Results (carrying the hand assignments of one point through peaks picked at 5 x noise, scored
+at every point where the hand peak lies on a picked peak):
+
+| series | links correct | wrong with confidence > 0.9 |
+|---|---|---|
+| FimH temperature, from 298K (7 points, 149 residues) | 96.1% | 17 of 1038 |
+| ABD1 + cAD titration, from free ABD1 (8 points, 75 residues) | 97.2% | |
+
+The hand lists are not ground truth: 74 and 117 are swapped at 308K and 313K in the FimH lists
+(confirmed by the owner); the tests correct for it. The progress estimated for ABD1 + cAD
+(0, 0.20, 0.38, 0.70, 0.88, 0.96, 0.99, 1) matches the hand lists.
+
+Known weaknesses, all where peaks overlap:
+
+- A track whose peak is a shoulder at the reference (no picked maximum) can start along a
+  neighbour's path and stay in that cluster while its own peaks go unclaimed (FimH 108 from
+  293K down): sharing costs little in path smoothness, so a wrong cluster is a local minimum.
+- A peak that fades next to another can be absorbed into that peak as a cluster instead of
+  becoming a placeholder (ABD1 234 from 1:1 on; low confidence only at the last points).
+- Which member of a cluster takes which branch is decided by path smoothness alone; intensity
+  and line width are not used yet.

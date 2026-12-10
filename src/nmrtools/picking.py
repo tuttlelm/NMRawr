@@ -251,3 +251,63 @@ def _refine(d: np.ndarray, idx: tuple[int, ...], s: float) -> tuple[float, float
             ratio *= top / y0
     # the axes are refined independently; for a separable line shape the heights multiply
     return pos[0], pos[1], s * y0 * ratio
+
+
+def value_at(spectrum: Spectrum, ppm_h, ppm_x, offset: float = 0.0) -> np.ndarray:
+    """The spectrum's value at shifts (bilinear interpolation between points), minus ``offset``
+    (the baseline, `NoiseEstimate.offset`). Shifts outside the spectrum give NaN. Used for
+    placeholders: the intensity where a peak is expected but none is found."""
+    h_ax, x_ax = spectrum.hsqc_axes()
+    ih = np.atleast_1d(spectrum.axes[h_ax].index(ppm_h)).astype(float)
+    ix = np.atleast_1d(spectrum.axes[x_ax].index(ppm_x)).astype(float)
+    coords = np.vstack([ix, ih] if x_ax == 0 else [ih, ix])
+    out = ndimage.map_coordinates(spectrum.data, coords, order=1, mode="constant", cval=np.nan)
+    inside = np.all([(c >= 0) & (c <= n - 1) for c, n in zip(coords, spectrum.data.shape,
+                                                               strict=True)], axis=0)  # fmt: skip
+    out = np.where(inside, out - offset, np.nan)
+    return out if np.ndim(ppm_h) else out[0]
+
+
+def pick_near(
+    spectrum: Spectrum,
+    ppm_h: float,
+    ppm_x: float,
+    radius_h: float,
+    radius_x: float,
+    threshold: float,
+    noise: NoiseEstimate | float,
+    sign: float = 1.0,
+) -> pd.DataFrame:
+    """Local maxima (of ``sign`` x data) above ``threshold`` x noise within an ellipse of radii
+    ``radius_h``, ``radius_x`` (ppm) around a position: the search for a peak where one is
+    predicted. A low threshold is safe here because the region is small.
+
+    Returns ``ppm_h``, ``ppm_x``, ``intensity`` (signed, interpolated), ``snr`` and ``distance``
+    (from the position, in units of the radii), closest first.
+    """
+    h_ax, x_ax = spectrum.hsqc_axes()
+    ah, ax = spectrum.axes[h_ax], spectrum.axes[x_ax]
+    sigma = noise.sigma if isinstance(noise, NoiseEstimate) else float(noise)
+    offset = noise.offset if isinstance(noise, NoiseEstimate) else 0.0
+    ch, cx = float(ah.index(ppm_h)), float(ax.index(ppm_x))
+    rh, rx = radius_h / ah.ppm_per_point, radius_x / ax.ppm_per_point
+    lo = {h_ax: int(np.floor(ch - rh)) - 1, x_ax: int(np.floor(cx - rx)) - 1}
+    hi = {h_ax: int(np.ceil(ch + rh)) + 2, x_ax: int(np.ceil(cx + rx)) + 2}
+    sl = tuple(slice(max(0, lo[a]), min(spectrum.data.shape[a], hi[a])) for a in (0, 1))
+    columns = ["ppm_h", "ppm_x", "intensity", "snr", "distance"]
+    sub = sign * (spectrum.data[sl] - offset)
+    if sub.size == 0:
+        return pd.DataFrame(columns=columns)
+    peak_like = sub == ndimage.maximum_filter(sub, size=3, mode="nearest")
+    is_max = peak_like & (sub > threshold * sigma)
+    rows = []
+    for idx in zip(*np.nonzero(is_max), strict=True):
+        if any(i in (0, n - 1) for i, n in zip(idx, sub.shape, strict=True)):
+            continue  # on the window's margin (or the spectrum's edge): not refined here
+        i0, i1, height = _refine(sub, idx, 1.0)
+        pos = (i0 + sl[0].start, i1 + sl[1].start)
+        ph, px = float(ah.ppm(pos[h_ax])), float(ax.ppm(pos[x_ax]))
+        dist = float(np.hypot((ph - ppm_h) / radius_h, (px - ppm_x) / radius_x))
+        if dist <= 1.0:
+            rows.append((ph, px, sign * height, height / sigma, dist))
+    return pd.DataFrame(rows, columns=columns).sort_values("distance", ignore_index=True)

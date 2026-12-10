@@ -1,0 +1,775 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""Tracking peaks through a series of spectra (a titration, a temperature or pH series).
+
+Design and the data behind it: ``docs/TRACKER.md``. In short:
+
+- Peaks are linked into **tracks**, one per resonance, seeded from a reference point (an
+  assigned list, or the picked peaks of one spectrum).
+- A track's position at a point is **predicted locally** from its own nearest linked points
+  before and after (interpolation in the progress ``g``; extrapolation from the last two points
+  at the ends of the series). Paths may curve.
+- The **progress** ``g`` is shared: estimated from the data (the fraction of the way along each
+  track's end-to-end line, a median over the tracks that move most), or given (temperatures, pH,
+  concentrations), or the point index.
+- Every point is re-linked against the predictions from all other points, by one optimal
+  assignment per point (Hungarian) in which a track may also take no peak (a gap) or share a
+  peak with other tracks whose predictions lie within the resolution (a **cluster**, as in
+  FuDA). Repeated until the links stop changing.
+- With spectra, a track left without a peak is searched for a local maximum near its prediction
+  at a lower threshold (**re-picked**), and failing that gets a **placeholder** at the
+  prediction with the spectrum's value there.
+
+Distances are combined shifts, ``sqrt(dH**2 + (dX/scale)**2)`` (`nmrtools.peaks.resolve_scale`).
+Positions are those seen in the spectra: the series must share one heteronucleus spectral
+width (its window edge may move slightly between points, as when referencing follows
+temperature); assigned seeds with true shifts are folded into the reference window
+(`nmrtools.folding`).
+"""
+
+from __future__ import annotations
+
+import logging
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
+
+import numpy as np
+import pandas as pd
+from scipy.optimize import linear_sum_assignment
+from scipy.spatial.distance import cdist
+
+from nmrtools import peaks as pk
+from nmrtools.folding import fold_shift
+from nmrtools.picking import estimate_noise, pick_near, value_at
+from nmrtools.spectrum import Spectrum
+
+log = logging.getLogger(__name__)
+
+_FORBID = 1e9
+SOURCES = ("picked", "cluster", "repicked", "placeholder", "gap", "fixed")
+
+
+@dataclass
+class TrackResult:
+    """The tracks of a series.
+
+    - ``samples``: the points of the series, in order; ``progress``: ``g`` per point (0 at the
+      first point, 1 at the last, unless given).
+    - ``links``: one row per track and point: ``track``, ``label``, ``sample``, ``point``,
+      ``peak`` (number of the picked peak, NA otherwise), ``ppm_h``, ``ppm_x`` (of the peak,
+      or the prediction for placeholders and gaps), ``intensity``, ``source`` (picked,
+      cluster, repicked, placeholder, gap, fixed), ``cluster`` (number shared by the tracks on
+      one peak, NA if alone), ``confidence``, ``pred_h``, ``pred_x``.
+    - ``tracks``: one row per track: ``track``, ``label``, counts per source, ``shift``
+      (combined shift between the first and last points with a peak), ``curvature`` (largest
+      sideways deviation from that line / shift), ``off_progress`` (largest departure of the
+      track's own progress from ``g``).
+    - ``sigma``: spread of the predictions (combined ppm); ``scale_x``: the divisor used;
+      ``resolution``: the overlap distance used.
+    """
+
+    samples: list[str]
+    progress: np.ndarray
+    links: pd.DataFrame
+    tracks: pd.DataFrame
+    sigma: float
+    scale_x: float
+    iterations: int
+    resolution: float
+
+    def peak_table(self, include_gaps: bool = False) -> pd.DataFrame:
+        """The links as a peak table, one sample per point: picked, re-picked and placeholder
+        peaks (gaps too if asked), with ``track``, ``source``, ``cluster`` and ``confidence``
+        as extra columns. Placeholders and re-picked peaks are numbered after the picked ones;
+        their ``comment`` says what they are."""
+        rows = self.links
+        if not include_gaps:
+            rows = rows[rows["source"] != "gap"]
+        out = []
+        for _, grp in rows.groupby("sample", sort=False):
+            grp = grp.copy()
+            new = grp["peak"].isna()
+            start = int(grp["peak"].max()) + 1 if grp["peak"].notna().any() else 1
+            grp.loc[new, "peak"] = np.arange(start, start + int(new.sum()))
+            grp["comment"] = grp["source"].map(
+                {"placeholder": "placeholder (no peak found)", "repicked": "re-picked",
+                 "gap": "gap"}).fillna("")  # fmt: skip
+            out.append(grp)
+        if not out:
+            return pk.make_table([])
+        df = pd.concat(out, ignore_index=True)
+        table = pk.make_table(
+            pd.DataFrame(
+                {
+                    "sample": df["sample"],
+                    "peak": df["peak"],
+                    "label_h_raw": df["label"].fillna(""),
+                    "ppm_h": df["ppm_h"],
+                    "ppm_x": df["ppm_x"],
+                    "intensity": df["intensity"],
+                    "comment": df["comment"],
+                    "track": df["track"],
+                    "source": df["source"],
+                    "cluster": df["cluster"],
+                    "confidence": df["confidence"],
+                }
+            )
+        )
+        return table
+
+
+# ------------------------------------------------------------------------------------------------
+# progress and prediction
+
+
+def _estimate_progress(X: np.ndarray, sigma: float) -> np.ndarray | None:
+    """Shared progress from tracks linked at the first and last points that move well beyond
+    the noise: per point, the median fraction of the way along their end-to-end lines."""
+    n = X.shape[1]
+    ok = np.isfinite(X[:, 0, 0]) & np.isfinite(X[:, -1, 0])
+    v = X[:, -1] - X[:, 0]
+    length = np.linalg.norm(v, axis=1)
+    use = ok & (length > max(10 * sigma, 1e-6))
+    if use.sum() < 5:
+        return None
+    big = np.nan_to_num(length[use]) >= np.median(length[use])
+    idx = np.nonzero(use)[0][big]
+    u = v[idx] / length[idx, None]
+    g = np.zeros(n)
+    for i in range(n):
+        d = X[idx, i] - X[idx, 0]
+        frac = np.einsum("rk,rk->r", d, u) / length[idx]
+        frac = frac[np.isfinite(frac)]
+        g[i] = np.median(frac) if len(frac) else np.nan
+    g[0], g[-1] = 0.0, 1.0
+    # fill unknown points by interpolation, then make monotonic
+    known = np.isfinite(g)
+    g = np.interp(np.arange(n), np.nonzero(known)[0], g[known])
+    return np.maximum.accumulate(g)
+
+
+def _predict(xk: np.ndarray, i: int, g: np.ndarray) -> tuple[np.ndarray, float, float]:
+    """Prediction for one track at point ``i`` from its other linked points ``xk`` (n x 2, NaN
+    where not linked), an uncertainty factor (in units of the prediction spread; negative: in
+    units of the typical step, when the track has a single point) and the local span (distance
+    between the points the prediction comes from, which scales the error of curved paths)."""
+    linked = np.nonzero(np.isfinite(xk[:, 0]))[0]
+    linked = linked[linked != i]
+    before = linked[linked < i]
+    after = linked[linked > i]
+    if len(before) and len(after):
+        b, a = before[-1], after[0]
+        span = g[a] - g[b]
+        w = 0.5 if span == 0 else (g[i] - g[b]) / span
+        factor = 1.0 + 0.5 * max(0, (a - b) - 2)
+        return xk[b] + w * (xk[a] - xk[b]), factor, float(np.linalg.norm(xk[a] - xk[b]))
+    side = before[::-1] if len(before) else after
+    if len(side) >= 2:
+        p, q = side[0], side[1]
+        span = g[p] - g[q]
+        w = 0.0 if span == 0 else (g[i] - g[p]) / span
+        move = xk[p] - xk[q]
+        return xk[p] + w * move, 1.5 + 0.5 * (abs(i - p) - 1), float(np.linalg.norm(w * move))
+    if len(side) == 1:
+        return xk[side[0]].copy(), -abs(i - side[0]), 0.0
+    return np.array([np.nan, np.nan]), np.nan, 0.0
+
+
+# error of the local prediction grows with the distance a track moves between its neighbours
+_CURVE = 0.05
+# heavy-tailed link likelihood: a fraction _TAIL of links is _WIDE times less precise
+_TAIL, _WIDE = 0.1, 5.0
+
+
+def _spread(pred_sigma: float, factor: float, step: float, span: float = 0.0) -> float:
+    if not np.isfinite(factor):
+        return np.nan
+    if factor < 0:  # a single linked point: the motion is unknown
+        return max(step * -factor, pred_sigma)
+    return float(np.hypot(pred_sigma * factor, _CURVE * span))
+
+
+def _cost(chi):
+    """Negative log-likelihood of a normalised distance under the heavy-tailed model (0 at 0)."""
+    chi = np.asarray(chi, dtype=float)
+    core = np.log(1 - _TAIL) - 0.5 * chi**2
+    tail = np.log(_TAIL / _WIDE**2) - 0.5 * (chi / _WIDE) ** 2
+    return np.logaddexp(np.log(1 - _TAIL), np.log(_TAIL / _WIDE**2)) - np.logaddexp(core, tail)
+
+
+# ------------------------------------------------------------------------------------------------
+# assignment of one point
+
+
+def _assign(
+    pred: np.ndarray,
+    spread: np.ndarray,
+    pts: np.ndarray,
+    gap: float,
+    resolution: float,
+    max_cluster: int,
+    share_cost: float,
+) -> tuple[np.ndarray, np.ndarray]:
+    """Optimal assignment of the peaks ``pts`` of one point to tracks with predictions
+    ``pred`` and spreads ``spread``. Returns, per track, the peak index (-1 for none) and the
+    normalised distance to it."""
+    k_n, m = len(pred), len(pts)
+    choice = np.full(k_n, -1)
+    chi_out = np.full(k_n, np.nan)
+    active = np.isfinite(pred[:, 0]) & np.isfinite(spread)
+    if not active.any() or m == 0:
+        return choice, chi_out
+    rows = np.nonzero(active)[0]
+    d = cdist(pred[rows], pts)
+    chi = d / spread[rows, None]
+    copies = max_cluster - 1
+    cost = np.full((len(rows), m * (1 + copies) + len(rows)), _FORBID)
+    link_cost = _cost(chi)
+    cost[:, :m] = np.where(chi < gap, link_cost, _FORBID)
+    shared = np.where((chi < gap) & (d < resolution), link_cost + share_cost, _FORBID)
+    for c in range(copies):
+        cost[:, m * (1 + c) : m * (2 + c)] = shared
+    cost[np.arange(len(rows)), m * (1 + copies) + np.arange(len(rows))] = _cost(gap)
+    r, c = linear_sum_assignment(cost)
+    for ri, ci in zip(r, c, strict=True):
+        if ci < m * (1 + copies) and cost[ri, ci] < _FORBID:
+            j = ci % m
+            choice[rows[ri]] = j
+            chi_out[rows[ri]] = chi[ri, j]
+    return choice, chi_out
+
+
+def _confidence(chi_all: np.ndarray, chosen: int, gap: float) -> float:
+    """Probability of the chosen option (peak index, or -1 for no peak) among the peaks within
+    the gap distance and "no peak", from the link likelihoods."""
+    near = chi_all[chi_all < gap]
+    w = np.exp(-_cost(near))
+    w_gap = float(np.exp(-_cost(gap)))
+    total = w.sum() + w_gap
+    if chosen < 0:
+        return float(w_gap / total)
+    return float(np.exp(-_cost(chi_all[chosen])) / total)
+
+
+# ------------------------------------------------------------------------------------------------
+# the tracker
+
+
+def track_series(
+    peaks: pd.DataFrame,
+    samples: Sequence[str],
+    reference: str,
+    seeds: pd.DataFrame | None = None,
+    progress: str | Sequence[float] = "shared",
+    spectra: Mapping[str, Spectrum] | None = None,
+    scale_x: pk.ScaleX = None,
+    resolution: float = 0.02,
+    max_cluster: int = 4,
+    gap: float = 15.0,
+    share_cost: float = 1.0,
+    max_iter: int = 15,
+    repick_threshold: float = 3.0,
+    fixed: pd.DataFrame | None = None,
+) -> TrackResult:
+    """Track peaks through a series.
+
+    - ``peaks``: picked peaks of every point (a peak table; ``sample`` names the point).
+    - ``samples``: the points in series order; ``reference``: the point the seeds belong to.
+    - ``seeds``: a peak table of one list at ``reference`` (an assigned list: its labels travel
+      along the tracks); by default the peaks of ``reference`` in ``peaks`` (no labels).
+    - ``progress``: ``"shared"`` (estimated), ``"index"`` (equal steps), or values per point
+      (temperature, pH, concentration...).
+    - ``spectra``: spectra by sample, for re-picking near predictions (``repick_threshold``
+      x noise) and placeholder intensities. Without them, unlinked points are gaps.
+    - ``resolution``: combined shift (ppm) below which peaks are taken as unresolved: tracks
+      whose predictions lie this close to one peak may share it (up to ``max_cluster``). On the
+      FimH series 0.02 tracked better than half the line width (0.04).
+    - ``gap``: largest normalised distance for a link (in units of the prediction spread;
+      links far out are possible because the error model has a heavy tail), and the point at
+      which no peak becomes as likely as a peak.
+    - ``fixed``: links to keep (columns ``track``, ``sample``, ``peak``), e.g. from hand lists.
+    """
+    samples = list(samples)
+    if reference not in samples:
+        raise ValueError(f"reference {reference} is not among the samples")
+    n = len(samples)
+    r = samples.index(reference)
+    scale = pk.resolve_scale(peaks, samples, scale_x)
+    _check_window(peaks, samples)
+
+    # peaks of each point, in combined-shift coordinates
+    tables = [pk.sample_rows(peaks, s) for s in samples]
+    tables = [t[t["ppm_h"].notna() & t["ppm_x"].notna()].reset_index(drop=True) for t in tables]
+    pts = [np.c_[t["ppm_h"].to_numpy(float), t["ppm_x"].to_numpy(float) / scale] for t in tables]
+
+    # seeds
+    if seeds is None:
+        seeds = tables[r]
+    seeds = seeds[seeds["ppm_h"].notna() & seeds["ppm_x"].notna()].reset_index(drop=True)
+    seed_x = seeds["ppm_x"].to_numpy(float)
+    window = tables[r][["sw_x", "top_x"]].dropna()
+    if len(window) and "resid" in seeds:
+        sw, top = float(window["sw_x"].iloc[0]), float(window["top_x"].iloc[0])
+        assigned = seeds["resid"].notna().to_numpy()
+        seed_x = np.where(assigned, fold_shift(seed_x, top, sw)[0], seed_x)
+    seed_pos = np.c_[seeds["ppm_h"].to_numpy(float), seed_x / scale]
+    labels = seeds["label"].tolist() if "label" in seeds else [None] * len(seeds)
+    k_n = len(seeds)
+
+    # progress
+    if isinstance(progress, str):
+        if progress not in ("shared", "index"):
+            raise ValueError("progress must be 'shared', 'index' or values per point")
+        g = np.linspace(0.0, 1.0, n) if n > 1 else np.zeros(1)
+    else:
+        vals = np.asarray(progress, dtype=float)
+        if len(vals) != n:
+            raise ValueError(f"{len(vals)} progress values for {n} points")
+        g = vals.copy()
+
+    fixed_links = _fixed_links(fixed, samples, tables)
+
+    # typical step between neighbouring points: median optimal-pairing distance
+    step = _typical_step(pts, r)
+    pred_sigma = max(step / 4.0, 1e-3)
+
+    # initial links: outward from the reference, each point from the points already linked
+    X = np.full((k_n, n, 2), np.nan)
+    link = np.full((k_n, n), -1)
+    X[:, r] = seed_pos
+    order = list(range(r, n)) + list(range(r - 1, -1, -1))
+    for i in order:
+        known = np.isfinite(X[:, :, 0]).any(axis=1)
+        pred = np.full((k_n, 2), np.nan)
+        spread = np.full(k_n, np.nan)
+        for k in np.nonzero(known)[0]:
+            if i == r:
+                pred[k], spread[k] = seed_pos[k], pred_sigma
+            else:
+                p, f, span = _predict(X[k], i, g)
+                pred[k], spread[k] = p, _spread(pred_sigma, f, step, span)
+        choice, _ = _assign(pred, spread, pts[i], gap, resolution, max_cluster, share_cost)
+        choice = _apply_fixed(choice, fixed_links, i)
+        link[:, i] = choice
+        X[:, i] = np.where(choice[:, None] >= 0, pts[i][np.maximum(choice, 0)], np.nan)
+        if i == r:
+            # keep the seed position where the reference spectrum has no peak for a track
+            X[:, r] = np.where(choice[:, None] >= 0, X[:, r], seed_pos)
+
+    # refine: re-link each point against predictions from all the others, using each re-linked
+    # point at once (in order outward from the reference); stop when nothing changes or the
+    # links return to an earlier state
+    iterations = 0
+    seen = {link.tobytes()}
+    for iterations in range(1, max_iter + 1):
+        if progress == "shared":
+            est = _estimate_progress(X, pred_sigma)
+            if est is not None:
+                g = est
+        pred_sigma = _prediction_spread(X, g, pred_sigma)
+        before = link.copy()
+        for i in order:
+            loose = _shared(link)
+            pred, spread = _predictions(X, i, g, step, pred_sigma, r, seed_pos, loose)
+            choice, _ = _assign(pred, spread, pts[i], gap, resolution, max_cluster, share_cost)
+            choice = _apply_fixed(choice, fixed_links, i)
+            link[:, i] = choice
+            X[:, i] = np.where(choice[:, None] >= 0, pts[i][np.maximum(choice, 0)], np.nan)
+            if i == r:
+                X[:, r] = np.where(np.isfinite(X[:, r]), X[:, r], seed_pos)
+        changed = int((link != before).sum())
+        log.debug("iteration %d: %d links changed, spread %.4f", iterations, changed, pred_sigma)
+        key = link.tobytes()
+        if changed == 0:
+            break
+        if key in seen:
+            log.info("tracking: links repeat an earlier state after %d iterations", iterations)
+            break
+        seen.add(key)
+    else:
+        log.warning("tracking did not settle in %d iterations", max_iter)
+
+    X, link, branch_conf = _offshoots(X, link, pts, g, pred_sigma, step, resolution, share_cost,
+                                      fixed_links)  # fmt: skip
+    X, link, swap_conf = _swap_tests(X, link, g, pred_sigma, step, resolution, fixed_links, r,
+                                     seed_pos)  # fmt: skip
+    swap_conf = np.minimum(swap_conf, branch_conf)
+    links = _build_links(
+        X, link, g, step, pred_sigma, r, seed_pos, pts, tables, samples, labels, scale, gap,
+        fixed_links, spectra, repick_threshold,
+    )  # fmt: skip
+    links["confidence"] = links["confidence"] * swap_conf[links["track"], links["point"]]
+    tracks = _summarise(links, X, g, labels, samples)
+    return TrackResult(samples, g, links, tracks, pred_sigma, scale, iterations, resolution)
+
+
+def _shared(link: np.ndarray) -> np.ndarray:
+    """(tracks x points) True where a track shares its peak with another track."""
+    out = np.zeros(link.shape, bool)
+    for i in range(link.shape[1]):
+        col = link[:, i]
+        vals, counts = np.unique(col[col >= 0], return_counts=True)
+        out[:, i] = np.isin(col, vals[counts > 1])
+    return out
+
+
+def _path_cost(
+    xk: np.ndarray,
+    loose: np.ndarray,
+    g: np.ndarray,
+    pred_sigma: float,
+    step: float,
+    resolution: float,
+) -> float:
+    """How far a track's path is from smooth: the summed link cost of each point against the
+    interpolation between its neighbours. Points on a shared peak (``loose``) only say that the
+    track is within ``resolution`` of that peak: they cost only beyond it, and they are not used
+    to interpolate."""
+    firm = np.isfinite(xk[:, 0]) & ~loose
+    xf = np.where(firm[:, None], xk, np.nan)
+    total = 0.0
+    for i in np.nonzero(np.isfinite(xk[:, 0]))[0]:
+        p, f, span = _predict(xf, i, g)
+        if not np.isfinite(p[0]) or f < 0:
+            continue
+        spread = _spread(pred_sigma, f, step, span)
+        d = float(np.linalg.norm(p - xk[i]))
+        if loose[i]:
+            d = max(0.0, d - resolution)
+        total += float(_cost(d / spread))
+    return total
+
+
+def _swap_tests(X, link, g, pred_sigma, step, resolution, fixed_links, r, seed_pos, rounds=5):
+    """Where two tracks come together (within ``resolution``) and part again, which branch
+    belongs to which track is not shown by the positions at the meeting point. For each such
+    pair, the branches before and after the shared stretch are swapped if that makes the two
+    paths smoother; the probability of the kept configuration (from the path costs) is the
+    confidence of the links on those branches."""
+    k_n, n, _ = X.shape
+    conf = np.ones((k_n, n))
+    fixed_points = {(k, i) for i, ks in fixed_links.items() for k in ks}
+    for _ in range(rounds):
+        swapped = False
+        together: dict[tuple[int, int], list[int]] = {}
+        for i in range(n):
+            ok = np.nonzero(np.isfinite(X[:, i, 0]))[0]
+            if len(ok) < 2:
+                continue
+            d = cdist(X[ok, i], X[ok, i])
+            for a, b in zip(*np.nonzero(np.triu(d < resolution, 1)), strict=True):
+                together.setdefault((int(ok[a]), int(ok[b])), []).append(i)
+        conf[:] = 1.0
+        for (k, m), points in together.items():
+            first, last = min(points), max(points)
+            seeds_apart = np.linalg.norm(seed_pos[k] - seed_pos[m]) >= resolution
+            for side in (np.arange(0, first), np.arange(last + 1, n)):
+                if not len(side):
+                    continue
+                if seeds_apart and r in side:
+                    continue  # the seeds tell the two tracks apart at the reference
+                if any((t, i) in fixed_points for t in (k, m) for i in side):
+                    continue
+                if not (np.isfinite(X[k, side, 0]).any() and np.isfinite(X[m, side, 0]).any()):
+                    continue
+                loose = _shared(link)
+                c_keep = sum(_path_cost(X[t], loose[t], g, pred_sigma, step, resolution)
+                             for t in (k, m))  # fmt: skip
+                Y = X[[k, m]].copy()
+                Z = loose[[k, m]].copy()
+                Y[0, side], Y[1, side] = X[m, side], X[k, side]
+                Z[0, side], Z[1, side] = loose[m, side], loose[k, side]
+                c_swap = sum(_path_cost(Y[t], Z[t], g, pred_sigma, step, resolution)
+                             for t in (0, 1))  # fmt: skip
+                if c_swap < c_keep:
+                    X[k, side], X[m, side] = Y[0, side], Y[1, side]
+                    link[k, side], link[m, side] = link[m, side].copy(), link[k, side].copy()
+                    c_keep, c_swap = c_swap, c_keep
+                    swapped = True
+                p_keep = 1.0 / (1.0 + np.exp(-(c_swap - c_keep)))
+                for t in (k, m):
+                    conf[t, side] = np.minimum(conf[t, side], p_keep)
+        if not swapped:
+            break
+    return X, link, conf
+
+
+def _orphan_chains(link: np.ndarray, pts: list[np.ndarray], reach: float) -> list[dict[int, int]]:
+    """Unclaimed peaks linked into chains between neighbouring points ({point: peak index})."""
+    n = link.shape[1]
+    chains: list[dict[int, int]] = []
+    open_chains: list[int] = []
+    for i in range(n):
+        free = np.setdiff1d(np.arange(len(pts[i])), link[:, i])
+        ends = [c for c in open_chains if (i - 1) in chains[c]]
+        taken = set()
+        if ends and len(free):
+            last = np.array([pts[i - 1][chains[c][i - 1]] for c in ends])
+            d = cdist(last, pts[i][free])
+            rr, cc = linear_sum_assignment(np.where(d < reach, d, _FORBID))
+            for a, b in zip(rr, cc, strict=True):
+                if d[a, b] < reach:
+                    chains[ends[a]][i] = int(free[b])
+                    taken.add(int(free[b]))
+        open_chains = [c for c in open_chains if i in chains[c]]
+        for j in free:
+            if int(j) not in taken:
+                chains.append({i: int(j)})
+                open_chains.append(len(chains) - 1)
+    return chains
+
+
+def _offshoots(X, link, pts, g, pred_sigma, step, resolution, share_cost, fixed_links,
+               unclaimed_cost=1.0, rounds=5):  # fmt: skip
+    """Branches out of clusters (as in FuDA): unclaimed peaks that form a path next to a cluster
+    are given to the cluster member whose path they continue best. A member leaving a shared
+    peak saves the sharing cost, claimed peaks save ``unclaimed_cost`` each, against the change
+    in path cost. The probability of the choice among the members (and of no change) is the
+    confidence of the moved links."""
+    k_n, n, _ = X.shape
+    conf = np.ones((k_n, n))
+    fixed_points = {(k, i) for i, ks in fixed_links.items() for k in ks}
+    for _ in range(rounds):
+        moved = False
+        loose = _shared(link)
+        for chain in _orphan_chains(link, pts, reach=max(2 * step, 2 * resolution)):
+            P = np.array(sorted(chain))
+            peaks = np.array([chain[i] for i in P])
+            loose = _shared(link)
+            ends = [i for i in (P[0] - 1, P[-1] + 1) if 0 <= i < n]
+            cands = []
+            for k in range(k_n):
+                if not all(loose[k, i] or link[k, i] < 0 for i in P):
+                    continue
+                if any((k, i) in fixed_points for i in P):
+                    continue
+                near = []
+                for i in ends:
+                    end = P[0] if i < P[0] else P[-1]  # the chain's point next to i
+                    d = np.linalg.norm(X[k, i] - pts[end][chain[end]])
+                    if np.isfinite(X[k, i, 0]) and d < 3 * step + resolution:
+                        near.append(i)
+                if near:
+                    cands.append(k)
+            if not cands:
+                continue
+            deltas = []
+            for k in cands:
+                old = _path_cost(X[k], loose[k], g, pred_sigma, step, resolution)
+                old += share_cost * loose[k, P].sum()
+                xk = X[k].copy()
+                lk = loose[k].copy()
+                xk[P] = np.array([pts[i][j] for i, j in zip(P, peaks, strict=True)])
+                lk[P] = False
+                new = _path_cost(xk, lk, g, pred_sigma, step, resolution)
+                deltas.append(new - old - unclaimed_cost * len(P))
+            deltas = np.array(deltas)
+            best = int(np.argmin(deltas))
+            if deltas[best] >= 0:
+                continue
+            k = cands[best]
+            w = np.exp(-(deltas - deltas.min()))
+            p_best = float(w[best] / (w.sum() + np.exp(deltas.min())))
+            for i, j in zip(P, peaks, strict=True):
+                link[k, i] = j
+                X[k, i] = pts[i][j]
+            conf[k, P] = p_best
+            moved = True
+        if not moved:
+            break
+    return X, link, conf
+
+
+def _check_window(peaks: pd.DataFrame, samples: Sequence[str]) -> None:
+    """The series must share one spectral width (the folding period). The window's edge may move
+    a little between points (referencing that follows temperature); that matters only for peaks
+    at an edge."""
+    rows = peaks[peaks["sample"].isin(samples)]
+    sw = rows["sw_x"].dropna()
+    if len(sw) and (sw.max() - sw.min()) > 1e-3 * sw.max():
+        raise ValueError(
+            "the spectra of the series have different heteronucleus spectral widths "
+            f"({sw.min():.3f}-{sw.max():.3f} ppm); tracking needs one (folds would differ)"
+        )
+    top = rows["top_x"].dropna()
+    if len(top) and top.max() - top.min() > 0:
+        log.info("window edges differ by %.3f ppm across the series", top.max() - top.min())
+
+
+def _typical_step(pts: list[np.ndarray], r: int) -> float:
+    steps = []
+    for i in range(len(pts) - 1):
+        a, b = pts[i], pts[i + 1]
+        if len(a) and len(b):
+            d = cdist(a, b)
+            ri, ci = linear_sum_assignment(d)
+            steps.append(np.median(d[ri, ci]))
+    return float(np.median(steps)) if steps else 0.05
+
+
+def _prediction_spread(X: np.ndarray, g: np.ndarray, current: float) -> float:
+    """Spread of interior predictions from both neighbours (robust; floored at 0.001 ppm)."""
+    res = []
+    n = X.shape[1]
+    for i in range(1, n - 1):
+        both = np.isfinite(X[:, i - 1, 0]) & np.isfinite(X[:, i, 0]) & np.isfinite(X[:, i + 1, 0])
+        if not both.any():
+            continue
+        span = g[i + 1] - g[i - 1]
+        w = 0.5 if span == 0 else (g[i] - g[i - 1]) / span
+        p = X[both, i - 1] + w * (X[both, i + 1] - X[both, i - 1])
+        res.append(np.linalg.norm(p - X[both, i], axis=1))
+    if not res:
+        return current
+    r = np.concatenate(res)
+    # median of the length of a 2D Gaussian error is 1.177 sigma
+    return float(max(np.median(r) / 1.177, 1e-3))
+
+
+def _predict_loose(xk: np.ndarray, loose: np.ndarray, i: int, g: np.ndarray):
+    """Like `_predict`, but where the nearest linked points on either side are on shared peaks
+    (whose positions say little about this track), from the track's own unshared points: a
+    quadratic in ``g`` through them (a line with three or fewer)."""
+    p, f, span = _predict(xk, i, g)
+    if loose is None or not np.isfinite(p[0]) or f < 0:
+        return p, f, span
+    linked = np.nonzero(np.isfinite(xk[:, 0]))[0]
+    linked = linked[linked != i]
+    near = [linked[linked < i][-1:], linked[linked > i][:1]]
+    if not any(len(n) and loose[n[0]] for n in near):
+        return p, f, span
+    firm = linked[~loose[linked]]
+    if len(firm) < 2:
+        return p, f, span
+    deg = 2 if len(firm) > 3 else 1
+    if np.ptp(g[firm]) == 0:
+        return p, f, span
+    coef = [np.polyfit(g[firm], xk[firm, d], deg) for d in (0, 1)]
+    q = np.array([np.polyval(c, g[i]) for c in coef])
+    reach = float(np.min(np.abs(firm - i)))
+    return q, 1.5 + 0.5 * max(0.0, reach - 1), float(np.linalg.norm(q - xk[firm[np.argmin(
+        np.abs(firm - i))]]))  # fmt: skip
+
+
+def _predictions(X, i, g, step, pred_sigma, r, seed_pos, loose=None):
+    k_n = X.shape[0]
+    pred = np.full((k_n, 2), np.nan)
+    spread = np.full(k_n, np.nan)
+    for k in range(k_n):
+        if i == r:  # at the reference, the seed is where the peak is
+            p, f, span = seed_pos[k], 1.0, 0.0
+        else:
+            p, f, span = _predict_loose(X[k], None if loose is None else loose[k], i, g)
+        pred[k], spread[k] = p, _spread(pred_sigma, f, step, span)
+    return pred, spread
+
+
+def _fixed_links(fixed, samples, tables) -> dict[int, dict[int, int]]:
+    """{point: {track: peak index}} from a table of fixed links (track, sample, peak)."""
+    out: dict[int, dict[int, int]] = {}
+    if fixed is None:
+        return out
+    for row in fixed.itertuples(index=False):
+        i = samples.index(row.sample)
+        where = np.nonzero(tables[i]["peak"].to_numpy() == row.peak)[0]
+        if not len(where):
+            raise KeyError(f"no peak {row.peak} in {row.sample}")
+        out.setdefault(i, {})[int(row.track)] = int(where[0])
+    return out
+
+
+def _apply_fixed(choice: np.ndarray, fixed_links, i: int) -> np.ndarray:
+    for k, j in fixed_links.get(i, {}).items():
+        choice[k] = j
+    return choice
+
+
+def _build_links(X, link, g, step, pred_sigma, r, seed_pos, pts, tables, samples, labels,
+                 scale, gap, fixed_links, spectra, repick_threshold) -> pd.DataFrame:  # fmt: skip
+    k_n, n = link.shape
+    noise = {}
+    if spectra:
+        for s in samples:
+            if s in spectra:
+                noise[s] = estimate_noise(spectra[s])
+    rows = []
+    for i, s in enumerate(samples):
+        pred, spread = _predictions(X, i, g, step, pred_sigma, r, seed_pos)
+        chi_all = cdist(pred, pts[i]) / spread[:, None] if len(pts[i]) else np.zeros((k_n, 0))
+        users: dict[int, list[int]] = {}
+        for k in range(k_n):
+            if link[k, i] >= 0:
+                users.setdefault(int(link[k, i]), []).append(k)
+        for k in range(k_n):
+            j = int(link[k, i])
+            row = {"track": k, "label": labels[k], "sample": s, "point": i,
+                   "pred_h": pred[k, 0], "pred_x": pred[k, 1] * scale}  # fmt: skip
+            if j >= 0:
+                t = tables[i].iloc[j]
+                shared = len(users[j]) > 1
+                is_fixed = k in fixed_links.get(i, {})
+                row.update(peak=int(t["peak"]), ppm_h=t["ppm_h"], ppm_x=t["ppm_x"],
+                           intensity=t["intensity"],
+                           source="fixed" if is_fixed else "cluster" if shared else "picked",
+                           cluster=min(users[j]) if shared else pd.NA,
+                           confidence=(1.0 if is_fixed
+                                       else _confidence(chi_all[k], j, gap)))  # fmt: skip
+            else:
+                row.update(_fill_gap(pred[k], spread[k], chi_all[k], s, spectra, noise, scale,
+                                     repick_threshold, gap, tables[i]))  # fmt: skip
+            rows.append(row)
+    links = pd.DataFrame(rows)
+    links["peak"] = links["peak"].astype("Int64")
+    links["cluster"] = links["cluster"].astype("Int64")
+    return links
+
+
+def _fill_gap(pred, spread, chi_all, s, spectra, noise, scale, threshold, gap, table) -> dict:
+    ph, px = pred[0], pred[1] * scale
+    gap_conf = _confidence(chi_all, -1, gap) if np.isfinite(ph) else np.nan
+    out = {"peak": pd.NA, "ppm_h": ph, "ppm_x": px, "intensity": np.nan, "source": "gap",
+           "cluster": pd.NA, "confidence": gap_conf}  # fmt: skip
+    if not spectra or s not in spectra or not np.isfinite(ph):
+        return out
+    spec, nz = spectra[s], noise[s]
+    radius = max(3 * spread, 1e-3)
+    sign = np.sign(np.nanmedian(table["intensity"])) if len(table) else 1.0
+    sign = sign if sign != 0 else 1.0
+    found = pick_near(spec, ph, px, radius, radius * scale, threshold, nz, sign=sign)
+    if len(found):
+        best = found.iloc[0]
+        chi = best["distance"] * radius / spread
+        conf = float(np.exp(-_cost(chi))) * min(1.0, best["snr"] / 5.0)
+        out.update(ppm_h=best["ppm_h"], ppm_x=best["ppm_x"], intensity=best["intensity"],
+                   source="repicked", confidence=conf)  # fmt: skip
+    else:
+        out.update(intensity=float(value_at(spec, ph, px, nz.offset)), source="placeholder")
+    return out
+
+
+def _summarise(links: pd.DataFrame, X: np.ndarray, g: np.ndarray, labels, samples) -> pd.DataFrame:
+    rows = []
+    for k, grp in links.groupby("track", sort=True):
+        counts = grp["source"].value_counts()
+        xk = X[k]
+        linked = np.nonzero(np.isfinite(xk[:, 0]))[0]
+        shift = curvature = off = np.nan
+        if len(linked) >= 2:
+            a, b = xk[linked[0]], xk[linked[-1]]
+            v = b - a
+            shift = float(np.linalg.norm(v))
+            if shift > 0:
+                u = v / shift
+                d = xk[linked] - a
+                along = d @ u
+                side = np.linalg.norm(d - np.outer(along, u), axis=1)
+                curvature = float(side.max() / shift)
+                gl = g[linked]
+                span = gl[-1] - gl[0]
+                if span > 0:
+                    off = float(np.max(np.abs(along / shift - (gl - gl[0]) / span)))
+        row = {"track": k, "label": labels[k], "shift": shift, "curvature": curvature,
+               "off_progress": off}  # fmt: skip
+        for src in SOURCES:
+            row[src] = int(counts.get(src, 0))
+        rows.append(row)
+    return pd.DataFrame(rows)
