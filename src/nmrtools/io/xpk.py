@@ -151,7 +151,10 @@ def read_xpk_file(
     def _text(col: str) -> pd.Series:
         return raw[col] if col in raw.columns else pd.Series("", index=raw.index)
 
-    # the heteronucleus spectral width in ppm (the folding period), from the header
+    # the heteronucleus spectral width in ppm (the folding period), from the header. The header
+    # describes the dataset it names, which is often not the list's spectrum (lists are copied
+    # and their peaks moved by hand without updating it); within a series the width is usually
+    # the same. The dataset name itself is never used to find the spectrum.
     xi = dims.index(x)
     sw_x = (header.sw[xi] / header.sf[xi]
             if len(header.sw) == len(dims) and len(header.sf) == len(dims) and header.sf[xi]

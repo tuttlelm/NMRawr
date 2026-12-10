@@ -72,6 +72,14 @@ in the middle of a series and come back.
    moves out of it (and peaks can merge into a cluster later in the series). This follows how
    the long-standing peak fitter FuDA handles overlapping resonances: overlapped peaks are
    grouped into clusters and treated together.
+   Gaps (decided with the owner): where a tracked peak has no signal, the output list carries a
+   placeholder peak at the predicted position, flagged as a placeholder in the peak table and,
+   in `.xpk` output, with a comment saying so (other formats as their fields allow). Its
+   intensity is the spectrum's value at that position (noise level), because the owner's
+   intensity analyses use such values. A placeholder position may also be confirmed from other
+   data (another spectrum, a 3D); the tracker keeps a position given that way. The owner's hand
+   lists hold such placeholders too, sometimes with a comment, but comments in input lists are
+   not trusted to be current and are not used to recognise them.
 3. **GUI**: spectrum overlay with tracks, list of flagged links, fixing links by clicking,
    `.xpk` in and out.
 4. **Fits**: binding curves, relaxation (T1/T2) and HDX-NMR fits, pairing for slow exchange.
@@ -146,7 +154,8 @@ Done: `spectrum` (`Spectrum`, `Axis`), `io.nmrview` (`.nv` and `.par`), `io.spec
     attached carbons; that experiment is not the usual one) and is not used.
   - Lists that carry assignments give true shifts; lists of bare positions (picked, or `.xpk`
     without labels) give positions as seen, which may be folded.
-  - Peak tables record the window (`sw_x`, `top_x`; `.xpk` headers give `sw_x`) and the folds
+  - Peak tables record the window (`sw_x`, `top_x`; `.xpk` headers give `sw_x`, but they
+    describe the dataset they name, which may not be the list's spectrum) and the folds
     (`fold_x`, NA when unknown). `ppm_x` is the true shift when the fold is set or the peak is
     assigned. Folds are set by hand (`set_folds`, also one value for a whole list), from a
     full-width list of the same sample when one exists (`folds_from_reference`; not routine),
@@ -159,8 +168,23 @@ Done: `spectrum` (`Spectrum`, `Axis`), `io.nmrview` (`.nv` and `.par`), `io.spec
   `pick_peaks(exclude=...)` leaves such bands out; nothing is excluded by default, since the
   water shift moves with temperature.
 
-Next: checks on the titration spectra (fading peaks, lower thresholds), possibly recognising
-t1-noise ridges instead of excluding bands by hand, then the tracker.
+- **Titration check** (ABD1 + cAD, `ABD1_cAD/15Nhsqc`, 8 spectra with hand-placed lists of 75
+  peaks at every point). The `.xpk` dataset field is not a guide to the spectrum: all 8 lists
+  name a 2008 spectrum (`112508_Gal11_alone.nv`), since the list was copied and its peaks moved
+  by hand, and the owner rarely updates it when following peaks. nmrtools never uses it to pair
+  a list with a spectrum; the lists were matched here by the picked maxima they sit on (each
+  list fits one spectrum, 80-88% of its peaks within 0.01 ppm, the next spectrum at most 75%).
+  Spectrum ratios are ABD1:cAD (`ratio9p575` is the `10to1` list).
+  - Picking at 10 x noise finds 62-66 of the 75 hand peaks, at 5 x 65-69 (109-122 picks against
+    96-106), at 3 x 66-71 but with 490-580 picks (noise). 5 x noise is a usable lower threshold
+    for series; 3 x is not, without a guide to where peaks should be.
+  - The misses are of two kinds, both for the tracker: overlap clusters (226, 227 and 236 on one
+    maximum at 8.25/120.7 ppm from 1:2 on; 182 with 189, 173 with 217) and peaks without signal
+    that the hand lists carry along (234 falls from SNR 38 to 4 at 1:1 and stays; 175 and 196
+    have none at any point). 175 is also entered at its true shift (103.3 ppm), outside the
+    105.1-129.1 ppm window, as assigned lists are.
+
+Next: possibly recognising t1-noise ridges instead of excluding bands by hand; then the tracker.
 
 ## Deliberate differences from the notebook code
 
