@@ -380,6 +380,61 @@ def _spectrum(name, peaks, shape=(128, 512)):
     return Spectrum(data.astype(np.float32), (ax_x, ax_h), name=name)
 
 
+def test_track_region_plot():
+    import matplotlib
+
+    matplotlib.use("Agg")
+    import matplotlib.pyplot as plt
+
+    from nmrtools.plots import plot_track_region
+
+    rng = np.random.default_rng(6)
+    starts, moves = _grid(6, rng)
+    spectra = {s: _spectrum(s, [(h, x, 200.0) for h, x in starts + G_TRUE[i] * moves])
+               for i, s in enumerate(SAMPLES)}  # fmt: skip
+    table = pk.concat([pick_peaks(spectra[s], s, threshold=8) for s in SAMPLES])
+    seeds = pk.make_table([
+        {"sample": "seeds", "peak": k + 1, "label_h_raw": f"{k + 1}.hn", "ppm_h": h, "ppm_x": x,
+         "nucleus_x": "15N"} for k, (h, x) in enumerate(starts)
+    ])  # fmt: skip
+    res = track_series(table, SAMPLES, "p0", seeds=seeds, spectra=spectra)
+    h0, x0 = starts[2]
+    fig = plot_track_region(spectra, SAMPLES, (h0, x0), (0.3, 3.0), links=res.links,
+                            hand={"p0": seeds}, ncols=4)  # fmt: skip
+    shown = [ax for ax in fig.axes if ax.get_visible()]
+    assert len(shown) == len(SAMPLES) and len(fig.axes) == 8  # 2 x 4 grid, one left empty
+    texts = {t.get_text() for t in shown[0].texts}
+    assert "3.HN" in texts  # the track's label (blue) and the hand label (red)
+    assert shown[0].get_xlim()[0] > shown[0].get_xlim()[1]  # ppm axes run right to left
+
+
+    from nmrtools.plots import SERIES_COLORS, contour_levels, plot_track_overlay, series_colors
+
+    fig = plot_track_overlay(spectra, SAMPLES, (h0, x0), (0.3, 3.0), links=res.links,
+                             labels=["3.HN"], hand={"p0": seeds})  # fmt: skip
+    (ax,) = fig.axes
+    assert ax.get_xlim()[0] > ax.get_xlim()[1] and ax.get_ylim()[0] > ax.get_ylim()[1]
+    texts = [t.get_text() for t in ax.texts]
+    assert texts.count("3.HN") == 2  # one track label, one hand label: only the track asked for
+    legend = [t.get_text() for t in ax.get_legend().get_texts()]
+    assert legend == list(SAMPLES)
+    col = series_colors(SAMPLES)
+    assert col[SAMPLES[0]] == SERIES_COLORS[0] and col[SAMPLES[-1]] == SERIES_COLORS[-1]
+    assert len(set(col.values())) == len(SAMPLES)
+    many = series_colors([f"s{i}" for i in range(12)], colors={"s3": "k"})
+    assert len(many) == 12 and many["s3"] == "k"
+    # the whole spectrum, into given axes
+    fig2, axes2 = plt.subplots(1, 2)
+    assert plot_track_overlay(spectra, SAMPLES, ax=axes2[1], legend=False) is fig2
+    lo, hi = sorted(axes2[1].get_xlim())
+    assert lo < starts[:, 0].min() and hi > starts[:, 0].max()
+    lv = contour_levels(1.0, top=100.0)
+    assert lv[0] == 5.0 and np.allclose(lv[1:] / lv[:-1], 1.2) and 100 / 1.2 < lv[-1] <= 100
+    assert len(contour_levels(1.0, top=1e9)) == 60  # the step widens rather than drawing hundreds
+    assert len(contour_levels(1.0, count=15)) == 15
+    assert np.allclose(contour_levels(2.0, levels=[5, 10]), [10, 20])
+
+
 def test_fading_peak_gets_placeholders_and_repicks():
     rng = np.random.default_rng(6)
     starts, moves = _grid(12, rng)

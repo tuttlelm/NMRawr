@@ -441,6 +441,93 @@ other track as kept (a peak another track holds costs the sharing cost), and dou
 differing links by 1 / (1 + exp(-Δcost)). Only that rule is kept in the code. It helps FimH
 from the assignments clearly, and little elsewhere, for about twice the run time.
 
+Does the cost prefer the hand assignment? (Dec 2026.) This is the test that matters before
+any search change. Method: fix the links to the hand peaks at the listed points (GCN4: ratios
+4.8 and 0.28, without the peaks left where the previous list had them; nAD: every point), let
+the other points refine, and cost both arrangements on equal terms (same progress and spread).
+
+| Series | Tracker's own | Hand links fixed | Search or model? |
+|---|---|---|---|
+| nAD + ABD1 | 988 | 901 | search: the hand arrangement is cheaper (95 alone by 65) |
+| cnAD | 2162 | 2531 | model: the cost prefers the wrong arrangement |
+| cnAD + fast movers | 2113 | 2266 | model |
+| cnAD + anchors + fast movers | 2375 | 2384 | about equal: a flat landscape |
+| cnAD, own = 0.5 in path costs | 1606 | 1635 | about equal (1604 / 1591 on the hand run's progress) |
+
+On GCN4 the tracks the cost holds against the hand arrangement are mostly the large movers
+(123, 94, 65, 33, 121, 95, 88, 31). A flat or wrong landscape explains why the rounds wander
+and why the result depends on the round limit. A better search cannot fix that.
+
+Two more attempts at GCN4, not adopted:
+- **Cost descent after the cheapest round.** At each point, the usual re-linking proposes
+  changes in groups of tracks that pass peaks among themselves, and a group is taken only if
+  it lowers the total cost. The links then settle (cnAD: 37 changed at 15 rounds), but the
+  result still depends on the round limit (cnAD end point 0.759 / 0.776 / 0.793 at 15 / 30 /
+  60 rounds; ratio 4.8 0.975 / 0.900 / 0.875). It finds the minimum nearest the cheapest
+  round, and that round differs with the limit. Other series: unchanged, or ±0.01.
+- **Per-residue progress in linking (`own`).** The along/across error of the doubt check was
+  applied to predictions, confidences and every path cost: along the track's local path, the
+  spread is hypot(spread, own × span). With own = 0.5, cnAD no longer depends on the round
+  limit, but at a lower level: end point 0.690 at 15 and 30 rounds, ratio 4.8 0.975. With
+  anchors 0.828 (0.862 without own). FimH 0.950 (0.961), nAD 0.869 (0.892), ABD1 0.972 with 9
+  confident errors (5). own = 0.25 and 1.0 were no better overall.
+
+What is left for GCN4 is information the positions do not carry: intensity along the
+segments, a per-residue binding model fitted with the concentrations, or hand anchors at a
+middle point.
+
+Intensity, the same check (Dec 2026, not adopted). Two terms were costed on the free and
+hand-fixed arrangements, both in log intensity with heavy-tailed costs:
+- **Smoothness:** each track's log intensity against interpolation between its neighbours.
+  Typical spread 0.03-0.05.
+- **Sequence-local:** each track's intensity profile relative to the reference, against the
+  median profile of residues within 3 in sequence (the owner's observation from manual
+  assignment).
+
+Both prefer the tracker's arrangement over the hand one. nAD: smoothness 1293 against 1455,
+sequence 1002 against 1113. cnAD: smoothness 1447 against 1839, sequence 1240 against 1368.
+At the hand links that differ from the tracker's, the hand peak is usually the weaker one
+(median 0.55 of the tracker's peak on nAD, 0.70 on cnAD): binding residues broaden, and the
+tracker holds tracks on strong, static peaks. The sequence term at those links only:
+nAD favours the tracker at 6 of 7, cnAD splits 5 / 5. So intensity used this way favours
+staying put, the same bias the position cost already has.
+
+Cluster intensity (a possible future signal): a shared peak should hold about the summed
+intensity of its members, scaled by the series' typical change. FimH clusters hold a median
+0.90 of that (quartiles 0.76-0.98); nAD's 0.61 (0.51-0.82), too noisy with broadening to
+tell a member that left.
+
+Anchor spread from the data (Dec 2026, not built). Best case first: spreads per template
+taken from the cnAD end list (σ 0.010 for nAD, 0.031 for cAD, against the default 0.03 for
+both). End point 0.828 / 0.862 / 0.897 at 15 / 30 / 60 rounds, against 0.862 / 0.845 / 0.845
+with the default: within the round-limit noise. An estimate from the data can do no better.
+
+The owner's spectrum checks (Dec 2026; `plots.plot_track_region` draws one region of every
+spectrum in its own panel, `plots.plot_track_overlay` overlays them (or the whole spectrum) in the
+owner's NMRViewJ style: one colour per spectrum from an ordered palette whose neighbours
+contrast (blue for the coldest, light blue, teal, green, black, yellow, salmon, red for the
+hottest), tight contours from
+5 x noise by 1.2 up to each peak's top so peaks are drawn solid, each track as a line through
+its peaks and the hand path dashed; the owner follows peaks in the overlay, the panels are for
+seeing one spectrum alone):
+- **FimH 52 / 125.** Resolved at 283K; merged at 288-293K. The hand list puts 52 at the upper
+  peak (8.345 / 123.74) and 125 at the lower (8.32 / 124.18). Their 298-313K paths, run back
+  to 283K, put 125 near the upper peak (about 8.37 / 123.6) and 52 at the lower (8.32 /
+  124.15), as the tracker has them. This looks like a swap in the 283K hand list, as 74/117
+  were at 308K and 313K; owner to confirm. The tracker's confidence there is 0 (carried
+  from the merge).
+- **FimH 9 / 46.** One broad peak near 7.80 / 118.5 at every temperature in the hand lists.
+  Below 298K the tracker sends 9 to weak peaks at 112.8-116.9 ppm (2 ppm per 5 K, not a
+  backbone amide's motion) with confidence 0.51-0.66: wrong, and not doubted enough.
+- **nAD 90 / 91.** From ratio 3.1 the hand list moves 90 (8.31 → 8.17 in 1H) into 46's peak
+  and then 65/68/86's; it is never picked on its own (48-98 × noise at the hand positions, in
+  other peaks' tails). The 3.1 and 2.1 lists have it at exactly the same position. The tracker
+  keeps 90 on its free peak, shared with 4, at confidence 0.99. That is wrong by the hand
+  list, but the score does not count it (no picked peak at the hand position). The doubt
+  check does not fire: staying costs 6.0 (sharing), the best other path 38, and the hand path
+  itself 13 even unshared. 91 (8.25 / 121.2 → 8.43 / 122.4) passes through the 4/90 peak and
+  into 59's; the tracker leaves it behind with confidence 0 (flagged).
+
 Joining segments across the middle (tried on GCN4, Dec 2026, not adopted). Steps are small
 over points 0-4 (progress 0-0.18) and 6-8 (0.74-1) and large across point 5, so segments were
 tracked from each end (the far one from picked peaks, unlabelled) and joined by one assignment.

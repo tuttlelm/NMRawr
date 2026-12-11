@@ -384,3 +384,272 @@ def plot_colorbar(scale: ColorScale, label: str = "", horizontal: bool = True) -
         extend="both",
     )
     return fig
+
+
+# Ordered series colours as the owner uses them in NMRViewJ overlays, blue first (cold) to red
+# last (hot): neighbours contrast (lightness alternates), so adjacent spectra stay apart where
+# their peaks overlap.
+SERIES_COLORS = ("#0032f0", "#1e96ff", "#009694", "#00c43c", "#000000", "#c8c400", "#f5a09a",
+                 "#d40000")  # fmt: skip
+
+
+def series_colors(
+    samples: Sequence[str],
+    colors: Mapping[str, object] | None = None,
+    palette: Sequence[object] = SERIES_COLORS,
+) -> dict[str, object]:
+    """A colour per sample in series order: evenly spaced picks from ``palette`` (both ends
+    kept) when it has enough colours, otherwise interpolated along it; ``colors`` overrides
+    single samples."""
+    samples = list(samples)
+    n, m = len(samples), len(palette)
+    if n <= m:
+        picked = [palette[i] for i in np.round(np.linspace(0, m - 1, n)).astype(int)] if n > 1 \
+            else [palette[0]] * n
+    else:
+        cm = LinearSegmentedColormap.from_list("series", list(palette))
+        picked = [cm(t) for t in np.linspace(0, 1, n)]
+    return {s: (colors or {}).get(s, c) for s, c in zip(samples, picked, strict=True)}
+
+
+def _full_window(sp) -> tuple[tuple[float, float], tuple[float, float]]:
+    """Centre and half width covering the whole of ``sp``."""
+    h_ax, x_ax = sp.hsqc_axes()
+    (h0, h1), (x0, x1) = (sp.axes[a].ppm(np.array([0, sp.axes[a].size - 1])) for a in (h_ax, x_ax))
+    return ((h0 + h1) / 2, (x0 + x1) / 2), (abs(h0 - h1) / 2, abs(x0 - x1) / 2)
+
+
+def _region(sp, centre: tuple[float, float], half_width: tuple[float, float]):
+    """1H ppm, heteronucleus ppm and data (rows: heteronucleus) of one region of ``sp``, with
+    the heteronucleus axis (for folding peak positions)."""
+    h_ax, x_ax = sp.hsqc_axes()
+    ah, axx = sp.axes[h_ax], sp.axes[x_ax]
+    data = sp.data if h_ax == 1 else sp.data.T
+    (ch, cx), (wh, wx) = centre, half_width
+    ih = np.sort(np.clip(np.round(ah.index([ch + wh, ch - wh])).astype(int), 0, ah.size - 1))
+    ix = np.sort(np.clip(np.round(axx.index([cx + wx, cx - wx])).astype(int), 0, axx.size - 1))
+    block = np.asarray(data[ix[0] : ix[1] + 1, ih[0] : ih[1] + 1], dtype=float)
+    return ah.ppm(np.arange(ih[0], ih[1] + 1)), axx.ppm(np.arange(ix[0], ix[1] + 1)), block, axx
+
+
+def contour_levels(
+    sigma: float,
+    floor: float = 5.0,
+    factor: float = 1.2,
+    count: int | None = None,
+    levels: Sequence[float] | None = None,
+    top: float | None = None,
+    max_levels: int = 60,
+) -> np.ndarray:
+    """Contour levels in data units: ``levels`` x ``sigma`` when given; otherwise from
+    ``floor`` x ``sigma`` up by ``factor``, ``count`` levels, or (``count`` None) up to ``top``
+    so that strong peaks are drawn solid, at most ``max_levels`` (the step widens when the range
+    needs more)."""
+    if levels is not None:
+        return sigma * np.asarray(levels, dtype=float)
+    lo = floor * sigma
+    if count is not None:
+        return lo * factor ** np.arange(count)
+    if top is None or not np.isfinite(top) or top <= lo:
+        return np.array([lo])
+    n = int(np.log(top / lo) / np.log(factor)) + 1
+    if n > max_levels:
+        factor, n = (top / lo) ** (1 / (max_levels - 1)), max_levels
+    return lo * factor ** np.arange(n)
+
+
+def _region_contours(ax, hs, xs, block, lv, color, negative: bool, lw: float = 0.5) -> None:
+    if block.size and block.shape[0] > 1 and block.shape[1] > 1:
+        ax.contour(hs, xs, block, levels=lv, colors=[color], linewidths=lw)
+        if negative:
+            ax.contour(hs, xs, -block, levels=lv, colors=[color], linewidths=lw * 0.8,
+                       linestyles="dashed", alpha=0.5)  # fmt: skip
+
+
+def _region_finish(fig: Figure, ax, centre, half_width, nucleus: str) -> None:
+    (ch, cx), (wh, wx) = centre, half_width
+    ax.set_xlim(ch + wh, ch - wh)
+    ax.set_ylim(cx + wx, cx - wx)
+    fig.supxlabel(r"$^1$H, ppm", fontsize=9)
+    fig.supylabel(_AXIS.get(nucleus, "heteronucleus, ppm"), fontsize=9)
+
+
+def _region_links(links, samples, centre, half_width, labels) -> pd.DataFrame:
+    """The track peaks to draw: those of ``labels``, or of every labelled track with a peak
+    in the region at any of ``samples``."""
+    if links is None:
+        return pd.DataFrame(columns=["sample", "label", "ppm_h", "ppm_x", "confidence"])
+    (ch, cx), (wh, wx) = centre, half_width
+    lk = links[links["sample"].isin(set(samples)) & links["peak"].notna()
+               & links["label"].notna()]  # fmt: skip
+    if labels is None:
+        inside = ((lk["ppm_h"] - ch).abs() <= wh) & ((lk["ppm_x"] - cx).abs() <= wx)
+        labels = set(lk.loc[inside, "label"])
+    return lk[lk["label"].isin(set(labels))]
+
+
+def _region_hand(hand, s, axx, centre, half_width, labels):
+    """Hand peaks of sample ``s`` in the region, or those of ``labels`` when given
+    (heteronucleus folded into the window): label, 1H, heteronucleus."""
+    if hand is None or s not in hand:
+        return []
+    (ch, cx), (wh, wx) = centre, half_width
+    hd = hand[s]
+    hx = axx.fold(hd["ppm_x"].to_numpy(float))[0]
+    sel = ((hd["ppm_h"] - ch).abs() <= wh).to_numpy() & (np.abs(hx - cx) <= wx)
+    if labels is not None:
+        sel = hd["label"].isin(set(labels)).to_numpy()
+    return list(zip(hd["label"][sel], hd["ppm_h"][sel], hx[sel], strict=True))
+
+
+def plot_track_region(
+    spectra: Mapping[str, object],
+    samples: Sequence[str],
+    centre: tuple[float, float],
+    half_width: tuple[float, float] = (0.15, 1.2),
+    links: pd.DataFrame | None = None,
+    labels: Sequence[str] | None = None,
+    hand: Mapping[str, pd.DataFrame] | None = None,
+    levels: Sequence[float] | None = None,
+    floor: float = 5.0,
+    factor: float = 1.2,
+    count: int | None = None,
+    linewidth: float = 0.5,
+    ncols: int = 4,
+) -> Figure:
+    """One region (``centre`` 1H, heteronucleus ppm, ± ``half_width``) of each spectrum in
+    ``samples``, side by side, for checking tracks by eye (:func:`plot_track_overlay` draws
+    them on top of each other). Contours (positive black, negative grey) as in
+    :func:`contour_levels`, from each spectrum's noise. ``links`` (a tracking result's links):
+    each track's peak at that point, with its label, for the tracks in ``labels`` (default:
+    every labelled track with a peak in the region), open where its confidence is below 0.5.
+    ``hand``: peak tables per sample (assigned lists), drawn as red crosses with their labels.
+    Positions are where the peaks appear in each spectrum (heteronucleus shifts folded into its
+    window)."""
+    from nmrtools.picking import estimate_noise
+
+    samples = list(samples)
+    ncols = max(1, min(ncols, len(samples)))
+    nrows = -(-len(samples) // ncols)
+    fig, axes = plt.subplots(nrows, ncols, figsize=(3.2 * ncols, 3.0 * nrows), squeeze=False,
+                             sharex=True, sharey=True)  # fmt: skip
+    lk_all = _region_links(links, samples, centre, half_width, labels)
+    for n, s in enumerate(samples):
+        ax = axes[n // ncols][n % ncols]
+        hs, xs, block, axx = _region(spectra[s], centre, half_width)
+        sigma = estimate_noise(spectra[s]).sigma
+        top = float(np.abs(block).max(initial=0))
+        lv = contour_levels(sigma, floor, factor, count, levels, top)
+        _region_contours(ax, hs, xs, block, lv, "k", False, linewidth)
+        _region_contours(ax, hs, xs, -block, lv, "0.6", False, linewidth)
+        for row in lk_all[lk_all["sample"] == s].itertuples():
+            sure = row.confidence >= 0.5
+            ax.plot(row.ppm_h, row.ppm_x, "o", ms=5, mfc="tab:blue" if sure else "none",
+                    mec="tab:blue")  # fmt: skip
+            ax.annotate(row.label, (row.ppm_h, row.ppm_x), xytext=(3, 3),
+                        textcoords="offset points", fontsize=6, color="tab:blue")  # fmt: skip
+        for lab, h, x in _region_hand(hand, s, axx, centre, half_width, None):
+            ax.plot(h, x, "x", ms=5, color="tab:red")
+            if isinstance(lab, str):
+                ax.annotate(lab, (h, x), xytext=(3, -8), textcoords="offset points",
+                            fontsize=6, color="tab:red")  # fmt: skip
+        ax.set_title(s, fontsize=8)
+        ax.tick_params(labelsize=7)
+        _region_finish(fig, ax, centre, half_width, spectra[s].nucleus_x)
+    for n in range(len(samples), nrows * ncols):
+        axes[n // ncols][n % ncols].set_visible(False)
+    fig.tight_layout()
+    return fig
+
+
+def plot_track_overlay(
+    spectra: Mapping[str, object],
+    samples: Sequence[str],
+    centre: tuple[float, float] | None = None,
+    half_width: tuple[float, float] = (0.15, 1.2),
+    links: pd.DataFrame | None = None,
+    labels: Sequence[str] | None = None,
+    hand: Mapping[str, pd.DataFrame] | None = None,
+    levels: Sequence[float] | None = None,
+    floor: float = 5.0,
+    factor: float = 1.2,
+    count: int | None = None,
+    linewidth: float = 0.45,
+    colors: Mapping[str, object] | None = None,
+    palette: Sequence[object] = SERIES_COLORS,
+    negative: bool = True,
+    first_on_top: bool = False,
+    legend: bool = True,
+    ax=None,
+    figsize: tuple[float, float] = (7.0, 6.0),
+) -> Figure:
+    """The spectra in ``samples`` overlaid, one colour each in series order
+    (:func:`series_colors`: ``palette``, or ``colors`` per sample), for following peaks through
+    the series. One region (``centre`` 1H, heteronucleus ppm, ± ``half_width``) or, with
+    ``centre`` None, the whole spectrum. Spectra are drawn in series order, the last on top
+    (``first_on_top``: the reverse). Contours as in :func:`contour_levels`: by default tight
+    and up to the top of each peak, so peaks are drawn solid; negative ones dashed and faint.
+    ``links`` (a tracking result's links): each track as a line through its peaks, with a dot
+    per point in that point's colour (open where the confidence is below 0.5) and its label at
+    the first point it has, for the tracks in ``labels`` (default: every labelled track with a
+    peak in the view). ``hand`` (peak tables per sample): the hand list's path for the same
+    labels (every hand peak in the view when ``labels`` is not given) as crosses in each point's
+    colour on a dashed red line, its label in red at the end. ``ax``: draw into these axes (for
+    several regions in one figure); the figure is returned either way."""
+    from matplotlib import patheffects
+
+    from nmrtools.picking import estimate_noise
+
+    samples = list(samples)
+    if centre is None:
+        centre, half_width = _full_window(spectra[samples[0]])
+    col = series_colors(samples, colors, palette)
+    if ax is None:
+        fig, ax = plt.subplots(figsize=figsize)
+    else:
+        fig = ax.figure
+    halo = [patheffects.withStroke(linewidth=2.5, foreground="white")]
+    axx_of = {}
+    for s in samples[::-1] if first_on_top else samples:
+        hs, xs, block, axx_of[s] = _region(spectra[s], centre, half_width)
+        sigma = estimate_noise(spectra[s]).sigma
+        top = float(np.abs(block).max(initial=0))
+        lv = contour_levels(sigma, floor, factor, count, levels, top)
+        _region_contours(ax, hs, xs, block, lv, col[s], negative, linewidth)
+    order = {s: i for i, s in enumerate(samples)}
+    lk = _region_links(links, samples, centre, half_width, labels)
+    lk = lk.assign(_o=lk["sample"].map(order)).sort_values("_o")
+    for lab, t in lk.groupby("label", sort=False):
+        ax.plot(t["ppm_h"], t["ppm_x"], "-", color="0.25", lw=1.0, zorder=3, path_effects=halo)
+        for row in t.itertuples():
+            sure = row.confidence >= 0.5
+            ax.plot(row.ppm_h, row.ppm_x, "o", ms=5, mfc=col[row.sample] if sure else "white",
+                    mec="0.25" if sure else col[row.sample], mew=1.0, zorder=4)  # fmt: skip
+        first = t.iloc[0]
+        ax.annotate(lab, (first["ppm_h"], first["ppm_x"]), xytext=(4, 4), zorder=5,
+                    textcoords="offset points", fontsize=7, color="k",
+                    path_effects=halo)  # fmt: skip
+    paths: dict[str, list] = {}
+    for s in samples:
+        for lab, h, x in _region_hand(hand, s, axx_of[s], centre, half_width, labels):
+            if isinstance(lab, str):
+                paths.setdefault(lab, []).append((h, x, col[s]))
+    for lab, pts in paths.items():
+        h, x = [p[0] for p in pts], [p[1] for p in pts]
+        ax.plot(h, x, "--", color="tab:red", lw=0.9, zorder=3, path_effects=halo)
+        for hh, xx, c in pts:
+            ax.plot(hh, xx, "x", ms=6, mew=1.5, color=c, zorder=4, path_effects=halo)
+        ax.annotate(lab, (h[-1], x[-1]), xytext=(4, -10), textcoords="offset points",
+                    fontsize=7, color="tab:red", zorder=5, path_effects=halo)  # fmt: skip
+    if legend:
+        handles = [mpl.lines.Line2D([], [], color=col[s], lw=3, label=s) for s in samples]
+        ax.legend(handles=handles, loc="upper left", bbox_to_anchor=(1.01, 1), frameon=False,
+                  fontsize=7)  # fmt: skip
+    (ch, cx), (wh, wx) = centre, half_width
+    ax.set_xlim(ch + wh, ch - wh)
+    ax.set_ylim(cx + wx, cx - wx)
+    ax.tick_params(labelsize=7)
+    ax.set_xlabel(r"$^1$H, ppm", fontsize=8)
+    ax.set_ylabel(_AXIS.get(spectra[samples[0]].nucleus_x, "heteronucleus, ppm"), fontsize=8)
+    fig.tight_layout()
+    return fig

@@ -83,7 +83,22 @@ in the middle of a series and come back.
    Design and status: `docs/TRACKER.md` (first implementation in `tracking`: 96% of links agree
    with the FimH hand lists, 97% for ABD1 + cAD; the errors are at overlapped peaks).
 3. **GUI**: spectrum overlay with tracks, list of flagged links, fixing links by clicking,
-   `.xpk` in and out.
+   `.xpk` in and out. Contour display adjustable per spectrum and for the whole overlay (the
+   owner: no one setting works for all data): lowest level, level factor ("climb"), number of
+   levels, positive and negative on or off, line weights and colours (series gradient or per
+   spectrum). The overlay is the main view for following peaks; one-spectrum panels are a
+   secondary view. `plots.plot_track_overlay` and `plots.plot_track_region` take these as
+   parameters (defaults from the owner's NMRViewJ overlays: levels from 5 x noise by 1.2 up
+   to each peak's top, so peaks look solid; an ordered palette whose neighbours contrast, blue
+   (cold) to red (hot); whole-spectrum and zoomed views side by side).
+   Layout as in the owner's NMRViewJ use: several panels at once (typically the whole spectrum
+   and zoomed regions), each configurable on its own (spectra shown, appearance, levels, zoom).
+   Two crosshairs, red and black, shared across panels: each reads out ppm and intensity at its
+   position, together they give the difference between two points (shift, ratio), and they
+   can set a zoom area (in this or another panel). Rendering must stay fast with 8+ overlaid
+   spectra at 40-60 levels each (whole-spectrum matplotlib overlay of 7 spectra: about 0.8 s,
+   too slow for live panning); the toolkit (likely Qt with a fast plotting library) is a
+   dependency decision to discuss before phase 3.
 4. **Fits**: binding curves, pH titrations (pKa), relaxation (T1/T2) and HDX-NMR fits, pairing
    for slow exchange.
 
