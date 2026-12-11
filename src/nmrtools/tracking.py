@@ -379,6 +379,8 @@ def track_series(
     leftover: bool = True,
     min_left: int | None = None,
     starts: int | Sequence[str] = 1,
+    intensity_doubt: bool = True,
+    weak_fraction: float = 0.25,
 ) -> TrackResult:
     """Track peaks through a series.
 
@@ -428,6 +430,11 @@ def track_series(
       another run's path for a track is about as cheap, the differing links lose confidence.
       On the test series the reference start was always kept; the others cut FimH's confident
       errors from 7 to 1 and changed little elsewhere, for about twice the time.
+    - ``intensity_doubt``: lower the confidence of a link to a weak peak (below
+      ``weak_fraction`` of the upper quartile of the track's peak intensities, each scaled by
+      its spectrum's median) and of tracks on a shared peak
+      that loses about one member's share of its intensity, beyond how the series' unshared
+      peaks change (`_intensity_doubt`); changes no link.
     """
     samples = list(samples)
     if reference not in samples:
@@ -505,6 +512,8 @@ def track_series(
         fixed_links, spectra, repick_threshold, anc, fast_scale,
     )  # fmt: skip
     links["confidence"] = links["confidence"] * swap_conf[links["track"], links["point"]]
+    if intensity_doubt:
+        links = _intensity_doubt(links, r, weak_fraction)
     links = _carry_doubt(links, r)
     if leftover:
         extra, X_left = _leftover_tracks(link, pts, tables, samples, step, resolution, k_n,
@@ -1298,6 +1307,101 @@ def _nhd_doubt(links: pd.DataFrame, tracks: pd.DataFrame, r: int, cap: float = 0
             outward = rows["point"] >= i if i >= r else rows["point"] <= i
             idx = rows.index[outward.to_numpy()]
             links.loc[idx, "confidence"] = np.minimum(links.loc[idx, "confidence"], cap)
+    return links
+
+
+_PEAK_SOURCES = ("picked", "repicked", "cluster", "fixed")
+
+
+def _intensity_doubt(links: pd.DataFrame, r: int, weak_fraction: float = 0.25,
+                     weak_cap: float = 0.3, min_spread: float = 0.1) -> pd.DataFrame:  # fmt: skip
+    """Doubt from peak intensities; changes no link, lowers ``confidence`` (before it is carried
+    outward from the reference).
+
+    - A weak link: a peak below ``weak_fraction`` of the upper quartile of the track's peak
+      intensities (each scaled by its spectrum's median tracked peak; at least 3 peaks) caps
+      the link at ``weak_cap``. Below 0.15 of the track's median, 12 of 13 links on the four
+      test series were wrong (FimH 9 sent to weak peaks 2 ppm away below 298K, FimH 100); the
+      upper quartile also catches a track that went to weak peaks at most of its points (FimH
+      WT + mannose 3, Oct 2026), and 0.25 of it cuts about where 0.15 of the median did.
+    - A shared peak that loses a member: over a run of points where a track's peak is shared,
+      the peak's intensity, relative to the point of the run nearest the reference and to how
+      the series' unshared peaks change between the same points (median of their log ratios,
+      spread from their 10-90% range), is compared with all members staying (no change) and
+      with one of the m members leaving ((m-1)/m); the probability of staying caps the link.
+      It cannot tell which member left, so every member is doubted (nAD 4/90: the shared peak
+      loses about half its intensity from ratio 3.1, where 90 leaves it unpicked)."""
+    links = links.copy()
+    conf = links["confidence"].to_numpy(dtype=float).copy()
+    has_peak = links["peak"].notna().to_numpy() & links["source"].isin(_PEAK_SOURCES).to_numpy()
+    inten = links["intensity"].abs().to_numpy(dtype=float)
+    track = links["track"].to_numpy()
+    point = links["point"].to_numpy()
+
+    # weak links, on intensities scaled by each spectrum's median tracked peak (spectra of a
+    # series can differ several-fold overall: FimH 283K is about a quarter of 288K)
+    level = pd.Series(inten[has_peak]).groupby(point[has_peak]).median()
+    rel = inten / pd.Series(point).map(level).to_numpy(dtype=float)
+    for _, idx in links[has_peak].groupby("track").groups.items():
+        ii = links.index.get_indexer(idx)
+        vals = rel[ii]
+        if np.isfinite(vals).sum() < 3:
+            continue
+        weak = vals < weak_fraction * np.nanpercentile(vals, 75)
+        conf[ii[weak]] = np.minimum(conf[ii[weak]], weak_cap)
+
+    # shared peaks losing a member
+    shared = has_peak & (links["source"] == "cluster").to_numpy()
+    static = has_peak & ~shared & (links["source"] == "picked").to_numpy() & (conf > 0.9)
+    st = pd.DataFrame({"track": track[static], "point": point[static],
+                       "logi": np.log(np.where(inten[static] > 0, inten[static], np.nan))})
+    st = st.pivot_table(index="track", columns="point", values="logi")
+    cache: dict[tuple[int, int], tuple[float, float] | None] = {}
+
+    def trend(b: int, i: int):
+        if (b, i) not in cache:
+            if b in st.columns and i in st.columns:
+                d = (st[i] - st[b]).dropna()
+            else:
+                d = pd.Series(dtype=float)
+            # spread from the 10-90% range (as a normal's), so broadening binders count as
+            # ordinary variation rather than as a member leaving
+            spread = float(d.quantile(0.9) - d.quantile(0.1)) / 2.563 if len(d) else 0.0
+            cache[b, i] = None if len(d) < 5 else (float(d.median()), max(min_spread, spread))
+        return cache[b, i]
+
+    key = pd.Series(list(zip(links["sample"], links["peak"], strict=True)), index=links.index)
+    members = key[has_peak].map(key[has_peak].value_counts())
+    rows = {(t, p): j for j, (t, p) in enumerate(zip(track, point, strict=True))}
+    for k in np.unique(track[shared]):
+        pts_k = sorted(p for p in point[(track == k) & shared])
+        runs, cur = [], [pts_k[0]]
+        for p in pts_k[1:]:
+            if p == cur[-1] + 1:
+                cur.append(p)
+            else:
+                runs.append(cur)
+                cur = [p]
+        runs.append(cur)
+        for run in runs:
+            b = min(run, key=lambda p: abs(p - r))
+            jb = rows[(k, b)]
+            m = int(members.get(links.index[jb], 1))
+            if m < 2 or not inten[jb] > 0:
+                continue
+            for p in run:
+                j = rows[(k, p)]
+                t = trend(b, p) if p != b else None
+                if t is None or not inten[j] > 0:
+                    continue
+                x = np.log(inten[j] / inten[jb]) - t[0]
+                if x >= 0:
+                    continue
+                mu = np.log((m - 1) / m)
+                z0, z1 = x / t[1], (x - mu) / t[1]
+                p_stay = 1.0 / (1.0 + np.exp(np.clip(0.5 * (z0 * z0 - z1 * z1), -700, 700)))
+                conf[j] = min(conf[j], p_stay)
+    links["confidence"] = conf
     return links
 
 

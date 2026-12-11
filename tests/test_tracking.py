@@ -18,6 +18,7 @@ from nmrtools.spectrum import Axis, Spectrum
 from nmrtools.tracking import (
     _carry_doubt,
     _cheapest_round,
+    _intensity_doubt,
     _total_cost,
     anchors_from_template,
     track_series,
@@ -113,6 +114,34 @@ def test_reference_in_the_middle():
     table, truth = _series(starts, moves)
     res = track_series(table, SAMPLES, "p3", seeds=_seeds(table, truth, point=3))
     assert _accuracy(res, truth) == 1.0
+
+
+def test_intensity_doubt_weak_links_and_shared_peaks_that_lose_a_member():
+    rng = np.random.default_rng(3)
+    n_pts, rows = 7, []
+    for k in range(12):  # tracks 0-9 alone on their peaks, 10 and 11 share a peak from point 1
+        for i in range(n_pts):
+            alone = k < 10 or i == 0
+            peak = 100 * i + (k if alone else 50)
+            inten = 1e6 * (1 + 0.1 * k) * np.exp(rng.normal(0, 0.05)) * (1 - 0.02 * i)
+            if not alone:
+                both = 1e6 * (2.1 + 2.2)
+                inten = both * (1 - 0.02 * i) * (0.5 if i >= 4 else 1.0)  # 11 leaves at point 4
+            rows.append({"track": k, "sample": f"p{i}", "point": i, "peak": peak,
+                         "intensity": inten, "source": "picked" if alone else "cluster",
+                         "confidence": 0.99})
+    links = pd.DataFrame(rows)
+    links.loc[(links.track == 3) & (links.point == 5), "intensity"] = 1e4  # a weak link
+    links["peak"] = links["peak"].astype("Int64")
+    out = _intensity_doubt(links, r=0).set_index(["track", "point"])["confidence"]
+    assert out[3, 5] == pytest.approx(0.3)  # capped
+    assert out[3, 4] == pytest.approx(0.99) and out[3, 6] == pytest.approx(0.99)
+    for k in (10, 11):
+        assert (out[k].loc[1:3] > 0.9).all()  # both still there: no drop
+        assert (out[k].loc[4:] < 0.1).all()  # half the intensity gone: one of them left
+    assert (out.drop(index=[10, 11], level=0).drop(index=(3, 5)) == 0.99).all()
+    res = _intensity_doubt(links, r=0, weak_fraction=0.001).set_index(["track", "point"])
+    assert res.loc[(3, 5), "confidence"] == pytest.approx(0.99)
 
 
 def test_several_starts_keep_the_cheapest_run(caplog):
@@ -479,8 +508,11 @@ def test_fimh_temperature_series():
     acc, confident_wrong = _score(res, picked, hand, temps)
     # 96.1% when written (Dec 2026); the misses are overlapped residues (docs/TRACKER.md)
     assert acc > 0.955
-    assert confident_wrong < 12  # 7 when written, with doubt carried along the tracks
+    assert confident_wrong < 12  # 6 when written (7 before the intensity doubt)
     assert np.all(np.diff(res.progress) > 0)
+    # 9 is sent to weak peaks 2 ppm away below 298K (wrong): weak links, doubted from 293K out
+    l9 = res.links[res.links["label"] == "9.HN"].set_index("sample")["confidence"]
+    assert (l9[["283K", "288K", "293K"]] <= 0.3).all()
     # optional: two more starts; the reference start is still kept, and where another start's
     # path for a track is about as cheap, its links are doubted
     more = track_series(picked, temps, "298K", seeds=hand["298K"], spectra=spectra, starts=3)
@@ -658,9 +690,19 @@ def test_nad_abd1_titration():
     l94 = res.links[res.links["label"] == "94.HN"].sort_values("point")
     assert (l94["confidence"].iloc[1:] < 0.2).all()
     plain = track_series(picked, names, names[0], seeds=hand[names[0]], spectra=spectra,
-                         doubt_shared=False)  # fmt: skip
+                         doubt_shared=False, intensity_doubt=False)  # fmt: skip
     p94 = plain.links[plain.links["label"] == "94.HN"].sort_values("point")
-    assert (p94["confidence"].iloc[1:] > 0.75).all()  # 0.81 without the check
+    assert (p94["confidence"].iloc[1:] > 0.75).all()  # 0.81 without either check
+    by_intensity = track_series(picked, names, names[0], seeds=hand[names[0]], spectra=spectra,
+                                doubt_shared=False)  # fmt: skip
+    i94 = by_intensity.links[by_intensity.links["label"] == "94.HN"].sort_values("point")
+    assert (i94["confidence"].iloc[1:] < 0.2).all()  # 80's peak loses 94's share of intensity
+    # 90 shares 4's peak from ratio 9.9 and leaves it, unpicked, from 3.1 (3D-confirmed at the
+    # bound end): the shared peak loses about half its intensity, so 4 and 90 are in doubt there
+    for lab in ("90.HN", "4.HN"):
+        lk = res.links[res.links["label"] == lab].set_index("sample")["confidence"]
+        assert (lk[names[4:]] < 0.1).all() and (lk[names[1:3]] > 0.9).all()
+    assert (plain.links[plain.links["label"] == "90.HN"]["confidence"] > 0.9).all()
     # fast movers (opt-in): the binding region (90s) steps 15-50 times further than the median
     fast = track_series(picked, names, names[0], seeds=hand[names[0]], spectra=spectra,
                         fast_scale="auto")  # fmt: skip

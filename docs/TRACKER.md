@@ -147,6 +147,40 @@ lists at some points of the series are taken the same way: their peaks fix the l
 tracks they carry at those points (by label, or by position for unlabelled peaks). The GUI lists
 links below a threshold for checking.
 
+Intensity doubt (`intensity_doubt`, on by default; Dec 2026). Two checks from peak heights,
+applied before the doubt is carried outward from the reference; neither changes a link:
+- A link to a weak peak is capped at 0.3. Intensities are first scaled by each spectrum's
+  median tracked peak (FimH 283K is about a quarter of 288K overall); a peak is weak below
+  `weak_fraction` (0.25) of the upper quartile of the track's scaled intensities. Below 0.15
+  of the track's median (unscaled), 12 of 13 links over FimH, nAD, ABD1 + cAD and cnAD were
+  wrong; a step over 4 times the series' typical step separated less well (3 right, 7 wrong).
+  The upper quartile, not the median, because a track can go to weak peaks at most of its
+  points (FimH WT + mannose 3, Oct 2026: +20 ppb/K from weak peaks at 5 of 7 points, the
+  median itself weak); unscaled, the upper quartile doubted 106 right FimH links.
+- Over a run where a track's peak is shared, the peak's intensity (relative to the run's point
+  nearest the reference, and to how unshared peaks change between the same points: median log
+  ratio, spread from the 10-90% range so broadening binders count as ordinary) is compared with
+  all members staying and with one of m leaving ((m-1)/m). Every member is doubted, as the
+  check cannot tell which left. nAD 4/90: the shared peak keeps 1.67-1.75 of 90's free
+  intensity at ratios 9.9-5.0 and falls to 0.93 by 0.57, while unshared peaks keep 0.92-0.99;
+  4 and 90 drop from 0.98-0.99 to 0.00 from ratio 2.1 (90 leaves at 3.1, unpicked; 3D-confirmed).
+  It also catches nAD 94 on 80's peak without the shared-path check.
+
+Effect (intensity doubt off -> on; wrong / right by the hand lists):
+
+| Series | wrong > 0.9 | wrong > 0.5 | right < 0.5 | right > 0.9 |
+|---|---|---|---|---|
+| FimH | 7 -> 6 | 20 -> 14 | 24 -> 30 | 957 -> 951 |
+| nAD + ABD1 (90 not scored: no picked hand peak) | 3 -> 3 | 3 -> 3 | 17 -> 23 | 381 -> 375 |
+| ABD1 + cAD | 5 -> 5 | 9 -> 9 | 14 -> 15 | 479 -> 479 |
+| cnAD + ABD1 (3 hand points of 9) | 3 -> 0 | 5 -> 2 | 11 -> 16 | 163 -> 154 |
+| cnAD with anchors | 0 -> 0 | 2 -> 2 | 19 -> 22 | 154 -> 150 |
+
+The right links that lose confidence are mostly the other members of a shared peak that lost a
+member (nAD 4 with 90; nAD 65, whose partner 68 sits off any picked peak in the hand list) and,
+on cnAD, shared peaks in the binding region; cnAD's many doubted links at unscored points are
+where that series is least reliable.
+
 ## Exchange regimes
 
 - **Fast**: the model above.
@@ -522,9 +556,13 @@ seeing one spectrum alone):
   124.15), as the tracker has them. This looks like a swap in the 283K hand list, as 74/117
   were at 308K and 313K; owner to confirm. The tracker's confidence there is 0 (carried
   from the merge).
-- **FimH 9 / 46.** One broad peak near 7.80 / 118.5 at every temperature in the hand lists.
-  Below 298K the tracker sends 9 to weak peaks at 112.8-116.9 ppm (2 ppm per 5 K, not a
-  backbone amide's motion) with confidence 0.51-0.66: wrong, and not doubted enough.
+- **FimH 9 / 46.** (Corrected: an earlier note here said the hand lists have one broad peak at
+  every temperature; they have two, merged only at 293K, where the paths cross.) Below 298K
+  the tracker sends 9 to weak peaks at 112.8-116.9 ppm (2 ppm per 5 K, not a backbone amide's
+  motion), once with confidence 0.51-0.66; with the intensity doubt these links are at most
+  0.3. At 303-313K the tracker swaps 9 and 46 against the hand lists, giving 46 a path
+  monotonic in both shifts (7.852 / 118.84 at 283K to 7.736 / 117.91 at 313K) where the hand
+  path turns back in 15N, as for 52/125: ambiguous at the crossing, for the owner to check.
 - **nAD 90 / 91.** From ratio 3.1 the hand list moves 90 (8.31 → 8.17 in 1H) into 46's peak
   and then 65/68/86's; it is never picked on its own (48-98 × noise at the hand positions, in
   other peaks' tails). The 3.1 and 2.1 lists have it at exactly the same position. The tracker
@@ -617,3 +655,90 @@ Known weaknesses, all where peaks overlap:
   becoming a placeholder (ABD1 234 from 1:1 on; low confidence only at the last points).
 - Which member of a cluster takes which branch is decided by path smoothness alone; intensity
   and line width are not used yet.
+
+## First use: FimH temperature series, Oct 2026
+
+Four 800 MHz series (WT, WT + mannose, L34K, L34K + mannose; 278-313K in 5 K steps, then a
+repeat at 298K), reprocessed with carriers per temperature (the first processing used one
+carrier for all, so peaks drifted downfield on heating). No hand lists: seeds are the owner's
+reviewed 600 MHz lists (`GtoP_analysis/reviewed_pklists_01july2026`) transferred onto each
+series' 298K spectrum (`transfer_assignments`), then tracked from 298K both ways.
+
+| | WT | WT + mannose | L34K | L34K + mannose |
+|---|---|---|---|---|
+| reviewed labels / transferred with confidence >= 0.9 | 152 / 145 | 152 / 146 | 149 / 142 | 149 / 147 |
+| offset reviewed -> 800 MHz (1H / 15N ppm) | -0.037 / -0.01 | -0.038 / -0.01 | -0.034 / 0.00 | -0.040 / -0.01 |
+| links below 0.5 (tracks) | 104 (33) | 93 (26) | 103 (32) | 110 (34) |
+| repeat at 298K: median / 95% distance (ppm) | 0.0003 / 0.0011 | 0.0004 / 0.0012 | 0.0004 / 0.0013 | 0.0004 / 0.0013 |
+| temperature coefficients (n, median ppb/K) | 141, -2.8 | 142, -2.5 | 139, -3.0 | 138, -2.5 |
+
+The repeats show the samples unchanged over each series. WT, WT + mannose and L34K + mannose
+agree residue by residue (median deviation from the four's median 0.07-0.17 ppb/K); apo L34K
+does not (1.17). Its spectrum differs from the other three by up to 2.5 ppm in 1H (in the
+reviewed lists too).
+
+Apo L34K has minor peaks, which the owner identified as WT-like, stabilised at low temperature
+(owner, Dec 2026). Searched for at each label's position in the other series, at the same
+temperature (picked at 3 x noise, not held by a confident L34K link, within 0.03 ppm with 15N
+x 0.15):
+
+| reference | labels with a peak there, 278-298K | displaced positions (chance) |
+|---|---|---|
+| apo WT | 0.46 | 0.12 |
+| WT + mannose | 0.30 | 0.12 |
+| L34K + mannose | 0.65 | 0.10 |
+
+Per residue (95 with a minor peak at two or more of 278-288K) the minor peak sits on apo WT in
+the mannose pocket and on L34K + mannose elsewhere: 48, 50, 51, 53, 54, 133, 134, 138-140, 143,
+144 within 0.002-0.022 of apo WT and 0.05-0.30 from both bound positions; 22-44 (34 itself 1.1
+from WT), 58-79, 110-128 and 152-159 within 0.01 of L34K + mannose, where WT and WT + mannose
+agree and the mutation shifts them. So the minor state is unliganded L34K in the WT fold, as
+the owner expected (pocket like apo WT, the rest like mannose-bound L34K), and mannose binding
+selects it. No confident L34K link lands on a minor peak: the tracker keeps to the major state.
+
+Followed through the series (70 residues; minor/major height ratio, linewidths alike within
+20%, so taken as the population ratio): 16% minor at 278K, 11% at 288K, 6.8% at 298K, 3.6% at
+313K; one van 't Hoff fit with an intercept per residue (63 residues, 390 points) gives
+dH = -33.7 +- 1.4 kJ/mol for major -> WT-like, dG = +6.5 kJ/mol at 298K, so -TdS = +40 kJ/mol:
+the WT fold is enthalpically favoured and entropically costly in the mutant. Left out: 27, 60,
+63, 64, 70, 77, 146 HE1, 152 (minor peak above 0.6 of the tracked one: the tracked peak is
+weak at the cold end, or wrong for 64, whose L34K track is placed only at 298K).
+
+The two states interconvert, slowly on the chemical-shift timescale:
+
+- One equilibrium: a single dH fits all 63 residues (residual sd of ln ratio 0.34), so every
+  residue reports the same population, as for one global conformational equilibrium.
+- Reversible: the series ran upward (278K to 313K, about 2.7 h per spectrum) and then back to
+  298K. The minor/major ratio at that repeat is 0.074 against 0.079 at the first 298K (median
+  repeat/first 0.96, 35 residues), after 2.7 h at 313K where it was 0.037. So the WT-like
+  population returns to equilibrium within one spectrum; loss of protein to aggregation or
+  degradation would not come back.
+- Slow: the peaks are separate, at their own state's positions (79 is resolved 41 Hz in 1H
+  from its major peak, so kex << 2 pi x 41 = 260 s-1), and each minor peak moves with
+  temperature as its own state does (coefficients against L34K + mannose or apo WT: r = 1.00,
+  median difference 0.19 ppb/K; against the apo L34K major peak: r = 0.49, 1.24 ppb/K). Minor
+  peaks are no broader than the same peaks in the reference series (1H -1.3 Hz, 15N +0.7 Hz
+  median, IQR about +-3 Hz, from picked widths), so the lifetime broadening p_major x kex / pi
+  is at most a few Hz: kex of the order of 10 s-1 or less. From the repeat, kex is faster than
+  about 1e-3 s-1 (equilibrium within hours).
+- A direct measurement would be 15N ZZ-exchange at 278-288K (11-16% WT-like; major-minor cross
+  peaks if kex is about 0.5-50 s-1), or, if slower, real-time spectra after a temperature jump.
+
+The earlier reading here (fast exchange with a WT-like conformation whose population rises on
+heating) was wrong on both counts: the exchange is slow and the WT-like population falls on
+heating. Fast exchange would also give the opposite sign: an averaged peak at
+p_major x major + p_minor x minor moves by dp_minor/dT x (minor - major), about -3.6 ppb/K per
+ppm with p_minor 16% to 3.6% over 35 K, while the excess coefficient of the apo L34K peaks
+follows the shift towards the WT-like state with +1.7 ppb/K per ppm (r = +0.38, 111 residues;
+0.50 earlier with the excess over WT alone). In slow exchange the population change
+alters heights, not positions, so the excess coefficient belongs to the major L34K
+conformation itself: its peaks move towards the WT-like positions on heating while the WT-like
+population falls. Why is open; a further state in fast exchange with the major one, or simply
+a less stable fold with weaker hydrogen bonds, are possibilities. Some major peaks also weaken
+at the cold end beyond the other series (intensity 278K/313K against WT and L34K + mannose:
+159, 70 0.14; 3 0.21; 60 0.25; 34 0.27; 45 0.28; 132 0.29), which may be a faster process near
+the mutation and the pocket.
+
+Residue fits that stand out (|coefficient| > 12 ppb/K or positive > 3): WT 166 (-12.3,
+flagged), WT + mannose 3 (+20.1; weak peaks above 298K, now doubted there) and 38 (-14.5,
+flagged), L34K 63 (-13.7, flagged), and 68 (+3.4 to +3.6) in WT and WT + mannose alike.
