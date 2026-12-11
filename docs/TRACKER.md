@@ -742,3 +742,43 @@ the mutation and the pocket.
 Residue fits that stand out (|coefficient| > 12 ppb/K or positive > 3): WT 166 (-12.3,
 flagged), WT + mannose 3 (+20.1; weak peaks above 298K, now doubted there) and 38 (-14.5,
 flagged), L34K 63 (-13.7, flagged), and 68 (+3.4 to +3.6) in WT and WT + mannose alike.
+
+### 600 MHz apo L34K (500 uM, Dec 2026)
+
+The same temperatures on a more concentrated sample at 600 MHz (15N window 103-137 ppm, so some
+peaks fold differently from 800 MHz). About 800 peaks picked per spectrum (280 at 800 MHz).
+
+- **Estimated progress failed.** With the default `progress="shared"` the estimate came out
+  0, 0.41, 0.89, 1.00, 1.00, 1.00, 1.00, 1.00 (278-313K), and the cold end followed a coherent
+  wrong path (median 1H step +0.09 ppm against the true -0.016). Agreement with the
+  assignment below fell to 1% at 278-283K, but only 2 wrong links had confidence >= 0.5: the
+  doubt held. With `progress=` the temperatures, agreement is 75-89% away from 298K, with 7
+  wrong links at >= 0.5 in the series. For temperature series, give the temperatures. Rerunning the four
+  800 MHz series that way changes little:
+  - 96-97.5% of links are on the same peak, and most changed links are on tracks already
+    flagged (L34K 63, 64, 90, 166);
+  - 9-12 changed links per series are confident in the new run;
+  - median temperature coefficients move by up to 0.2 ppb/K, and only a few residues move by
+    more than 0.5 ppb/K (WT + mannose 45 by 2.2, L34K 112 by 2.6);
+  - the minor-state fit gives dH = -34.0 +- 1.4 kJ/mol (-33.7 before).
+- **Assigned per temperature instead**, by `transfer_assignments` from the confident 800 MHz
+  L34K links at the same temperature (800 positions folded into the 600 window): 110-144
+  labels at >= 0.9 per temperature, median distance 0.005-0.008 ppm. The fitted offset runs
+  from +0.010 (278K) to -0.008 ppm (313K), a probe-temperature or referencing difference of
+  about 0.5 ppb/K between the spectrometers.
+- **Minor state reproduced.** At the 800 MHz minor positions, the minor/major height ratios
+  agree with 800 MHz:
+  - 0.200, 0.172, 0.139, 0.101, 0.075, 0.056, 0.042, 0.026 at 278-313K;
+  - 600/800 = 1.00-1.08 at 278-308K;
+  - r = 0.90 over 315 residue-temperature points.
+
+  Global van 't Hoff: dH = -36.6 +- 1.4 kJ/mol (47 residues), against -33.7 +- 1.4 at 800 MHz.
+  The reference search finds the minor state at 78 residues (95 at 800 MHz; 68 in both). Free
+  peaks sit at L34K + mannose positions in 55% of cases and at WT in 34%, against about 10% by
+  chance.
+
+The 800 MHz samples are 100 uM (titles), the 600 MHz one 500 uM (file names). Field and
+concentration both differ, so a small difference could not be assigned to either. But
+association (the minor state a dimer or larger, at a few percent) would raise the minor/major
+ratio about five-fold from 100 to 500 uM; it agrees within 8% (about 2 K of probe calibration
+at dH = -34 kJ/mol). So the WT-like state is a conformation of one molecule.
