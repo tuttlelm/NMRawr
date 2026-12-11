@@ -266,8 +266,14 @@ gives about the height ratio: FimH 0.17, nAD 0.023, ABD1 0.51. Read as f/(1-f), 
 14%, 2% and 34% D2O. Overlap, exchange and the coarse 15N digitisation make the widths and
 heights rough. So the rule takes no ceiling from an assumed D2O content: the leftover tag needs
 only "weaker", and the backbone flag takes its limit from the series' own NHD tracks. ABD1's
-0.5 is still unexplained (more D2O in those samples, or not NHD). Its same-1H, -0.57 ppm
-geometry matches FimH's.
+0.5 is most likely not NHD. ABD1 (`nmrdata/abd1.seq`, 81 residues) has 21 Gln and 4 Asn, so
+25 side-chain NH2 groups; about 20 are resolved in its NH2 region, stacked in 1H columns, so
+another group's peak often sits at the same 1H 0.4-0.8 ppm upfield. An NHD pair shadows both
+peaks of its NH2 pair at about the same ratio; another group matches only one. On FimH at
+288K and 313K most partnered pairs have partners on both peaks at matching ratios (0.1-0.2);
+on ABD1 most have a partner on only one peak, at ratios 0.25-1.5 that differ within a pair.
+So ABD1's upfield partners are other Gln/Asn groups, and its two NHD-tagged leftover tracks
+are probably such groups too (they stay leftover tracks either way).
 
 Fixed alongside: when extrapolating, a prediction used the two nearest points on one side
 even if the second was on a shared peak; now any shared point among those used switches to
