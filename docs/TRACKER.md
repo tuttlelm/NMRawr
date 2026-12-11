@@ -734,9 +734,11 @@ averaging of apo and bound series), it falls instead: L34K major -> L34K minor -
 ppm (r = -0.45, 50 residues), L34K -> L34K + mannose -1.71 (r = -0.37, 108). An earlier version
 used L34K against the mean of the other three series (+1.7, r = +0.38) and L34K against WT
 alone (r = 0.50), with the same conclusion. In slow exchange the population change alters
-heights, not positions, so the different coefficients belong to the major L34K conformation
-itself: its peaks move towards the WT-like positions on heating while the WT-like population
-falls. Why is open; a further state in fast exchange with the major one, or simply a less
+heights, not positions, so the different coefficients belong to the major L34K conformation,
+not to the exchange: the gap between each major L34K peak and its partner narrows on heating
+while the WT-like population falls. The slopes do not say which peak moves; against WT, the
+WT and L34K peaks contribute about equally (L34K towards WT at 53 of 100 residues, WT towards
+L34K at 57). Why is open; a further state in fast exchange with the major one, or simply a less
 stable fold with weaker hydrogen bonds, are possibilities. Some L34K peaks also weaken at the
 cold end more than in WT (height 278K/313K, L34K relative to WT: 159 0.14, 70 0.19, 60 0.28,
 132 0.35, 34 0.39), which may be a faster process near the mutation and the pocket.
@@ -744,6 +746,17 @@ cold end more than in WT (height 278K/313K, L34K relative to WT: 159 0.14, 70 0.
 Residue fits that stand out (|coefficient| > 12 ppb/K or positive > 3): WT 166 (-12.3,
 flagged), WT + mannose 3 (+20.1; weak peaks above 298K, now doubted there) and 38 (-14.5,
 flagged), L34K 63 (-13.7, flagged), and 68 (+3.4 to +3.6) in WT and WT + mannose alike.
+
+The construct is the lectin domain 1-160 followed by a 6-His tag (161-166). The peak labelled
+166 (about 8.22 / 125.43 ppm, the strongest in the spectrum) is the C-terminal His on its own,
+not the rest of the tag: its 15N is about 4 ppm above, and its 1H about 0.2 ppm below, the
+random-coil value of an internal His, as expected next to the free carboxylate. The internal
+tag His are unassigned. In the reviewed L34K hand list (`reviewed_pklists_01july2026/L34K.xpk`)
+entries 30 (156) and 143 (166) have the same position and height, so the transfer gave both
+confidence 0.5, putting 156 on the C-terminal peak and 166 on a weak neighbour (8.14 / 125.87).
+In the other three series 156 is a separate peak at about 8.49-8.51 / 127.0. L34K 156 needs
+confirmation from the 3D data. Neither label reached 0.9, so neither entered the confident
+analyses. The tracker did its job here: it flagged the shared label instead of choosing.
 
 ### 600 MHz apo L34K (500 uM, Dec 2026)
 
