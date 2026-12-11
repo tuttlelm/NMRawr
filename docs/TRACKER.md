@@ -533,6 +533,18 @@ seeing one spectrum alone):
   check does not fire: staying costs 6.0 (sharing), the best other path 38, and the hand path
   itself 13 even unshared. 91 (8.25 / 121.2 → 8.43 / 122.4) passes through the 4/90 peak and
   into 59's; the tracker leaves it behind with confidence 0 (flagged).
+  The bound end is confirmed by the 3D set on nAD + ABD1 (`nAD_ABD1/600`, CBCANH and
+  CBCACONH, plus 500 trHNCO and TOCSY-N; its HSQC lists sit nearest ratio 0.57, median 0.022
+  over 29 moving residues): 90 at 8.17-8.20 / 121.78-121.81, 91 at 8.44-8.45 / 122.26-122.43,
+  residue 4 separately at 8.31 / 121.79, as in the 0.57 hand list. 89-91 (Leu, Asp, Asp) have
+  near-identical CA/CB, so the walk rests on its ends: 89's i-1 is Glu 88 (56.95 / 30.44),
+  and Ala 92's i-1 CA (56.6) matches the 8.445 peak's own CA (56.1), not the 8.199 peak's
+  (54.6), so 90 and 91 are not swapped. The tracker's 0.99 link of 90 to 4's peak at the end
+  is therefore wrong; the hand list's 3.1 and 2.1 positions (identical, probably carried
+  forward) are not checked by the 3D. BMRB has free GCN4 tAD 1-134 only (27207) and the
+  bound GCN4 101-134 (18244), so nothing for 90 bound. The cnAD lists hold 91 at one
+  position at all three points (and 89/90 at 4.8 equal to Inf): carried forward, not a sign
+  that 91 stays in cnAD.
 
 Joining segments across the middle (tried on GCN4, Dec 2026, not adopted). Steps are small
 over points 0-4 (progress 0-0.18) and 6-8 (0.74-1) and large across point 5, so segments were

@@ -102,6 +102,18 @@ in the middle of a series and come back.
 4. **Fits**: binding curves, pH titrations (pKa), relaxation (T1/T2) and HDX-NMR fits, pairing
    for slow exchange.
 
+Later, not scheduled (owner, Dec 2026): analyses of 3D triple-resonance data (HNCACB/CBCANH,
+CBCACONH, HNCO, TOCSY/NOESY-HSQC). Current automatic assignment methods are not good enough
+for the owner's proteins (disordered, crowded): ARTINA, considered the best, did well on the
+easy parts and not on the hard ones (`nmrdata/ARTINA`), so it added little to manual
+assignment. The value is in the hard parts, so the aim is assisted checking and assignment
+there rather than a black box: strips at HSQC peak positions, picking per strip, sequential links
+(i / i-1 CA, CB, C) scored with residue-type likelihoods, a check of existing assignments
+(does each residue's i-1 match its neighbour's i, as for nAD 89-92 in `docs/TRACKER.md`), and
+candidate assignments with probabilities for the owner to confirm. 3D-confirmed positions at a
+titration's end point can then anchor the tracker. The 3D reader already reads `.nv` 3Ds
+(nAD + ABD1 CBCANH/CBCACONH: 48 x 128 x 816).
+
 ## Phase 0 status
 
 Done: `peaks` (with renumbering), `nomenclature`, `sequence`, `io` (`.xpk`, Sparky), `compare`,
