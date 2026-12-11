@@ -726,18 +726,20 @@ The two states interconvert, slowly on the chemical-shift timescale:
 
 The earlier reading here (fast exchange with a WT-like conformation whose population rises on
 heating) was wrong on both counts: the exchange is slow and the WT-like population falls on
-heating. Fast exchange would also give the opposite sign: an averaged peak at
-p_major x major + p_minor x minor moves by dp_minor/dT x (minor - major), about -3.6 ppb/K per
-ppm with p_minor 16% to 3.6% over 35 K, while the excess coefficient of the apo L34K peaks
-follows the shift towards the WT-like state with +1.7 ppb/K per ppm (r = +0.38, 111 residues;
-0.50 earlier with the excess over WT alone). In slow exchange the population change
-alters heights, not positions, so the excess coefficient belongs to the major L34K
-conformation itself: its peaks move towards the WT-like positions on heating while the WT-like
-population falls. Why is open; a further state in fast exchange with the major one, or simply
-a less stable fold with weaker hydrogen bonds, are possibilities. Some major peaks also weaken
-at the cold end beyond the other series (intensity 278K/313K against WT and L34K + mannose:
-159, 70 0.14; 3 0.21; 60 0.25; 34 0.27; 45 0.28; 132 0.29), which may be a faster process near
-the mutation and the pocket.
+heating. Fast exchange would also give the opposite sign. If an averaged peak sat at
+p_major x major + p_minor x minor with p_minor falling from 16% to 3.6% over 35 K, then for a
+pair of states, dTcoeff (second minus first) against the 1H shift difference (second minus
+first) would rise by about +3.6 ppb/K per ppm. Compared pair by pair (single effects; no
+averaging of apo and bound series), it falls instead: L34K major -> L34K minor -2.35 ppb/K per
+ppm (r = -0.45, 50 residues), L34K -> L34K + mannose -1.71 (r = -0.37, 108). An earlier version
+used L34K against the mean of the other three series (+1.7, r = +0.38) and L34K against WT
+alone (r = 0.50), with the same conclusion. In slow exchange the population change alters
+heights, not positions, so the different coefficients belong to the major L34K conformation
+itself: its peaks move towards the WT-like positions on heating while the WT-like population
+falls. Why is open; a further state in fast exchange with the major one, or simply a less
+stable fold with weaker hydrogen bonds, are possibilities. Some L34K peaks also weaken at the
+cold end more than in WT (height 278K/313K, L34K relative to WT: 159 0.14, 70 0.19, 60 0.28,
+132 0.35, 34 0.39), which may be a faster process near the mutation and the pocket.
 
 Residue fits that stand out (|coefficient| > 12 ppb/K or positive > 3): WT 166 (-12.3,
 flagged), WT + mannose 3 (+20.1; weak peaks above 298K, now doubted there) and 38 (-14.5,

@@ -102,6 +102,34 @@ in the middle of a series and come back.
 4. **Fits**: binding curves, pH titrations (pKa), relaxation (T1/T2) and HDX-NMR fits, pairing
    for slow exchange.
 
+   **Curvature and more than two states** (owner, Dec 2026). Use curvature, not only slopes,
+   in temperature and binding series alike:
+
+   - **Per-residue models with selection.** Fit straight line, curve and two-state sigmoid on
+     linear baselines (midpoint Tm or K, dH, d-delta) to each residue, and choose between
+     them with an information criterion.
+   - **Shared midpoints.** Fit groups of residues with one midpoint and compare with separate
+     fits. Residues sharing a midpoint report one cooperative process; separate groups point
+     to more than two states. Shared fits can place a midpoint just outside the measured
+     range, which single residues cannot.
+   - **Path curvature in the 1H-15N plane.** A track that changes direction partway shows two
+     processes with different shift directions. The tracker already reports curvature and
+     departure from the shared progress.
+   - **Binding.** The same shows as titration curves unlike single-site binding, residue groups
+     with different midpoints, and bent paths.
+   - **Slow exchange.** Populations come from minor-peak heights (as for apo FimH L34K, where
+     K = 1 would fall near 250K).
+   - **Temperature scale first.** Every Oct 2026 FimH series shares a bend of about
+     -0.025 ppb/K^2 (about 8 ppb at mid-range over 278-313K), most likely from the temperature
+     scale or the linear water-reference formula. Remove it, or better, calibrate the sample
+     temperature (methanol or ethylene glycol) at the set points, before interpreting
+     curvature or midpoints. After subtracting it, 20-32% of residues still curve by more than
+     5 ppb, well above the 0.3-0.4 ppb repeat precision.
+   - **r2 is not a curvature measure.** It mostly reflects slope size (FimH L34K + Man: r2 <
+     0.98 for 87% of residues with abs(Tcoeff) < 2 ppb/K, none above 4).
+   - **Leads from cubic fits (8 points, so leads only).** Residue 31 inflects at 306-310K in WT,
+     WT + Man and L34K; pocket-loop residues 130-136 inflect near 296-299K in WT and WT + Man.
+
 Later, not scheduled (owner, Dec 2026): analyses of 3D triple-resonance data (HNCACB/CBCANH,
 CBCACONH, HNCO, TOCSY/NOESY-HSQC). Current automatic assignment methods are not good enough
 for the owner's proteins (disordered, crowded): ARTINA, considered the best, did well on the
