@@ -81,10 +81,11 @@ own neighbouring points. A straight line through the whole series is not assumed
   prediction is less certain, and its search radius and confidence take that into account
   (the uncertainty grows with the distance in `g` to the nearest linked points).
 
-Positions are modelled as true shifts and folded into each spectrum's window when predicting
-(`nmrtools.folding`), so a peak that moves across the window edge is followed, and series
-whose spectra have different windows work. Linking a picked peak to an assigned track sets its
-fold.
+Positions are kept in each track's own frame: true shifts where the seed's fold is known.
+Peaks are compared at the image the prediction's fold gives, or across the window edge at an
+extra cost (`nmrtools.folding`). So a peak that moves across the window edge is followed, and
+the spectra of a series may have different spectral widths. Linking a picked peak to a track
+whose fold is known sets the peak's fold. See "Folding and spectral widths" under "Status".
 
 ## Algorithm
 
@@ -345,9 +346,76 @@ the binding fit in phase 4).
 Built: seeds (assigned list or picked peaks of the reference), shared progress, local
 prediction, per-point optimal assignment with gaps and shared peaks, re-picking near
 predictions and placeholders (with spectra), fixed links, confidence, peak-table output.
-Not yet: new tracks from leftover peaks (step 9), flagging tracks that are mostly placeholders
-(an assignment-free run seeds a track from every picked peak, noise included), true-shift modelling across different window edges (the
-series must share one spectral width; edges may differ slightly).
+Leftover peaks now form their own unlabelled tracks (step 9; see "Exchange regimes").
+
+Not yet:
+
+- Tracks made up mostly of placeholders are not flagged. An assignment-free run seeds a track
+  from every picked peak, noise included.
+
+**Folding and spectral widths** (Dec 2026; the owner: a limitation to fix, not a design choice).
+The tracker used to refuse a series whose spectra have different spectral widths. A folded peak
+appears at a different place in each width, and positions were compared as seen. It also could
+not follow a peak across the window edge.
+
+- **Frames.** Each track keeps its positions in its own frame. Assigned seeds, and seeds with a
+  fold set, keep their true shifts; before, they were folded into the reference window. A peak
+  is compared with a prediction at the image the prediction's own fold gives (`_link_costs`).
+  It may instead be taken at its nearest image across the window edge, for `edge_cost` (4)
+  more, when that is cheaper: the true shift crossed the edge.
+- **Unassigned seeds.** Their fold cannot be told from spectra of one width, and need not be,
+  since every image fits alike there. In a mixed series it is inferred at the nearest point
+  of another width (`_infer_seed_folds`).
+  - All seeds are paired with that point's peaks at their best fold, within 3 times the
+    median nearest-peak distance between the two points.
+  - A fold is inferred where only one fold reaches a peak.
+  - A non-zero fold is inferred only where a chance match is unlikely (below 1%).
+  - Otherwise the fold is left unknown (`fold` NA in `tracks`). Those tracks' links at points
+    of another width are capped at `fold_doubt` (0.5), then carried outward.
+- **Output.**
+  - The links table gives positions as seen in each spectrum (the prediction too), plus
+    `fold_x` where the track's fold is known.
+  - `fold_rel` is the fold relative to the track's at the reference, at points with the
+    reference's width. It is filled for every track, so a crossing of the window edge shows
+    even without assignments. As by hand, a crossing tells the change of fold, not the fold;
+    that needs an assignment or another width.
+  - `fold` in the tracks table is the seed's true fold at the reference. Before this, an
+    assigned seed showed 0 there whatever its fold.
+  - `peak_table` gives true shifts with `fold_x`, `sw_x` and `top_x` set. Before, it gave
+    folded assigned peaks at their seen position, which a peak table reads as a true shift.
+- **Unchanged series.** On single-width series the links are identical to before for:
+  - FimH from the 298K hand list;
+  - ABD1 + cAD, which has eight links with folds;
+  - cnAD + ABD1 with anchors.
+
+  Two runs that do not settle moved slightly, through peaks at the window edges:
+  - FimH assignment-free: 111 of 1827 links differ; 96.9% agree with the hand lists against
+    96.7% before.
+  - cnAD + ABD1 without anchors: 71 and 97 swap branches after sharing a peak. The end point
+    agrees at 43 of 58 against 44, and both residues are now flagged (confidence 0) where
+    before 97 was flagged and 71 was confident and right.
+
+  cnAD's 24 ppm window has assigned residues just outside it, which the old frames could not
+  carry across an edge. One near 82 ppm is folded twice and appears at either edge depending on
+  a few tenths of a ppm.
+- **Real mixed series** (Ubc6 180X WT, May 2025: 288K, 298K, 298K with a 44 ppm window against
+  36 ppm, 308K; picked at 8 x noise).
+  - From Karen's 298K list: 135 of the 136 assigned tracks with a peak in both 298K spectra
+    land on the same peak (median 1.7 ppb). Residue 9 takes a neighbour 0.2 ppm away in 15N,
+    flagged (0.31).
+  - Assignment-free: 208 of the 370 seeds get fold 0 and agree between the two 298K spectra at
+    203 of 208. No folds are inferred; this sample has none. The chance of a match a width away
+    is 5% here, so a folded seed would be left unknown rather than inferred. The rest are mostly
+    noise picks with no partner.
+- **Tests.** All synthetic. They use a peak at 101 ppm, which is folded in a 34 ppm window and
+  not in a 40 ppm one.
+  - Assigned and unassigned seeds across a change of width. The 40 ppm point repeats the
+    reference condition, as a "wide" HSQC does.
+  - A fold left unknown, and doubted, where the other width has no peak.
+  - A fold not inferred where the other width is three points away and a chance match is
+    likely.
+  - A peak crossing the window edge, with and without assignments (`fold_rel` shows the
+    crossing in both).
 
 Changes from the design, found on the FimH and ABD1 + cAD series:
 

@@ -217,8 +217,9 @@ Done: `spectrum` (`Spectrum`, `Axis`), `io.nmrview` (`.nv` and `.par`), `io.spec
     (`fold_x`, NA when unknown). `ppm_x` is the true shift when the fold is set or the peak is
     assigned. Folds are set by hand (`set_folds`, also one value for a whole list), from a
     full-width list of the same sample when one exists (`folds_from_reference`; not routine),
-    or for assigned peaks from the window (`fill_folds`). The tracker will set them when it
-    carries assignments onto picked peaks.
+    or for assigned peaks from the window (`fill_folds`). The tracker sets them on the peaks
+    of tracks whose fold is known (assigned seeds, or folds inferred where the series mixes
+    spectral widths; `docs/TRACKER.md`, "Folding and spectral widths").
   - CSD and nearest-distance comparisons warn (`check_windows`) when the lists have different
     windows and peaks of unknown fold, or when true shifts of one list lie outside the window of
     a list with unknown folds.

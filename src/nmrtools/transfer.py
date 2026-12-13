@@ -174,8 +174,8 @@ def transfer_assignments(
     offset = np.zeros(2)
     for _ in range(6):
         expected = np.c_[ex_h, ex_x / scale] + offset
-        cost, rows, _chi = _assignment_costs(expected, sp * factor, pts, gap, resolution,
-                                             max_cluster, share_cost)  # fmt: skip
+        cost, rows, _chi, _shift = _assignment_costs(expected, sp * factor, pts, gap, resolution,
+                                                     max_cluster, share_cost)  # fmt: skip
         choice, total = _solve(cost, m)
         conf = _min_marginals(cost, choice, total, m)
         if not (fit_offset or auto):

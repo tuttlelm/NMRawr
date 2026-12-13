@@ -13,6 +13,7 @@ from scipy.spatial import cKDTree
 
 from nmrtools import io
 from nmrtools import peaks as pk
+from nmrtools.folding import fold_shift
 from nmrtools.picking import pick_peaks
 from nmrtools.spectrum import Axis, Spectrum
 from nmrtools.tracking import (
@@ -380,17 +381,153 @@ def test_nhd_isotopomers_are_told_apart_from_nh2_pairs():
     assert not res.links.loc[res.links["label"] != "14.HN", "nhd"].any()
 
 
-def test_window_must_match():
+def test_bad_reference_or_progress():
     rng = np.random.default_rng(5)
     starts, moves = _grid(5, rng)
     table, truth = _series(starts, moves)
-    table["sw_x"] = np.where(table["sample"] == "p3", 30.0, 38.0)
-    with pytest.raises(ValueError, match="spectral widths"):
-        track_series(table, SAMPLES, "p0")
     with pytest.raises(ValueError, match="reference"):
-        track_series(table.assign(sw_x=38.0), SAMPLES, "nope")
+        track_series(table, SAMPLES, "nope")
     with pytest.raises(ValueError, match="progress values"):
-        track_series(table.assign(sw_x=38.0), SAMPLES, "p0", progress=[0, 1])
+        track_series(table, SAMPLES, "p0", progress=[0, 1])
+
+
+# --- folding: windows and spectral widths that differ between points ---------------------------
+
+
+def _folded(table, sw, top=137.0):
+    """The series as seen: each sample's window is ``(top - sw[s], top]``; true 15N shifts
+    outside it are folded in (``fold_x`` unknown, as for picked peaks)."""
+    out = table.copy()
+    w = out["sample"].map(sw).astype(float)
+    out["sw_x"], out["top_x"] = w, top
+    out["ppm_x"] = fold_shift(out["ppm_x"].to_numpy(), top, w.to_numpy())[0]
+    return out
+
+
+def _with_folded_track(seed):
+    """A series whose track 0 lies near 101 ppm (outside a 34 ppm window topped at 137, inside
+    a 40 ppm one)."""
+    rng = np.random.default_rng(seed)
+    starts, moves = _grid(20, rng)
+    starts[0], moves[0] = (8.30, 101.0), (0.02, 0.4)
+    return starts, moves
+
+
+# p1 repeats p0's conditions with a wider window (as a "wide" HSQC next to a normal one)
+G_REPEAT = np.array([0.0, 0.0, 0.2, 0.38, 0.69, 0.87, 1.0])
+MIXED = {s: (40.0 if s == "p1" else 34.0) for s in SAMPLES}
+
+
+def test_mixed_widths_assigned_seeds():
+    starts, moves = _with_folded_track(11)
+    true, truth = _series(starts, moves, g=G_REPEAT)
+    seeds = _seeds(true, truth)  # assigned: true shifts
+    res = track_series(_folded(true, MIXED), SAMPLES, "p0", seeds=seeds, progress=G_REPEAT)
+    assert _accuracy(res, truth) == 1.0
+    t0 = res.links[res.links["track"] == 0].set_index("sample")
+    # 101 ppm is seen at 135 in the 34 ppm windows (true = seen - 34), unfolded in the 40 ppm one
+    assert t0.loc["p0", "ppm_x"] == pytest.approx(135.0, abs=0.01)
+    assert t0.loc["p1", "ppm_x"] == pytest.approx(101.0, abs=0.01)
+    assert t0.loc["p0", "fold_x"] == -1 and t0.loc["p1", "fold_x"] == 0
+    assert (res.links.loc[res.links["track"] != 0, "fold_x"] == 0).all()
+    # relative to the reference's fold, at the points with the reference's width only
+    assert pd.isna(t0.loc["p1", "fold_rel"])
+    assert (t0.drop(index="p1")["fold_rel"] == 0).all()
+    out = res.peak_table().set_index(["sample", "label"])
+    assert out.loc[("p0", "1.HN"), "ppm_x"] == pytest.approx(101.0, abs=0.01)
+    assert out.loc[("p0", "1.HN"), "fold_x"] == -1
+    assert out.loc[("p4", "1.HN"), "ppm_x"] == pytest.approx(101.0 + 0.4 * G_REPEAT[4], abs=0.01)
+    assert (res.tracks["fold_source"] == "given").all()
+    folds = res.tracks.set_index("track")["fold"]  # the true fold at the reference
+    assert folds[0] == -1 and (folds.drop(index=0) == 0).all()
+
+
+def test_mixed_widths_folds_of_unassigned_seeds_inferred():
+    starts, moves = _with_folded_track(11)
+    true, truth = _series(starts, moves, g=G_REPEAT)
+    res = track_series(_folded(true, MIXED), SAMPLES, "p0", progress=G_REPEAT)  # picked seeds
+    assert _accuracy(_by_seed(res, truth), truth) == 1.0
+    tr = res.tracks.set_index("track")
+    first = _by_seed(res, truth).tracks.set_index("track")
+    assert (first["fold_source"] == "inferred").all()
+    k0 = _track_of(res, truth, 0)
+    assert tr.loc[k0, "fold"] == -1
+    assert (tr.drop(index=k0)["fold"] == 0).all()
+    out = res.peak_table()
+    row = out[(out["sample"] == "p0") & (out["track"] == k0)]
+    assert row["ppm_x"].iloc[0] == pytest.approx(101.0, abs=0.01)
+
+
+def test_fold_left_unknown_where_the_other_width_cannot_tell():
+    starts, moves = _with_folded_track(11)
+    true, truth = _series(starts, moves, g=G_REPEAT, drop={(0, 1)})
+    sw = {s: (40.0 if s in ("p1", "p5") else 34.0) for s in SAMPLES}
+    res = track_series(_folded(true, sw), SAMPLES, "p0", progress=G_REPEAT)
+    k0 = _track_of(res, truth, 0)
+    tr = res.tracks.set_index("track")
+    assert pd.isna(tr.loc[k0, "fold"]) and tr.loc[k0, "fold_source"] == ""
+    lk = res.links[(res.links["track"] == k0) & (res.links["point"] == 5)]
+    assert (lk["confidence"].fillna(0) <= 0.5).all()
+    assert lk["fold_x"].isna().all()
+    # the others are told apart at p1 and are not doubted for folding
+    others = res.links[(res.links["track"] != k0) & (res.links["point"] == 5)]
+    assert (others["confidence"] > 0.9).all()
+
+
+def test_folded_seed_not_inferred_where_a_chance_match_is_likely():
+    # the other width is three points away: peaks have moved, the match distance is wide, and a
+    # peak a width away could be there by chance, so the folded seed's fold stays unknown
+    starts, moves = _with_folded_track(11)
+    true, truth = _series(starts, moves)
+    sw = {s: (40.0 if s == "p3" else 34.0) for s in SAMPLES}
+    res = track_series(_folded(true, sw), SAMPLES, "p0")
+    k0 = _track_of(res, truth, 0)
+    tr = res.tracks.set_index("track")
+    assert pd.isna(tr.loc[k0, "fold"])
+    lk = res.links[(res.links["track"] == k0) & (res.links["point"] == 3)]
+    assert (lk["confidence"].fillna(0) <= 0.5).all()
+
+
+def test_track_crossing_the_window_edge():
+    rng = np.random.default_rng(12)
+    starts, moves = _grid(20, rng)
+    starts[0], moves[0] = (8.30, 103.4), (0.02, -0.8)  # crosses 103 between p2 and p3
+    true, truth = _series(starts, moves)
+    seen = _folded(true, {s: 34.0 for s in SAMPLES})
+    assert seen.loc[seen["sample"] == "p6", "ppm_x"].max() > 136
+    res = track_series(seen, SAMPLES, "p0", seeds=_seeds(true, truth))
+    assert _accuracy(res, truth) == 1.0
+    crossing = [0, 0, 0, -1, -1, -1, -1]
+    assert list(res.links.loc[res.links["track"] == 0, "fold_x"]) == crossing
+    assert list(res.links.loc[res.links["track"] == 0, "fold_rel"]) == crossing
+    res = track_series(seen, SAMPLES, "p0")
+    assert _accuracy(_by_seed(res, truth), truth) == 1.0
+    # without assignments the fold is not known, but the crossing is
+    lk = res.links[res.links["track"] == _track_of(res, truth, 0)]
+    assert lk["fold_x"].isna().all()
+    assert list(lk["fold_rel"]) == crossing
+    others = res.links[res.links["track"] != _track_of(res, truth, 0)]
+    assert (others["fold_rel"].dropna() == 0).all()
+
+
+def _track_of(res, truth, k):
+    """The track seeded from true track ``k``'s peak at the reference (assignment-free runs)."""
+    p0 = truth[(k, 0)]
+    row = res.links[(res.links["point"] == 0) & (res.links["peak"] == p0)
+                    & (res.links["source"] != "leftover")]  # fmt: skip
+    return int(row["track"].iloc[0])
+
+
+def _by_seed(res, truth):
+    """``res`` with its seeded tracks renumbered by the true track of their seed (for
+    `_accuracy`); leftover tracks dropped."""
+    k_of = {_track_of(res, truth, k): k for k in {k for k, _ in truth}}
+    links = res.links[res.links["track"].isin(k_of)].copy()
+    links["track"] = links["track"].map(k_of)
+    tracks = res.tracks[res.tracks["track"].isin(k_of)].copy()
+    tracks["track"] = tracks["track"].map(k_of)
+    return type(res)(res.samples, res.progress, links, tracks, res.sigma, res.scale_x,
+                     res.iterations, res.resolution, res.windows)
 
 
 # --- with spectra: re-picking and placeholders ---------------------------------------------------
