@@ -165,7 +165,7 @@ them. All 11 STAR files found under `/data/tuttle/nmrdata` read, and every list 
 sequence (no conflicts in `check_numbering`). Writing STAR/NEF is left for later.
 
 Not yet done: porting the newer HDX-NMR and relaxation notebooks (listed in "Sources"), which
-belong to phase 4.
+belong to phase 4 (HDX-NMR: design and status in "HDX-NMR (phase 4)").
 
 ## Phase 1 status
 
@@ -253,6 +253,161 @@ Done: `spectrum` (`Spectrum`, `Axis`), `io.nmrview` (`.nv` and `.par`), `io.spec
 
 Next: possibly recognising t1-noise ridges instead of excluding bands by hand; then the tracker.
 
+## HDX-NMR (phase 4)
+
+Design agreed with the owner (Dec 2026) on the first use case, the FimH Oct 2026 data
+(`/data/tuttle/nmrdata/FimH/HDX_NMR/Oct2026_600MHz`). The analysis follows the generalised
+Linderstrom-Lang (GLL) model for exchange in H2O/D2O mixtures (Amide Hydrogen-Deuterium
+Exchange in Isotopically Mixed Water, ACS Phys. Chem. Au, doi 10.1021/acsphyschemau.5c00127). In
+that model one experiment in a mixture gives both protection factors and fractionation factors.
+Data, sample conditions and results of that analysis are in its own notes,
+`Oct2026_600MHz/claude_analysis/README.md`; this section keeps what bears on nmrtools.
+
+**Processing lessons** (to carry into processing advice or checks):
+- **Phase on the D2O series, not the H2O reference.** Measured per peak on the sum of the
+  first 10 D2O spectra; the old phases were off by 4-23 deg (at 15 deg heights are 3.4 % low
+  and a quarter of the dispersive signal leaks onto neighbours), and references can phase
+  6-9 deg differently from their series.
+- **No 15N baseline correction (`POLY -auto`) for intensity series.** It left dips of up to
+  1.8 x noise beside strong peaks and coupled residues, because the correction in a column
+  depended on other peaks decaying at their own rates. A 1H `POLY` is harmless.
+- **No 15N linear prediction for intensity series.** It changes I/I_ref by -1 to -4 % (most for
+  weak peaks), with 5-7 % scatter.
+
+**Times.** Each spectrum's time is the midpoint of its acquisition, from the audit trail
+(`started at` and the end of `zg`), relative to t0. The notebooks read acqus line 7, written
+when the acquisition ends: rates are unchanged, but the amplitude at t = 0 is overestimated by
+e^(k dt) (1.45 x at 0.15 /min), and it enters phi.
+- An expno with an empty audit trail gets its acqus `DATE` (start of the recorded scans) plus
+  the series' median start-to-midpoint time, and is flagged.
+- Without a recorded mixing time, t0 can be set as a lead before expno 2's zg start
+  (`t0_lead`).
+- Audit trails can say "acquisition aborted" at the end of a full-length run; check the data
+  before dropping such an expno.
+
+**Intensities.**
+- **Positions:** the list moved by its median offset and re-centred on the H2O reference, then
+  on the sum of the first D2O spectra after applying that series' own offset from the
+  reference (D2O spectra sat +0.009 to +0.019 ppm 1H from it). Without the offset, peaks whose
+  maximum fell on the search window's edge kept the reference position and were measured on
+  their flank, at a third of their height.
+- **Labels:** unlabelled list peaks and duplicated labels are left out with a warning (the
+  "Overlapped peaks and duplicated labels" policy); they can still enter the deconvolution as
+  unassigned components.
+- **Heights:** at the re-centred positions, with noise per spectrum (`picking.estimate_noise`),
+  not the notebooks' 2 x mean of negative intensities.
+- **Position drift:** checked by default. Spectra are summed in chunks of 25 expnos and the
+  strong isolated peaks re-centred; the median shift against the early sum is the series'
+  shared drift. When it passes 0.1 linewidth in either dimension, positions follow it
+  (interpolated per expno, rounded so that deconvolution plans can be reused). One shared
+  shift, not per peak: re-centring each peak in each spectrum follows the noise once the peak
+  has decayed and pushes late heights up. In the FimH data only one of eight series needed it;
+  a referencing drift of 0.15 width had made slow residues look like slow decays.
+- **Internal standards:** strong, unoverlapped residues that do not exchange over the series
+  (last 10 / first 10 > 0.9). They set the scale of late blocks after sample swaps (2-5 %) and
+  the early-D2O / H2O-reference ratio used to judge flat traces.
+- **Solvent:** D2O lowers intensities relative to H2O by residue (0.70-0.84 on average, IQR
+  about 0.87-1.05 around that); the reference scale and the standards absorb the average only.
+- **Overlap:** hand-made overlap lists and a distance cut each miss real overlaps (on FimH,
+  14 of 25 and 12 of 28 pairs in common). The measure is crosstalk, the neighbours'
+  contribution at a peak's position relative to its own amplitude, through the series and over
+  every picked peak, not only listed ones. It is asymmetric: a weak peak beside a strong one is
+  affected, not the other way round.
+- **Deconvolution** (first version, `claude_analysis/deconv.py`, to move into the library):
+  - Lineshapes per dimension from the acquisition (points, spectral width), the processing
+    window and a decay exp(-r2 t - (g t)^2) fitted to the median profile of isolated peaks,
+    per series from the sum of its first 10 spectra. The 1H lines are partly Gaussian; an
+    exponential alone gives too heavy tails. Shape rms 0.014-0.022 of the height (1H),
+    0.007-0.011 (15N).
+  - Amplitudes of every listed peak and every component within 2 widths, at fixed positions,
+    plus a constant, by linear least squares on the points within 0.6 width of the components.
+    Unassigned peaks are picked in the reference and the early sum; near a listed peak not
+    re-centred, a picked peak must be more than 1 width away (it may be the listed peak,
+    displaced).
+  - Peaks closer than 0.1 width are one component (their amplitude is the sum); otherwise two
+    list peaks at one position make the system singular and chain neighbours into one group.
+  - Unresolvable: amplitudes anticorrelated below -0.8, a non-finite correlation, or closer
+    than 0.1 width; their summed amplitude is fitted and flagged.
+  - Errors scaled by the measured scatter of the standards (2.5-2.9 x, as expected from
+    zero-filling: 2 x in 1H, 4 x in 15N).
+  - Validated: amplitude = height for isolated peaks (0.98); residuals at noise (1.09 x); a
+    real peak copied 0.35-1 width from another changes the other's amplitude by -0.02 to
+    +0.01 of its own; synthetic pairs recovered down to 0.35 width. Heights and deconvolution
+    agree where both give a rate (median log10 ratio 0.005-0.008); several height "rates" were
+    a neighbour's tail.
+  - Not yet: positions per spectrum or from the tracker for peaks absent from the early sum;
+    per-peak 1H widths.
+
+**Models.** Each residue is fitted to I(t) = a exp(-k t) + c, weighted by the per-spectrum
+noise, and compared with a constant (F-test, as in the notebooks). Intrinsic rates come from
+`nmrtools.kint`: k_int,mix = kforw + kback and K_back = kback / kforw.
+- **100 % D2O:** c is fixed from x (about 0.8 % for an unprotected amide at x 0.99), and
+  P = k_int / k_obs (Linderstrom-Lang).
+- **Mixtures:** c is free.
+  - phi = (a / c) (1 - x) / x;
+  - delta = K_back (a / c) - 1 = K_back phi x / (1 - x) - 1 (the paper's delta = K_back phi - 1
+    holds at x = 0.5 only);
+  - P from k_obs = (k_int,mix / P) (1 - K_back / (1 + K_back) * delta / (1 + delta));
+  - P' = P (1 + delta) and ddG_op = RT ln(1 + delta).
+- **Which residues give what:** a rate is resolved when k t_first <= 3 and k t_last >= 0.1 (as
+  in hxex's `fit_decay`). phi also needs the plateau reached (k t_last of about 3 or more).
+- **Classes the first analysis showed are needed:**
+  - *Flat traces have no rate.* A constant fits equally well with k -> 0 and k -> infinity, so
+    a trace without a significant decay (p >= 0.001) is classed by its level against the H2O
+    reference, scaled by the standards: near 1 slow; near 0 in D2O, or near the plateau in a
+    mixture, fast. Its k is not reported.
+  - *Unresolved fast phase.* A fitted i0 outside 0.75-1.33 of the reference-scaled full
+    intensity means a phase before the first spectrum: the rate is the slow phase's, and i0
+    and h give no phi.
+  - *Non-negative amplitude* (i0 >= 0), so a rising trace is not fitted as a decay.
+  - *Negative level:* a fitted constant below -3 standard errors is "unclear (negative
+    level)", not fast: the amplitude went to a neighbour or the position is wrong.
+- **Checks:** lnP from a mixture (GLL) against 100 % D2O (LL), with the paper's mean absolute
+  and mean signed relative deviations. A median offset can come from the mixture's pL
+  assumption (0.1 in pL moves lnP by 0.23) or from a real solvent effect.
+
+**Sample temperature.** In the FimH comparison, runs of the same proteins on one spectrometer,
+years apart at the same set temperature, were about 4 K apart; that alone changes k_int about
+2x. Peak positions can
+show it: per-residue position differences between runs (median removed) regressed on the
+residues' temperature coefficients give the temperature difference, independent of
+referencing. A library helper for this ("apparent temperature from peak positions", given
+temperature coefficients from a temperature series) is a candidate; the scripts are in
+`claude_analysis/checks/` (`pos_ph.py`, `t600_800.py`; `temperature_survey/tscale.py` for
+placing a spectrum on a series' scale, `ubc6.py` and `ube2w.py` for the assignment-free use).
+Absolute lnP needs calibrated temperatures. What the checks showed a helper needs:
+- **Confident links only.** Coefficients from a tracked series must leave out placeholders
+  and doubted links. One residue fitted through them (+19 ppb/K, where the other series give
+  -4.4) pulled an estimate from 5.3 K to 0.9 K.
+- **Robust regression with a leverage check,** for the same reason: a single extreme
+  coefficient dominates a least-squares slope.
+- **Pairs over placement.** Regressing two spectra's position differences on the slopes was
+  more precise (repeats within about 0.2 K) than placing each spectrum on the series' scale
+  separately (about +-1 K).
+- **Assignment-free mode:** a coarse grid for the global offset, then mutual nearest
+  neighbours, matched step by step along the reference series (5 K steps). Without the steps,
+  the global 1H shift against the lock (about +7 ppb/K) defeated the matching at the ends of
+  the series.
+- **Controls** from the reference series itself (spectra 5 and 10 K apart gave 4.9-5.1 and
+  10.1-10.3 K, r 0.98-0.99), to show the method resolves temperature on that protein.
+- **Stated limits.** A pattern that correlates weakly with the slopes (r about 0.4, where a
+  real step gives about 0.9) is a sample change, not a temperature. The coefficients carry the
+  reference spectrometer's temperature steps: two uncalibrated spectrometers' scales differed
+  by about 10 % over 35 K.
+
+**Status (Dec 2026):**
+- `nmrtools.kint` is ported from `hxex.kint`.
+- `nmrtools.hdx` gives the times (Bruker), the decay fits and the LL/GLL protection and
+  fractionation.
+- The FimH analysis (Oct 2026 and the 2023-24 runs) is in `Oct2026_600MHz/claude_analysis`
+  (`analyse_hdx.py`, `deconv.py`, `plot_hdx.py`, `compare_2023.py`; notes in its `README.md`).
+  Output names carry the ligand (`WT_Man`, `L34K_Man`), so they are not mistaken for apo
+  samples (owner, Dec 2026).
+
+Next: positions from the tracker for peaks absent from the early sum, then intensity extraction
+(re-centring, drift check, deconvolution, crosstalk) and the fits and classes in the library,
+with tests.
+
 ## Deliberate differences from the notebook code
 
 The notebooks are the reference the regression tests check against, not ground truth. Where
@@ -311,6 +466,11 @@ they are wrong or fragile, nmrtools does better; each difference is listed here 
     samples of one series. The temperature notebook's loop collects points across all reference
     series before each fit, so loading two series together (such as with and without mannose)
     would mix them into the second series' fits.
+14. **Intrinsic exchange rates are not rounded.** The HDX-NMR notebooks call
+    pacilab/hdx-rates-mixtures, which rounds rates to 1e-6 /s and factors to 0.01 (rates change
+    by up to about 2 %). `nmrtools.kint`, like `hxex.kint`, does not round; `tests/test_kint.py`
+    checks it against the pacilab output with the rounding removed
+    (`tests/golden/kint_reference.json`).
 
 ## Overlapped peaks and duplicated labels
 
@@ -358,6 +518,67 @@ every label lies outside the sequence, it raises `NumberingError` with the best 
 `force=True`. Conflicts at a numbering that fits best are reported as probable labelling errors.
 When a label's residue name differs from the sequence, the label's is kept unless
 `prefer_sequence=True`.
+
+## To do
+
+Candidates from the BARD1 IDR analyses (Dec 2026; scripts in
+`/data/tuttle/nmrdata/BARD1/claude_analysis/`). None is designed yet; each needs discussion
+first.
+
+- **Re-centring a hand list on picked maxima** (`recentred_lists/recentre.py`):
+  - one-to-one Hungarian matching of list peaks to picked maxima within a few points;
+  - a report of what moved and what was kept;
+  - deliberate placements (shoulders, carried-forward or placeholder peaks) must be left
+    unchanged and not merged.
+
+  The BARD1 script decides what to keep with the owner's label-confidence convention, which is
+  specific to the owner and must not go into nmrtools. The library version needs a general way to mark peaks
+  as fixed.
+- **Chaining transfers through a titration** (`124-270/idr124.py`): transfer the reference
+  assignments to the first point, then each point from the previous one, so that large total
+  shifts are followed in small steps. This overlaps with the tracker; decide whether it belongs
+  there or in `transfer`.
+- **Raw labels in `TransferResult.peak_table`:**
+  - The problem: `peak_table` writes `label_h_raw`/`label_x_raw` from the source. A source made
+    with `make_table` from a `label` column alone has empty raw labels, so the output peaks are
+    silently unlabelled. This happened with a BMRB table built by hand; `io/star.py` fills
+    `label_h_raw` and is not affected.
+  - Fix options: `make_table` fills `label_h_raw` from `label` when it is empty, or `peak_table`
+    falls back to `label`, or it raises. Add a test either way.
+
+Candidates from the FimH temperature checks (Dec 2026; scripts in
+`/data/tuttle/nmrdata/FimH/HDX_NMR/Oct2026_600MHz/claude_analysis/checks/`, notes in its
+`README_temperature.md`). None is designed yet; each needs discussion first.
+
+- **Reading confidence back from tracked lists.** `TrackResult.peak_table` writes each link's
+  confidence and source into the comment (`conf 0.30`, `placeholder (no peak found)`), and
+  nothing in the library reads them back. A script that reads the `.xpk` files with
+  `read_xpk` gets placeholders and doubted links as ordinary peaks. That happened in the
+  temperature checks: about 10 % of the labelled entries in the FimH 800 MHz lists are below
+  0.9, plus 5-21 placeholders per series. A reader option or a helper that restores
+  `confidence` and `source` columns, with confident-only as the documented default for
+  downstream fits, would prevent it.
+- **Bruker acquisition metadata as checks.** `nmrtools.hdx` already reads the audit trails.
+  The same pass could record, per expno:
+  - `TE`, and `TE_RAW` where present;
+  - `LOCKED` and `LOCKFLD`;
+  - VT gas flow from `vtc_pid_settings`.
+
+  It would warn when a series was recorded unlocked or `LOCKFLD` moves within it. In the FimH
+  data this would have flagged:
+  - two 2023 HDX runs recorded unlocked;
+  - a run whose field offset settled over its first 2.5 h, when it also drifted in ppm;
+  - the 600's calibration periods, which show as a fixed `TE` per period (298.0228, 298,
+    298.0143). That 600 records the set value through its calibration, not a reading; the
+    800 records a reading.
+- **Processing from raw data** (possible only; nmrtools reads processed spectra).
+  `temperature_survey/ube2w_proc.py` builds the `bruk2pipe` arguments from `acqus`/`acqu2s`
+  and sets phases per spectrum:
+  - 1H: the angle of the complex integral of the first t1 increment over 6-10.5 ppm;
+  - 15N: a grid on the thresholded 2D sum.
+
+  It phased all 27 UBE2W HSQCs (600 and 800) consistently. At most this becomes processing
+  advice next to the "phase on the D2O series" lesson, or a check of a user's phases.
 
 ## Open questions
 
@@ -437,7 +658,10 @@ Newest versions of the analyses, outside the repository:
   later changes in `/data/tuttle/nmrdata/FimH/10-24-20_15NLDK12_TempStudy/FimH_compare_peaks_Temperature.ipynb`
   (Oct 2026).
 - HDX-NMR: `/data/tuttle/nmrdata/HDX-NMR/Ube2D3/800_Mar2026/HDXNMR_Ube2D3_C85S_16mar2026.ipynb`,
-  `/data/tuttle/nmrdata/HDX-NMR/hUbi/HDXNMR_hUbi_16apr2026.ipynb`.
+  `/data/tuttle/nmrdata/HDX-NMR/hUbi/HDXNMR_hUbi_16apr2026.ipynb`; FimH
+  `/data/tuttle/nmrdata/FimH/HDX_NMR/hdxnmr_project_analysis.ipynb` (2023-24 runs). Intrinsic
+  rates: `hxex.kint` (`~/projects/hxex`), ported from pacilab/hdx-rates-mixtures (local copy
+  `/data/tuttle/nmrdata/HDX-NMR/hdx-rates-mixtures`, which the notebooks import).
 - Relaxation: `/data/tuttle/nmrdata/FimH/Pearl_T1_T2_CPMG/FimH_T1_T2_analysis.ipynb`,
   `/data/tuttle/nmrdata/analyze_nvj_rates.ipynb` (Jul 2025).
 - BMRB: `/data/tuttle/nmrdata/pybmrb/pybmrb_to_xpk.ipynb` (Aug 2026).
