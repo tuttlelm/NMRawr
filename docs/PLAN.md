@@ -20,8 +20,9 @@ in the middle of a series and come back.
   them as tables). This differs from hxex, which keeps pandas out of its core.
 - Research data stays out of the repository (it is public). Regression tests read it from
   `$NMRTOOLS_TESTDATA` (default `/data/tuttle/nmrdata`) and skip when it is absent.
-- GUI framework: not yet decided; leaning PySide6 with pyqtgraph for the spectrum overlay
-  (matching hxex), with `.xpk` round trips so NMRViewJ stays in the workflow. An NMRFx plugin was
+- GUI framework (owner, 14 Dec 2026): PySide6 (as hxex) with pyqtgraph for the spectrum
+  windows, as an optional `gui` extra; not added until the prototype starts. `.xpk` round
+  trips keep NMRViewJ in the workflow. Design: `docs/GUI.md`. An NMRFx plugin was
   set aside: NMRViewJ and NMRFx script in Jython (no numpy/scipy), so the tracker would have to be
   rewritten in Java.
 
@@ -97,8 +98,10 @@ in the middle of a series and come back.
    position, together they give the difference between two points (shift, ratio), and they
    can set a zoom area (in this or another panel). Rendering must stay fast with 8+ overlaid
    spectra at 40-60 levels each (whole-spectrum matplotlib overlay of 7 spectra: about 0.8 s,
-   too slow for live panning); the toolkit (likely Qt with a fast plotting library) is a
-   dependency decision to discuss before phase 3.
+   too slow for live panning); toolkit: PySide6 + pyqtgraph (owner, Dec 2026).
+   Design, decisions and open questions: `docs/GUI.md` (separate spectrum windows, 3D planes,
+   projections and strips, peak lists and tables, a peak inspector, sessions, and samples with
+   their conditions and shift lists, towards an NMR-STAR writer for BMRB deposition).
 4. **Fits**: binding curves, pH titrations (pKa), relaxation (T1/T2) and HDX-NMR fits, pairing
    for slow exchange.
 

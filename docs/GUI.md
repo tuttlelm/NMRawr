@@ -1,0 +1,580 @@
+# GUI design (phase 3)
+
+Draft for review before implementation (Dec 2026). Decisions already taken are in `PLAN.md`
+(phase 3, "Decisions"); this document proposes the design that follows from them. The owner's
+answers of 14 Dec 2026 are worked in and marked "(owner)". Open items are under "Questions for
+the owner". The rest is a proposal until the owner agrees. Nothing is to be built until the
+owner says to start (owner).
+
+## What it is for
+
+The first use is the tracker's review: you see a series overlaid, see the tracks, work
+through the links the tracker doubts, fix them by clicking, re-run the tracker with the fixes
+held, and write `.xpk` lists. The viewer under it must also serve the owner's usual way of
+looking at data (owner):
+- any number of separate spectrum windows, each with its own datasets (the same dataset can be
+  in several windows) and its own view;
+- 3D data as projections, chosen planes, or strips driven by a peak list.
+
+CSP/CSD and the fits come later ("Later").
+
+**Where it runs (owner):** locally on Windows, macOS and Linux, and sometimes over a remote
+desktop.
+
+## What already exists
+
+- Spectra: `.nv` (with `.par`), NMRPipe, Sparky `.ucsf` (`io.read_spectrum`), 2D and 3D,
+  read whole into memory (a 48 x 128 x 816 3D is 20 MB); noise (`picking.estimate_noise`);
+  picking with t1-ridge flags (`picking.pick_peaks`); the value at a position
+  (`picking.value_at`). Each axis has its spectrometer frequency, so differences can be given
+  in Hz.
+- Tracker (`tracking.track_series`): links with source, cluster, confidence (carried and per
+  link), predictions, folds, ridge and NHD flags; tracks with shift, curvature, departure from
+  the shared progress; fixed links (`fixed`: track, sample, peak) kept and given confidence 1;
+  `TrackResult.peak_table` for `.xpk` output with placeholders marked.
+- Static views: `plots.plot_track_overlay`, `plots.plot_track_region`, `plots.contour_levels`
+  (5 x noise up by 1.2 to each peak's top), `plots.series_colors`.
+
+Measured on the FimH temperature series (7 spectra, 256 x 900-940 points), Dec 2026, on the
+Linux workstation:
+
+| step | time |
+|---|---|
+| contour lines, all levels, one spectrum (contourpy) | 20-40 ms |
+| contour lines, all 7 spectra | 0.15-0.3 s (about 0.6 million vertices) |
+| matplotlib overlay of the 7 spectra, whole spectrum | about 0.8 s per redraw |
+| picking all 7 (5 x noise) | 0.55 s |
+| `track_series` with the 298K assigned list | 2.3 s (3.8 s with `starts=3`) |
+
+So computing contours is cheap. The 0.8 s goes on drawing them, so the plotting toolkit
+decides whether panning is live. Re-running the tracker after a fix takes a few seconds, so it
+can run in the background.
+
+## Principles
+
+Carried over from hxex's window (its audits found these the expensive things to get wrong) and
+from nmrtools' own rules:
+
+1. **The library stays free of Qt.** The GUI calls the same functions a notebook calls.
+   State the window keeps (the project, the decisions, the session) lives in modules without
+   Qt imports, so it can be tested without a display.
+2. **Decisions are data the library reads, not window state.** Every fix is a row in a
+   decisions table that `track_series` takes, so a notebook or the command line reproduces the
+   GUI's result from the same files.
+3. **The session file holds only the view** (windows, zooms, contour settings, selections),
+   never settings or decisions, as in hxex.
+4. **Peaks are named by sample and peak number, tracks by label** (or, for unlabelled tracks,
+   by their seed peak), never by row or by track number. Track numbers are output of one run
+   and can change on the next.
+5. **Never guess silently.** A fix the tracker cannot honour (a peak that is no longer there
+   after re-picking, two fixes that conflict) is shown, not dropped.
+6. **`.xpk` both ways**, so a list can go to NMRViewJ and come back.
+7. **Each dataset is read once.** Windows show views of the loaded datasets, so the same
+   dataset in three windows costs one copy.
+
+## Workflow (tracker review)
+
+1. **Open a series:** spectra in series order, with series values (temperature, pH,
+   concentrations) typed or taken from `.par` properties, and optional lists per point (hand
+   lists, assigned lists).
+2. **Pick** (threshold, water band to leave out), or use lists already picked.
+3. **Track:** choose the reference point and its seeds, the progress and the options ("Tracker
+   options").
+4. **Review:** go through the flagged links, lowest confidence first. For each: look,
+   then confirm, re-link, mark "no peak", place a peak by hand, or swap with another track.
+5. **Recalculate** (button) with the decisions held. Links the run changes are highlighted.
+   Whether it should also run on its own after each fix is left until the owner has used it
+   (owner).
+6. **Write** one `.xpk` per spectrum and a track summary table. Optionally send a list to
+   NMRViewJ, edit it there and read it back. Its labelled peaks become decisions, listed for
+   checking.
+
+## Windows
+
+```
+ Main window                                   Spectrum windows (any number, separate)
++--------------------------------------------+  +-----------------------------+
+| Datasets      | Flagged links              |  | FimH series, whole          |
+|  283K.nv      |  0.12  74.HN   308K  path  |  |  overlay of 7, tracks       |
+|  288K.nv      |  0.21  117.HN  308K  path  |  +-----------------------------+
+|  ...          |  0.30  9.HN    293K  weak  |  +-----------------------------+
+|  cbcanh.nv    |----------------------------|  | FimH zoom 8.0-8.5 / 118-123 |
+|               | Track 74.HN                |  +-----------------------------+
+|               |  points, shift and height  |  +-----------------------------+
+|               |  against progress          |  | CBCANH strips from 298K.xpk |
++--------------------------------------------+  +-----------------------------+
+ Crosshair readout (separate small window, editable)
+  black  8.231  120.45     red  8.247  120.71     d  0.016 ppm / 12.8 Hz   0.26 ppm / 21.1 Hz
+```
+
+- **Main window:**
+  - the loaded datasets, with series order and values;
+  - the flagged links (filters: point, reason, labelled or leftover tracks, reviewed or not);
+  - the selected track's points (peak, source, confidence, position, height, decisions) with
+    two small plots, shift against progress and height against progress (a wrong link usually
+    shows as a kink);
+  - all tracks as a sortable table (curvature, departure from progress, shift).
+- **Spectrum windows** (owner: any number, separate): each is a top-level window with its
+  own datasets, contour settings per dataset, colours and zoom. A dataset can be in several
+  windows with different views. A window can also be split or docked into another, but
+  separate windows are the default. Selecting a flagged link centres the windows that show its
+  spectra on it (optional per window).
+- **Contour settings** per dataset per window: lowest level, climb, number of levels, positive
+  and negative on or off, line weight, colour. The same settings can be set for all datasets of
+  a window at once. Series colours: blue cold to red hot, neighbours contrasting, or set per
+  dataset.
+
+### Axes across windows (owner)
+
+Zoom and contour levels are independent per window. The axes of chosen windows can be linked,
+so they zoom and pan together. Crosshair positions are shared through the nuclei
+("Crosshairs").
+
+### 3D views (owner)
+
+A spectrum window shows a 2D view of each of its datasets. For a 3D dataset the view is one
+of:
+- **a plane:** the dimension across the plane is chosen, and the plane is stepped through
+  (keys or slider, position shown in ppm). Contours are computed per plane on demand and kept.
+- **a projection:** maximum (or sum) along a chosen dimension, computed once.
+- **strips from a peak list:** for each peak of a list (for example an HSQC list), the plane
+  at the peak's shift in one dimension, cut to a narrow window around its shift in another
+  (for an HNCACB: the 13C-1H plane at the peak's 15N, around its 1H). The strips are placed
+  side by side, in list order or sequence order, labelled, and scrolled. A horizontal crosshair
+  runs across all strips, for matching CA and CB between residues. Expected shifts can be drawn
+  as lines in each strip (CA solid, CB dashed, residue i-1 dotted), from an assigned list or a
+  BMRB entry, as in the BARD1 figure
+  (`nmrdata/BARD1/claude_analysis/labels_151-154/plot_151_154.py`: HNCACB strips at candidate
+  positions with the apo shifts from BMRB 51523). Strips are a viewer feature for 3D assignment
+  data and do not depend on the tracker. The later assisted-assignment work builds on them
+  (PLAN.md, "Later, not scheduled").
+
+Datasets whose dimensions match can overlay in one window (an HSQC over a 3D's 1H-15N
+projection).
+
+### Mouse and keys (owner)
+
+Names in the window (key layouts, modes, menus) do not refer to other programs (owner).
+
+- **Two modes:** cursor mode, where clicks place crosshairs, and selection
+  mode, where left click acts on peaks (select, re-link a track to a peak, open a peak's
+  menu). A key and a toolbar button switch between them.
+- **Keys in a spectrum window:**
+
+  | key | action |
+  |---|---|
+  | `+` / `-` | zoom in / out |
+  | `f` | full spectrum |
+  | `e` | expand to the box between the red and black crosshairs |
+  | arrow keys | pan the zoomed spectrum |
+  | Ctrl + up / down | contour levels up (towards the peak tops) or down (into the noise), one level step at a time |
+  | up / down, in a 3D plane view | step through planes (owner) |
+  | Shift + up / down, in a 3D plane view | pan up and down (where the plain keys step planes) |
+  | Page Up / Page Down | step through planes, as well (Shift: 10 planes; Fn + up / down on a Mac laptop) |
+  | numeric keypad 8, 2, 4, 6 | pan, where there is a keypad |
+
+  Decided with the owner (14 Dec 2026):
+  - **Key map in the settings.** Every key can be changed, and two layouts come with it:
+    "Set 1" (above: up / down step planes in a 3D plane view) and "Set 2" (arrow keys always
+    pan; Page Up / Page Down step planes). Set 1 is the default; the owner's muscle memory is
+    the reason, and the owner is the main user.
+  - **Buttons** on each spectrum window's toolbar do the same: zoom in and out, full, expand to
+    the crosshair box, previous and next plane, contour levels up and down.
+  - **Mouse and trackpad:** scrolling (two fingers on a trackpad) pans; Ctrl + scroll zooms
+    about the mouse; Shift + scroll steps planes.
+  - On macOS, Qt puts the Command key where these say Ctrl, so Ctrl + up / down becomes
+    Command + up / down there. That avoids macOS's own Control + up / down (Mission Control,
+    App Exposé).
+
+### Crosshairs (owner)
+
+- **Black crosshair: left click. Red crosshair: middle click.** Click and hold drags the
+  crosshair, starting from the mouse position (cursor mode).
+- Where there is no middle button (macOS trackpads, some mice), Option/Alt + left click
+  places the red crosshair (owner).
+- **Readout window:** each crosshair's position in ppm per dimension, the
+  difference between them in ppm and in Hz, the intensity at each and their ratio. Positions
+  can be typed in and the crosshairs move there. Hz uses the spectrometer frequency of the
+  dataset under the crosshair (it differs between 600 and 800 MHz datasets).
+- The two crosshairs together can set the zoom of this or another window.
+- **Shared by nucleus across windows (owner):** a crosshair placed in one window moves in
+  every window that has that nucleus, in the dimensions it has (a 1H-15N position moves the
+  1H line in a strip window and selects the 15N plane where planes follow the crosshair).
+
+### Tracks on the overlay
+
+As in `plot_track_overlay`: a line through each track's points, a dot per point in that
+point's colour, open where the confidence is below 0.5, the label at the first point;
+placeholders as hollow squares, clusters marked. Shown for all tracks in view, the selected
+track only, or the flagged ones. Hand lists can be shown alongside (crosses on a dashed line).
+Picked peaks as small marks (toggle), ridge-flagged ones dimmed.
+
+### Drawing
+
+Contour lines are computed once per dataset, view and level setting (contourpy, which matplotlib
+already depends on) and kept. Each dataset is drawn as one path per sign, so a window with 8
+spectra has about 16 drawn items however many levels they have. Panning and zooming then only
+move the view. Changing a dataset's levels recomputes that dataset only (20-40 ms on FimH), fast
+enough to follow a slider. Whether the toolkit draws about a million vertices fast enough to
+pan live is not measured yet; the prototype measures it ("Order of work").
+
+## Peak lists
+
+Proposal (14 Dec 2026). Peak lists are part of the viewer and need nothing from the tracker.
+
+**Reading.** Any list nmrtools reads: `.xpk`, Sparky, NMR-STAR and NEF peak lists, and BMRB
+or STAR assigned shifts turned into expected peaks (`io.read_peaklist`, `io.read_bmrb`,
+`io.hsqc_from_shifts`). A list is attached to a dataset (shown wherever that dataset is shown)
+or shown on its own over any dataset with the same nuclei. The `.xpk` dataset field is not used
+to pair a list with a spectrum (PLAN.md, titration check): the user chooses, and the window
+can suggest the dataset whose picked maxima the list fits best.
+
+**Showing.** Peaks as marks with labels (label, number, or none), per list: colour, mark size,
+labels on or off. Peaks of lists whose fold is unknown are drawn where they are seen.
+
+**Editing** (selection mode; each change can be undone):
+- pick in the zoomed region or the crosshair box (threshold in x noise), into a list;
+- add a peak at a crosshair; delete; move by dragging or re-centre on the nearest maximum;
+- edit label and comment (in the window or the peak table);
+- peaks marked as fixed are never moved by re-centring (the "re-centring a hand list" to-do
+  item in PLAN.md).
+
+**Writing.** `.xpk` and Sparky (writers exist); NMR-STAR and NEF later (PLAN.md). An edited list
+is saved under a new name by default; overwriting the original asks first and keeps a copy.
+For `.xpk`, an edited list keeps the fields of unchanged peaks as read (couplings, bounds, user
+fields, flags). `io.write_xpk` writes those with defaults now (library item 10).
+
+## Peak tables and the peak inspector
+
+Proposal (14 Dec 2026).
+
+**Peak table window**, one per list (any number open):
+- the columns of the peak table (`peaks.py`): number, label, shifts, widths, intensity, volume,
+  comment, flags (fold, ridge, placeholder, fixed), and for tracker output the track, source
+  and confidence;
+- sortable, filterable (text, label range, flags), and label and comment editable in place;
+- selection is shared with the spectrum windows: selecting rows marks those peaks, and
+  double-clicking one centres the windows showing that list on it; selecting a peak in a
+  spectrum window (selection mode) selects its row;
+- copy rows to the clipboard (tab separated, for a spreadsheet), and save the table as CSV.
+
+**Series table:** for a series or several lists, one row per label and a column per list
+(shift in 1H, shift in the heteronucleus, intensity, or combined shift change from a chosen
+list). It is the tracker's links as a table, and it works for hand lists too.
+
+**Peak inspector** (one panel, follows the selected peak):
+- the peak's fields, which list and dataset it belongs to, and its signal-to-noise;
+- slices through the peak in each dimension (the 1H row and the heteronucleus column), for
+  every spectrum shown in the window (series colours), with the Gaussian the picker fits, so
+  heights, widths and shoulders can be judged and compared through a series;
+- neighbours within a few line widths, and how much they contribute at the peak's position
+  (crosstalk, as in the HDX notes in PLAN.md);
+- for a peak on a track: its track, source, confidence, the reason for doubt and the other
+  candidates (library items 5 and 6);
+- for a 3D peak: a strip at its position.
+
+## Samples and conditions
+
+Asked for by the owner (14 Dec 2026): shifts from different lists associated with a sample
+under its conditions, building towards a BMRB deposition helper (NMR-STAR writer). The design
+below is a proposal. Most of it is library work, not GUI; PLAN.md points here.
+
+**Why.** One sample's shifts come from several lists: H and N from the HSQC, CA and CB from the
+HNCACB and CBCACONH, C from the HNCO, side chains from others. The same protein is measured
+under several conditions (temperature, pH, ligand). Comparisons, series values for the tracker,
+HDX (pH, temperature) and the fits all need the conditions, and a BMRB deposition needs exactly
+this structure.
+
+**Model**, following NMR-STAR's categories so that writing STAR later is direct:
+
+| object | holds | STAR |
+|---|---|---|
+| molecule | name, sequence with its first number (`Sequence`), construct notes (tags, mutations) | entity |
+| sample | molecules with isotope labelling and concentration, ligands and their concentrations, buffer, solvent (H2O/D2O fraction) | sample |
+| conditions | temperature (set and, where known, calibrated), pH (or pH* in D2O), ionic strength | sample conditions |
+| experiment | dataset, experiment type (HSQC, HNCACB...), spectrometer frequency, sample, conditions | experiment list |
+| peak list | belongs to an experiment | spectral peak list |
+| shift list | one per sample + conditions, made from its experiments' lists | assigned chemical shifts |
+
+- One sample can have several sets of conditions (a temperature series is one sample at seven
+  temperatures). A titration is a set of samples that differ in ligand concentration.
+- The tracker's series values come from here when they are set (temperature, pH,
+  concentrations), instead of being typed per series.
+- **Shift lists:** each atom's shift from every list that carries it, with where each value
+  came from (list and peak). Values from different lists that disagree by more than a
+  tolerance are flagged, never silently averaged. Shifts from different samples or conditions
+  are never merged.
+- **Comparing two sample + conditions sets** (for CSP) shows which factors differ between
+  them, and warns when more than one does (one effect at a time, as in the owner's CSP
+  analyses: binding within one variant, mutation within one state).
+
+**Where values come from.** The user enters or confirms them; nothing is guessed silently.
+Suggestions can come from:
+- Bruker `acqus`: spectrometer frequency, set temperature (`TE`), pulse program (a suggested
+  experiment type);
+- NMRViewJ `.par` properties (`protcon`, `ligcon`);
+- another sample record, copied and changed (the next point of a titration).
+
+The owner's own sample-preparation spreadsheet is a personal method, not a general format, so
+nmrtools does not read it (owner, 14 Dec 2026); scripts for the owner's data can turn it into
+sample records.
+
+The set temperature is not the sample temperature (FimH runs years apart at one set
+temperature differed by about 4 K; PLAN.md, HDX), so a calibrated temperature is a separate
+field.
+
+**Titration table** (proposal, owner's suggestion 14 Dec 2026). A general version of what the
+owner's sheet does, for planning a titration and as the input to a Kd fit (phase 4):
+- **Planning:** from the starting volume and protein concentration, the ligand stock
+  concentration and the target ratios, the volume to add at each point and the resulting
+  concentrations, with the dilution of the protein. A reverse titration (protein into ligand)
+  and separately made samples per point are handled too.
+- **Estimated saturation:** the fraction of protein bound at each point for one or more
+  assumed Kd values, for 1:1 binding (quadratic: fb = ((P + L + Kd) - sqrt((P + L + Kd)^2 -
+  4 P L)) / 2P, with P and L the total concentrations). This shows before the experiment
+  whether the points cover the curve, and after it whether the tracker's estimated progress
+  matches a single-site curve.
+- **After the experiment:** the table's actual concentrations become the samples of the
+  series (one sample record per point), so the tracker's series values and the Kd fit read
+  them from there. Values the experiment deviated from are corrected in the table, which
+  keeps planned and actual apart.
+- Shown in the main window as an editable table with a small plot of fraction bound against
+  ratio; saved as CSV beside the sample records.
+
+**In the window:** a "Samples" panel in the main window, as a tree: sample, its conditions, the
+experiments (datasets) under them, and their lists. Datasets and lists are dragged onto a
+sample and conditions. Sample and conditions are edited in a form. The shift list for a
+sample + conditions is shown as a table (residue by atom), with each value's source and the
+conflicts flagged.
+
+**Files.** A sample record (TOML) per sample: its molecules, components, conditions and the
+experiments and lists assigned to it. By default it is saved beside the data, as other files
+are. It can be reused across sessions and projects.
+
+**BMRB deposition (later).** From these records: entity, sample, sample conditions,
+experiment list, spectral peak lists and assigned shifts as NMR-STAR v3 (pynmrstar, already a
+dependency), and NEF. The helper lists what a deposition still needs (authors, citation,
+spectrometer and software details), and checks the file with pynmrstar's validation before
+upload.
+
+**Name clash to settle first.** In the peak table, the column `sample` is the name of a peak
+list (`peaks.py`). A physical sample is a different thing. Proposal: rename that column to
+`list` (nmrtools is early enough that only its own code and tests use it), so that "sample"
+means the physical sample everywhere, as in NMR-STAR. The other option is to keep the column
+and call the physical sample something else.
+
+## Editing tracks
+
+Every action writes a decision; none edits the tracker's output directly.
+
+| action | what you do | decision |
+|---|---|---|
+| confirm | key or button on a selected link | link fixed to its current peak |
+| re-link | in selection mode, click another peak at that point | link fixed to that peak |
+| no peak | key or button | the track has no peak at that point: a placeholder at the prediction with the spectrum's value there, or a plain gap (an option, owner) |
+| place by hand | put a crosshair on the position, then "place" | a user peak at that position, fixed to the track |
+| swap | select two tracks and a point | the two tracks exchange peaks from that point on (or at it only) |
+| label | edit the track's label | label set on the track |
+| reviewed | key | link marked as checked without change (it is fixed only if confirmed) |
+
+- **Undo and redo** step through the decisions.
+- **Recalculate** runs in a worker thread and the window stays usable. Afterwards the window
+  lists what changed (links that moved, confidences that crossed the threshold).
+- A decision the run could not honour (its peak is gone after re-picking, it conflicts with
+  another) is flagged in the decision list, never dropped.
+
+## Tracker options
+
+Which `track_series` options the window shows (agreed to start with, owner). Most are
+technical and will rarely change from their defaults (owner), so only the first group is on
+the "Track" panel. Everything else is in an "Advanced settings" section that opens from it,
+closed by default and showing which values differ from the defaults.
+
+**Set up for every series (on the "Track" panel):**
+
+| option | what it does | default |
+|---|---|---|
+| reference, seeds | the point whose list carries the labels, and that list (or the picked peaks there, unlabelled) | the point with an assigned list |
+| progress | how far along its path each peak should be at each point: "shared" (estimated; one binding event), the series values (temperature, pH, concentrations; each group its own curve), or equal steps | shared for titrations, values for temperature and pH |
+| spectra | with spectra loaded, peaks are looked for again near the predictions, and placeholders get the spectrum's value | on when spectra are open |
+
+**Advanced settings, adjust when needed:**
+
+| option | when to change it | default |
+|---|---|---|
+| `repick_threshold` | how far into the noise re-picking near predictions goes | 3 x noise |
+| `scale_x` | heteronucleus weight in distances, if your group uses another 15N weight | 15N / 5, 13C unscaled |
+| anchors | expected positions from a related construct's titration, for series whose residues do not share one binding curve; never fixes a link | none |
+| `resolution` | peaks closer than this (combined ppm) count as overlapped and may be shared by tracks; raise for broad lines | 0.02 |
+| `max_cluster` | most tracks on one peak | 4 |
+| `fast_scale` | titrations where binding residues move much further than the rest; helped ABD1 + cAD and nAD + ABD1, slightly worse on FimH temperature | off ("auto" to use) |
+| `starts` | try 3 starting arrangements and keep the cheapest; cut FimH's confident errors from 7 to 1, for 3.8 s instead of 2.3 s | 1 |
+| `leftover`, `min_left` | extra unlabelled tracks for peaks no seed claims (side chains, missing residues, minor peaks in slow exchange), kept if at this many points | on; half the series, at least 3 |
+
+**Advanced settings, doubt checks (on/off; they lower confidences and never change a link):**
+
+| option | what it flags | default |
+|---|---|---|
+| `doubt_shared` | a track held on a shared peak while another path, through peaks no track explains, would continue it about as well | on |
+| `intensity_doubt`, `weak_fraction` | links to weak peaks; shared peaks that lose a member's share of intensity | on, 0.25 |
+| `max_fold`, `fold_doubt` | series with different spectral widths, where a track's fold is unknown | 2, 0.5 |
+
+**Not in the window:** `gap`, `share_cost`, `max_iter`, `edge_cost`, `anchor_spread`. These
+tune the cost model, are hard to judge from the window, and changing them has not helped on
+the test series. They can be set in the project file (for a notebook user), and the window
+says when one differs from its default.
+
+## Files
+
+- **Project file** (TOML, as hxex): datasets and series order with series values, lists per
+  point, picking settings, reference and seeds, tracker options. Paths relative to the project
+  file where inside its folder.
+- **Decisions table** (CSV): one row per decision: track identity (label, or seed sample and
+  peak), sample, action, peak number and position (so a decision can be matched again by
+  position after re-picking), and when it was made. The library reads it and passes it to
+  `track_series`.
+- **Session file** (TOML): datasets and lists open, windows, views, zooms, contour settings,
+  selections, layout. Saving and opening a session comes with the viewer, before any tracker
+  work, so a set of windows can be reopened as it was. A tracker project is referred to from
+  the session; it is not part of it.
+- **Output:** one `.xpk` per spectrum (`TrackResult.peak_table` with the comments it writes
+  now), the track summary table (CSV), and figures through `plots`.
+- **Where (owner):** chosen when saving; by default beside the data.
+- Contour settings could start from NMRViewJ's `.par` files where they exist. 398 of the
+  `.par` files under `nmrdata` (first 400 checked) carry `lvl`, `posneg`, `poscolor`,
+  `negcolor`. What `lvl` means in data units still has to be checked before using it.
+
+## Library work the GUI needs
+
+None of this needs Qt. Each piece can be built and tested before the window.
+
+1. **Fixes by position.** `fixed` takes picked peak numbers only. The GUI also needs: no peak
+   at a point (placeholder or gap), and a position given by hand or from other data (PLAN.md,
+   phase 2: "the tracker keeps a position given that way").
+2. **User peaks:** peaks added by hand, merged into the picked peaks with their own numbers
+   and source `user` (TRACKER.md's output section already names that source, the code calls it
+   `fixed`; settle one name).
+3. **Decisions table:** reading and writing it, turning it into `fixed`, and matching
+   decisions to peaks again after re-picking (by position, within a tolerance, reporting what
+   does not match).
+4. **Stable track identity across runs:** by label, or by seed sample and peak for unlabelled
+   tracks. Leftover tracks get numbers anew each run, so a decision on one needs a peak it
+   holds.
+5. **Why a link is doubted:** a `reason` per link (weak peak, alternative path, shared peak,
+   off progress, ridge, NHD, fold unknown, carried from an earlier doubt). The confidence is
+   computed from these now but the reason is not kept.
+6. **Candidates per link:** the peaks near the prediction with their probabilities, which the
+   confidence is computed from, so the window can show them.
+7. **Hand lists as decisions** (TRACKER.md, "Confidence": hand lists at some points fix the
+   links they carry): one function used both for `.xpk` read back from NMRViewJ and for hand
+   lists given at the start.
+8. **Views of 3D data:** a plane, a projection, and strips at a peak list's positions, as
+   arrays with their axes (`Spectrum` objects), so notebooks get them too; expected CA/CB
+   shifts per strip from an assigned list or BMRB entry.
+9. **Figures from a view:** a `plots` function that draws a described view (datasets, region,
+   levels, colours, tracks, strips) with matplotlib, used by the window's export and by
+   notebooks. `plot_track_overlay` already does most of this for 2D overlays.
+10. **`.xpk` round trip:** writing an edited list keeps each unchanged peak's fields as read
+    (`read_xpk_file` keeps them; `write_xpk` writes `.B`, `.E`, `.J`, `.U` and flags with
+    defaults now).
+11. **Lists with more than two dimensions** kept whole (3D peak lists for strips and 3D
+    peaks); `read_xpk` now chooses two dimensions (`choose_dims`).
+12. **Slices through a peak** (row and column at its position, per spectrum) with the
+    picker's Gaussian, for the inspector and for notebooks.
+13. **Samples, conditions and experiments** ("Samples and conditions"): the objects, the
+    sample record file, suggestions from `acqus` and `.par`.
+14. **Shift lists per sample + conditions:** made from several lists, with the source of each
+    value and the disagreements flagged.
+15. **NMR-STAR v3 and NEF writing** from the sample records (the deposition helper, later).
+16. **Titration table:** volumes and concentrations per point with dilution, planned and
+    actual, and the fraction bound for assumed Kd values (1:1); the samples of a series made
+    from it.
+
+## Toolkit
+
+**Decided (owner, 14 Dec 2026): PySide6 + pyqtgraph.** The comparison below is kept for the
+reasons.
+
+**Figure export.** A window's current view (datasets, zoom, levels, colours, tracks,
+crosshairs if wanted) can be exported as SVG, PDF or PNG. The view is drawn again with
+matplotlib from the same contour lines (contourpy), so the figure matches the screen and the
+vector formats are publication quality. Rendering is done by `plots` in the library, so a
+notebook can make the same figure from a saved session. A quick PNG of the window as shown
+(Qt's screen grab) is also available. pyqtgraph has its own SVG exporter, but it handles large
+path items less reliably, so it is not the main route.
+
+The window is built on Qt for Python (PySide6, LGPL-3), as hxex's is. It runs on Windows,
+macOS and Linux from the usual Python packages, and supports any number of separate windows.
+hxex requires 6.8 or later (Qt's long-term support release; 6.10 would drop macOS 12 and older
+Linux). The choice was what draws the spectra inside it. hxex draws matplotlib figures as
+SVG, not pyqtgraph, so either way the spectrum drawing is new.
+
+| | pyqtgraph | matplotlib | vispy |
+|---|---|---|---|
+| licence | MIT | PSF-style (BSD-like) | BSD |
+| draws with | Qt's own painter, on the CPU (OpenGL optional, off) | its own renderer, on the CPU | OpenGL, on the graphics card |
+| Windows, macOS, Linux | yes | yes | yes, but macOS's OpenGL is old and no longer developed by Apple |
+| remote desktop | works: needs no graphics card; speed follows the remote machine's CPU and the connection | works, slowly | often a problem: remote sessions may have no OpenGL, or a slow software one |
+| speed | made for live interaction; about a million line points expected to pan smoothly (to be measured) | 0.8 s per redraw of 7 spectra here: panning lags | fastest |
+| contours | its built-in contour item is slow, so contours are drawn as paths from contourpy | built in | none built in; paths from contourpy |
+| crosshairs, linked views, zoom by mouse | built in | to be written (blitting) | to be written |
+| figure quality | screen only | publication figures (already `plots`) | screen only |
+| maintenance | small team, active | large, long-lived | small team |
+
+Chosen: **PySide6 + pyqtgraph**, with OpenGL off so it runs on remote desktops, contours from
+contourpy, and figures from `plots` (matplotlib). It becomes an optional `gui` extra, as in
+hxex, and `pytest-qt` goes into `dev` for tests. All the licences are compatible with GPL v3.
+
+## Order of work
+
+Proposal: no separate speed test; the first prototype checks the speed.
+
+1. **Prototype:** the start of the real viewer, in the package. Open datasets, separate
+   spectrum windows, contour levels, crosshairs, the keys, a 3D plane stepped through. It logs
+   redraw times while panning, zooming and stepping. Tested on the FimH overlay (7 spectra)
+   and a 3D here, and by the owner on macOS, Windows and a remote desktop (only the Linux
+   workstation can be tested here). If drawing is too slow somewhere, there are fixes within
+   pyqtgraph, none of which changes the toolkit:
+   - fewer levels in a whole-spectrum view;
+   - no line pieces smaller than a pixel;
+   - a picture of the window while panning, with the contours drawn again once it stops;
+   - OpenGL where the machine has it.
+2. **Viewer:** the rest of it: open datasets, separate spectrum windows, linked axes, contour
+   controls, crosshairs with the readout window, cursor and selection modes, the keys above,
+   figure export, 3D planes, projections and strips, peak lists (read, show, edit, write),
+   peak tables, the peak inspector, and saving and opening sessions (library items 8-12).
+   Useful alone; none of it needs the tracker.
+3. **Samples and conditions:** the model and sample records, the "Samples" panel, shift lists
+   per sample + conditions, the titration table (library items 13, 14 and 16). After the name
+   clash is settled.
+4. **Track review, read only:** run the tracker or load a result; tracks on the overlay,
+   flagged list, track view, the "Track" panel and advanced settings.
+5. **Editing tracks:** library items 1-7, decisions, undo, recalculate, the tracker project
+   file, `.xpk` output of the tracks.
+
+Test series: FimH temperature (clean, assigned at all 7 points) first, then ABD1 + cAD
+(clusters, a fading peak, peaks without signal); for 3D, the nAD + ABD1 CBCANH/CBCACONH.
+
+## Later
+
+- BMRB deposition helper: NMR-STAR and NEF writing from the sample records (library item 15).
+- CSP/CSD comparison views (score matrix, pairs, per-residue bars).
+- Fits (phase 4): binding curves, pKa, temperature curvature, picked from the track view.
+- HDX review: traces, deconvolution groups, classes.
+- Assisted assignment on the strips (PLAN.md, "Later, not scheduled").
+
+## Questions for the owner
+
+1. **Start:** prototype first, without a separate speed test? And when to begin. It adds
+   PySide6 and pyqtgraph (optional `gui` extra) and pytest-qt (`dev`).
+2. **Peak lists, peak tables, peak inspector:** are the proposals under those headings what
+   you want? In particular: saving an edited list under a new name by default, and what the
+   inspector should show.
+3. **Peak table column `sample`:** rename it to `list`, so "sample" means the physical sample
+   (as in NMR-STAR)? Or keep it and give the physical sample another name?
+4. **Samples and conditions:** are the fields in the model the ones you record, and is anything
+   missing (for example tube type, sample volume, date made)?
+
+Settled 14 Dec 2026 (owner): Option/Alt + left click for the red crosshair; the split between
+the "Track" panel and the advanced settings, to start with; the key map with "Set 1" as
+default, toolbar buttons, and scrolling as under "Mouse and keys".
