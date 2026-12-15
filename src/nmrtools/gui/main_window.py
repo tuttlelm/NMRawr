@@ -174,8 +174,10 @@ class MainWindow(QtWidgets.QMainWindow):
         box = QtWidgets.QMessageBox(self)
         box.setWindowTitle(f"Keys ({self.hub.keys})")
         box.setText("Spectrum window keys. Mouse: left click black crosshair, middle click "
-                    "(or Alt/Option + left) red; scroll pans, Ctrl + scroll zooms, "
-                    "Shift + scroll steps planes.")  # fmt: skip
+                    "(or Alt/Option + left) red; scroll moves the lowest contour level "
+                    "(away from you: out of the noise), Shift + scroll pans, Ctrl + scroll "
+                    "zooms, Alt/Option + scroll steps planes. The Contours button brings "
+                    "back the contour settings.")  # fmt: skip
         box.setDetailedText(text)
         box.exec()
 

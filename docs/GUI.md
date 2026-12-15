@@ -122,17 +122,57 @@ from nmrtools' own rules:
   the window's status line. Separate windows and panel grids can be mixed. Selecting a flagged link centres the windows that show its
   spectra on it (optional per window).
 - **Contour settings** per dataset per window, in a table with one row per dataset (as in the
-  owner's screenshot): shown, positive on and its colour and line weight, negative on and its
-  colour and line weight, lowest level, number of levels, climb; a slider for the selected
-  column, and buttons for automatic levels (from the noise), higher and lower. The same
-  settings can be set for all datasets of a window at once. Series colours: blue cold to red hot, neighbours contrasting, or set per
-  dataset.
+  owner's screenshot): shown, selected, positive on and its colour and line weight, negative
+  on and its colour and line weight, level (the lowest contour), number of contour lines,
+  climb; a slider for the selected column, and buttons for automatic level, auto contours,
+  same as current, levels - and levels + (named as on the toolbar). Lines is a number (1-60;
+  no "to top"), and the climb steps by 0.01 and is never changed behind the user's back. Auto
+  contours sets the climb (1.2, or the smallest that reaches the top in 60 lines) and the
+  number of lines that reach the top, as ordinary settings; a new dataset starts with the
+  automatic level and auto contours (owner, 14 Dec 2026). "Selected" (owner, 14 Dec 2026; all to start with) marks what the buttons,
+  the controls for lines, climb and width under the table, and the window's level and plane
+  actions (keys, scrolling, toolbar) change; the palette colours every dataset.
+  Decided with the owner (14 Dec 2026): the level is in the spectrum's intensity units, not a
+  multiple of the noise, so one value can be set for a titration series and intensity kept or
+  lost seen directly at equivalent settings; "same as current" copies the level, climb and
+  lines of the row last edited or clicked to the selected datasets. The automatic level is 5 × each dataset's own noise
+  (and the starting level); it keeps the climb and lines. Each level shows its multiple of the
+  noise on hover. Levels read in a power of ten shown in the column header (`level (×10⁵)`),
+  chosen once per window so the automatic level reads 1-10; still raw units (owner, 14 Dec
+  2026). Comparing intensities this way assumes the spectra are on one scale (same
+  scans, receiver gain and processing). One dataset: positive black, negative red (owner, 14 Dec 2026).
+  Overlays take a palette, chosen per window in the contour panel (`plots.PALETTES`):
+  Temperature (blue cold to red hot, neighbours contrasting; spread along) and Titration (the
+  owner's: black, red, green, blue, orange-yellow, cyan, then purple, magenta and more,
+  in order); single colours can still be set per dataset.
 
 ### Axes across windows (owner)
 
 Zoom and contour levels are independent per window. The axes of chosen windows can be linked,
 so they zoom and pan together. Crosshair positions are shared through the nuclei
 ("Crosshairs").
+
+**Ranges per nucleus** (owner, 14 Dec 2026; viewer step 2): the shown range of each axis can
+be typed, per nucleus (for example 1H 6.0-10.5 ppm, 15N 100-135 ppm), as well as set by zoom
+and pan. Ranges belong to one window (linked axes, above, are the way to share them).
+
+Each spectrum window has one settings panel with tabs (owner, 14 Dec 2026): Contours first,
+then view, plot, peaks, analysis and others as they are built. The tabs come with the view
+tab (viewer step 2); until then the panel holds the contour settings alone. The toolbar
+button for it becomes "Settings", showing and hiding the panel (now "Contours").
+- **plot:** settings for figure export: fonts and their sizes, padding, axis line widths and
+  the like.
+- **analysis:** how the window works with titration and other series data; to be settled.
+
+The owner's example (a screenshot of the view settings they use now, 14 Dec 2026) is the
+model for the **view tab**:
+- one row per axis: x, y and, for 3D data, z (the planes): minimum and maximum in ppm, the
+  nucleus, and which of the data's dimensions is on that axis;
+- for each axis, a menu of quick ranges: full, first half, last half, and for z first plane,
+  last plane, centre plane;
+- z as a range: one plane is the plane view, several planes are a stack ("3D views");
+- a small overview of the whole spectrum with the shown part marked (draggable), and a
+  position bar for z.
 
 ### 3D views (owner)
 
@@ -141,6 +181,16 @@ of:
 - **a plane:** the dimension across the plane is chosen, and the plane is stepped through
   (keys or slider, position shown in ppm). Contours are computed per plane on demand and kept.
 - **a projection:** maximum (or sum) along a chosen dimension, computed once.
+- **a stack** (owner, 14 Dec 2026; viewer step 2): the planes of a chosen range along one
+  dimension drawn on top of each other in the same 2D view, with no offsets (seen from the
+  chosen side: any two dimensions as x and y, the third as the stacked one, each with its
+  range). Not a 3D view and not a projection: every plane's contours are drawn. All planes in
+  the range are drawn; if that would make redrawing too slow, the window says so rather than
+  dropping planes silently. The view only changes when the axes, ranges or levels do, so
+  repaints that change nothing copy the kept images; drawing it afresh costs as many vertices
+  as its planes together (the nAD + ABD1 CBCANH at its automatic level: 170,000 vertices for
+  all 48 15N planes, 184,000 for all 128 13C planes, contours computed in 0.7 s; the FimH
+  overlay's 590,000 draw in about 20 ms).
 - **strips from a peak list:** for each peak of a list (for example an HSQC list), the plane
   at the peak's shift in one dimension, cut to a narrow window around its shift in another
   (for an HNCACB: the 13C-1H plane at the peak's 15N, around its 1H). The strips are placed
@@ -184,8 +234,12 @@ Names in the window (key layouts, modes, menus) do not refer to other programs (
     the reason, and the owner is the main user.
   - **Buttons** on each spectrum window's toolbar do the same: zoom in and out, full, expand to
     the crosshair box, previous and next plane, contour levels up and down.
-  - **Mouse and trackpad:** scrolling (two fingers on a trackpad) pans; Ctrl + scroll zooms
-    about the mouse; Shift + scroll steps planes.
+  - **Mouse and trackpad:** scrolling moves the lowest contour level into or out of the noise
+    (away from you: up, out of the noise), one level step per wheel notch; Shift + scroll (two
+    fingers on a trackpad) pans; Ctrl + scroll zooms about the mouse; Alt (Option) + scroll
+    steps planes. Changed by the owner on 14 Dec 2026, after trying the prototype; it was
+    scroll to pan and Shift + scroll for planes. On macOS, Shift + a mouse wheel scrolls
+    sideways, so it pans left and right there; on a trackpad it pans both ways.
   - On macOS, Qt puts the Command key where these say Ctrl, so Ctrl + up / down becomes
     Command + up / down there. That avoids macOS's own Control + up / down (Mission Control,
     App Exposé).
@@ -571,11 +625,12 @@ the peak table column `sample` was renamed to `peaklist` ("Names").
    **Status (14 Dec 2026).** Built in `nmrtools.gui`, as described in its module notes:
    - open datasets (each read once);
    - separate spectrum windows, with series colours;
-   - per-dataset contour settings in a table, with automatic, lower and higher buttons;
+   - per-dataset contour settings in a table, with automatic, lower and higher buttons, in a
+     panel that a toolbar button hides and shows again;
    - two crosshairs, placed and dragged with the mouse and shared by nucleus, with a status
      line readout of ppm, Hz and intensities;
    - the Set 1 and Set 2 key maps and toolbar buttons;
-   - scrolling, Ctrl + scroll and Shift + scroll;
+   - scrolling, Shift + scroll, Ctrl + scroll and Alt + scroll;
    - 3D plane views, with the axis the planes go through chosen per dataset;
    - a log pane, and a summary of each gesture's redraw times;
    - `nmrtools-gui --bench`, a fixed timed sequence for comparing machines.
@@ -588,11 +643,26 @@ the peak table column `sample` was renamed to `peaklist` ("Names").
 
    | | FimH, 7 spectra overlaid (590,000 vertices) | nAD + ABD1 CBCANH plane |
    |---|---|---|
-   | redraw, whole spectrum | 21 ms | 0.5 ms |
-   | pan, whole spectrum | 22 ms | 2 ms |
-   | pan at 8 x zoom | 18 ms | 3 ms |
-   | contour levels one step up | 65 ms (one new level per spectrum) | 1.3 ms |
-   | plane step, first visit / again | | 16 ms / 1.2 ms |
+   | repaint, view unchanged | 1.4 ms (was 20 ms) | 0.4 ms |
+   | pan, whole spectrum | 12 ms (was 22 ms) | 2 ms |
+   | zoom in 2 x | 22 ms (was 21 ms) | 3 ms |
+   | pan at 8 x zoom | 22 ms (was 17 ms) | 3.5 ms |
+   | contour levels one step up | 103 ms (one new level per spectrum) | 4.5 ms |
+   | contour levels one step down (cached) | 72 ms | 1.7 ms |
+   | plane step, first visit / again | | 16 ms / 1.4 ms |
+
+   Each contour layer keeps its last rendering as an image (Qt's device-coordinate cache), so
+   a repaint that changes nothing in the view costs almost nothing (14 Dec 2026). On the
+   owner's display, moving the mouse between the terminal and the spectrum window redrew the
+   whole overlay each time (38 ms): the view passed the window's activation to pyqtgraph's
+   graphics widgets, which repaint everything on it (reproduced offscreen by switching the
+   active window). The view no longer passes it on, so switching windows does not repaint the
+   spectrum at all; the kept images cover the other repaints that change nothing (a tooltip,
+   a crosshair moving across). Panning the whole spectrum is faster with them, panning zoomed
+   in about 5 ms slower. The images take a viewport-sized image per layer (3 MB at 1000 x 750; four times
+   that on a Retina display), in a pixmap cache raised to 512 MB. A level step up computes one
+   new level at the top of each spectrum (the lines are a fixed number since "to top" was
+   retired): about 5 ms per spectrum, as contourpy scans the whole grid for each level.
 
    So panning the full overlay runs at about 45 redraws per second here, and none of the fixes
    above is needed on this machine. Computing all levels of the 7 spectra afresh takes 0.3 s.
@@ -600,9 +670,9 @@ the peak table column `sample` was renamed to `peaklist` ("Names").
    in series, and contourpy's own threaded algorithm gained 10 %. Lines are therefore cached per
    level. To do: the owner's runs of `--bench` and of the window on macOS, Windows and a remote
    desktop; a real display here (the numbers above are offscreen).
-2. **Viewer:** the rest of it: open datasets, separate spectrum windows, linked axes, contour
-   controls, crosshairs with the readout window, cursor and selection modes, the keys above,
-   figure export, 3D planes, projections and strips, peak lists (read, show, edit, write),
+2. **Viewer:** the rest of it: open datasets, separate spectrum windows, linked axes, ranges
+   per nucleus, contour controls, crosshairs with the readout window, cursor and selection
+   modes, the keys above, figure export, 3D planes, projections, stacks and strips, peak lists (read, show, edit, write),
    peak tables, the peak inspector, and saving and opening sessions (library items 8-12).
    Useful alone; none of it needs the tracker.
 3. **Samples and conditions:** the model and sample records, the "Samples" panel, shift lists

@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import logging
 import os
+from collections.abc import Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -161,35 +162,86 @@ class DatasetView:
         return float(ndimage.map_coordinates(z, [[iy], [ix]], order=1)[0])
 
 
+AUTO_LEVEL = 5.0  # the automatic level, x the dataset's noise
+AUTO_CLIMB = 1.2  # Auto contours' climb, when it reaches the top in MAX_LINES
+MAX_LINES = 60  # contour lines drawn at most per dataset and sign
+_SUPERSCRIPT = str.maketrans("-0123456789", "⁻⁰¹²³⁴⁵⁶⁷⁸⁹")
+
+
+def level_exponent(datasets: Sequence[Dataset]) -> int:
+    """The power of ten a window shows its levels in (still the spectra's raw intensity units),
+    so that the automatic level at the datasets' median noise reads between 1 and 10."""
+    noise = float(np.median([d.noise for d in datasets])) if len(datasets) else 1.0
+    return int(np.floor(np.log10(AUTO_LEVEL * noise))) if noise > 0 else 0
+
+
+def power_of_ten(exponent: int) -> str:
+    """``×10⁵`` for 5; empty for 0."""
+    return f"×10{str(exponent).translate(_SUPERSCRIPT)}" if exponent else ""
+
+
 @dataclass
 class ContourSettings:
     """Contour display of one dataset in one window (docs/GUI.md, "Contour settings").
 
-    ``floor``: lowest level in units of the noise; ``climb``: ratio between levels; ``count``:
-    number of levels, or None to go up to the dataset's largest value, so strong peaks are drawn
-    solid (`nmrtools.plots.contour_levels`, at most 60 levels).
+    ``level``: the lowest contour, in the spectrum's intensity units, so that one value can be
+    set for a series and intensities compared directly; `automatic` sets it from the dataset's
+    noise. ``climb``: ratio between levels; ``count``: number of contour lines (at most
+    `MAX_LINES`); `auto_contours` sets both so that the lines reach the dataset's largest
+    value and strong peaks are drawn solid. The climb is never changed otherwise.
     """
 
     shown: bool = True
+    selected: bool = True  # operated on by the panel's buttons and the window's level and
+    # plane actions
     positive: bool = True
     negative: bool = True
     pos_color: str = "#1f3a93"
     neg_color: str = "#8a8a8a"
     width: float = 1.0
-    floor: float = 5.0
-    climb: float = 1.2
-    count: int | None = None
+    level: float = 1.0
+    climb: float = AUTO_CLIMB
+    count: int = 20
+
+    @classmethod
+    def for_dataset(cls, dataset: Dataset, **kwargs) -> ContourSettings:
+        """Settings with the automatic level for ``dataset`` and, unless ``climb`` or ``count``
+        is given, auto contours from there."""
+        s = cls(**kwargs)
+        s.automatic(dataset)
+        if "climb" not in kwargs and "count" not in kwargs:
+            s.auto_contours(dataset)
+        return s
 
     def levels(self, dataset: Dataset) -> np.ndarray:
-        return contour_levels(dataset.noise, self.floor, self.climb, self.count, top=dataset.top)
+        """``count`` levels (at most `MAX_LINES`) from the level up by the climb."""
+        return contour_levels(1.0, self.level, self.climb, min(self.count, MAX_LINES))
+
+    def auto_contours(self, dataset: Dataset) -> None:
+        """Climb and lines set to reach the dataset's largest value from the level (kept):
+        `AUTO_CLIMB`, or the smallest climb (to 0.01, up) that reaches it in `MAX_LINES` lines,
+        and the number of lines that climb needs. Both are then ordinary settings, shown in the
+        table."""
+        ratio = dataset.top / self.level
+        if ratio <= 1:
+            self.climb, self.count = AUTO_CLIMB, 1
+            return
+        needed = ratio ** (1 / (MAX_LINES - 1))
+        self.climb = max(AUTO_CLIMB, float(np.ceil(needed * 100 - 1e-9) / 100))
+        self.count = min(MAX_LINES, int(np.log(ratio) / np.log(self.climb)) + 1)
 
     def step(self, n: int) -> None:
-        """Lowest level ``n`` level steps up (towards the peak tops) or down (into the noise)."""
-        self.floor = float(max(0.05, self.floor * self.climb**n))
+        """The level ``n`` steps of the climb up (towards the peak tops) or down (into the
+        noise)."""
+        self.level = float(self.level * self.climb**n)
 
-    def automatic(self) -> None:
-        """Levels from the noise: 5 x noise up by 1.2 to the largest value."""
-        self.floor, self.climb, self.count = 5.0, 1.2, None
+    def automatic(self, dataset: Dataset) -> None:
+        """The level to `AUTO_LEVEL` x the dataset's noise; the climb and lines are kept."""
+        self.level = AUTO_LEVEL * dataset.noise
+
+    def in_noise(self, dataset: Dataset) -> float:
+        """The level as a multiple of the dataset's noise."""
+        return self.level / dataset.noise
 
 
 CROSSHAIRS = ("black", "red")

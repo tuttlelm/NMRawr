@@ -18,6 +18,8 @@ from nmrtools.gui.model import (  # noqa: E402
     DatasetView,
     Workspace,
     default_axes,
+    level_exponent,
+    power_of_ten,
     readout,
 )
 from nmrtools.gui.timing import RedrawLog  # noqa: E402
@@ -84,8 +86,8 @@ def test_cache_computes_only_missing_levels():
         return contour_lines_by_level(sp.data, levels, (0, 1), (0, 1))
 
     cache = ContourCache()
-    s = ContourSettings(count=4)
     d = Dataset(sp, "a", noise=5.0, top=100.0)
+    s = ContourSettings.for_dataset(d, count=4)
     cache.levels(("a",), s.levels(d), compute)
     s.step(1)  # one level step up: three of the four levels are already there
     lines_up = cache.levels(("a",), s.levels(d), compute)
@@ -128,13 +130,50 @@ def test_plane_data_orientation_and_stepping():
 def test_dataset_noise_and_levels():
     d = Dataset.from_spectrum(hsqc(noise=2.0), "a")
     assert d.noise == pytest.approx(2.0, rel=0.15)
-    s = ContourSettings()
+    s = ContourSettings.for_dataset(d)
     lv = s.levels(d)
-    assert lv[0] == pytest.approx(5 * d.noise) and lv[-1] <= d.top
+    assert s.level == lv[0] == pytest.approx(5 * d.noise) and lv[-1] <= d.top < lv[-1] * 1.2
     s.step(2)
     assert s.levels(d)[0] == pytest.approx(5 * 1.2**2 * d.noise)
-    s.automatic()
-    assert s.floor == 5.0 and s.count is None
+    assert s.in_noise(d) == pytest.approx(5 * 1.2**2)
+    s.level, s.climb, s.count = 30.0, 1.5, 10  # in intensity units
+    np.testing.assert_allclose(s.levels(d), 30.0 * 1.5 ** np.arange(10))
+    s.automatic(d)  # only the level is reset
+    assert (s.level, s.climb, s.count) == (pytest.approx(5 * d.noise), 1.5, 10)
+
+
+def test_auto_contours_sets_climb_and_lines_to_reach_the_top():
+    d = Dataset(hsqc(noise=0.0), "a", noise=1.0, top=1e6)
+    s = ContourSettings.for_dataset(d, climb=1.2, count=80)  # level 5; 1.2 to 1e6: 68 lines
+    lv = s.levels(d)
+    assert len(lv) == 60 and np.allclose(lv[1:] / lv[:-1], 1.2)  # at most 60, climb as set
+    s.auto_contours(d)
+    # the smallest climb to 0.01 that reaches the top in 60 lines, and the lines it needs, as
+    # ordinary settings
+    assert s.climb == 1.23 and s.count == 59  # 1.23 rounds up: 59 lines reach the top
+    lv = s.levels(d)
+    assert lv[-1] <= 1e6 < lv[-1] * s.climb
+    assert s.level == 5.0  # the level is kept
+    # when 1.2 reaches the top: 1.2, even from a smaller climb
+    s.climb = 1.05
+    s.level = 1e4
+    s.auto_contours(d)
+    assert s.climb == 1.2 and s.count == 26  # 1e4 x 1.2^25 = 9.5e5, the 26th line
+    lv = s.levels(d)
+    assert lv[-1] <= 1e6 < lv[-1] * 1.2
+    # a new dataset starts with auto contours from the automatic level
+    fresh = ContourSettings.for_dataset(d)
+    assert (fresh.level, fresh.climb, fresh.count) == (5.0, 1.23, 59)
+
+
+def test_level_exponent_puts_the_automatic_level_between_1_and_10():
+    def d(noise):
+        return Dataset(hsqc(noise=0.0), "a", noise=noise, top=1e9)
+
+    assert level_exponent([d(1.15e5)]) == 5  # automatic level 5.7e5 reads 5.7 x 10^5
+    assert level_exponent([d(4e4), d(1.15e5), d(3.4e5)]) == 5  # the median
+    assert level_exponent([d(0.01)]) == -2
+    assert power_of_ten(5) == "×10⁵" and power_of_ten(-2) == "×10⁻²" and power_of_ten(0) == ""
 
 
 def test_workspace_reads_each_file_once(tmp_path, monkeypatch):

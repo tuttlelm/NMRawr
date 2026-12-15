@@ -124,3 +124,21 @@ def test_pymol_comments_have_no_semicolons(tmp_path):
     export.write_pymol_script({2: 0.1}, p, "prot; and chain A", title="a; b")
     comments = [ln for ln in p.read_text().splitlines() if ln.startswith("#")]
     assert comments and not any(";" in ln for ln in comments)
+
+
+def test_palettes_titration_in_order_temperature_spread(caplog):
+    from nmrtools.plots import SERIES_COLORS, TITRATION_COLORS, palette_colors
+
+    # the owner's titration colours, in order
+    assert palette_colors("titration", 6) == ["#000000", "#ff0000", "#00cc33", "#0000ff",
+                                              "#ffcc00", "#00cccc"]  # fmt: skip
+    with caplog.at_level("WARNING", logger="nmrtools.plots"):
+        long = palette_colors("titration", len(TITRATION_COLORS) + 2)
+    assert long[-2:] == list(TITRATION_COLORS[:2]) and "colours repeat" in caplog.text
+    # temperature: blue cold to red hot, ends kept; interpolated past its length
+    temp = palette_colors("temperature", 3)
+    assert temp[0] == SERIES_COLORS[0] and temp[-1] == SERIES_COLORS[-1]
+    many = palette_colors("temperature", 12)
+    assert len(set(many)) == 12 and all(c.startswith("#") and len(c) == 7 for c in many)
+    with pytest.raises(ValueError):
+        palette_colors("rainbow", 3)

@@ -4,6 +4,7 @@
 
 from __future__ import annotations
 
+import logging
 from collections.abc import Mapping, Sequence
 
 import matplotlib as mpl
@@ -11,7 +12,7 @@ import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
 from matplotlib.cm import ScalarMappable
-from matplotlib.colors import LinearSegmentedColormap, Normalize
+from matplotlib.colors import LinearSegmentedColormap, Normalize, to_hex
 from matplotlib.figure import Figure
 
 from nmrtools import peaks as pk
@@ -19,6 +20,8 @@ from nmrtools._deprecation import renamed_kwargs
 from nmrtools.compare import Pairing
 from nmrtools.export import ColorScale
 from nmrtools.tcoeff import HBOND_THRESHOLD
+
+log = logging.getLogger(__name__)
 
 _RED_WHITE_RED = LinearSegmentedColormap.from_list(
     "red_white_red", [(0.78, 0.20, 0.15), (1, 1, 1), (0.78, 0.20, 0.15)]
@@ -400,6 +403,34 @@ def plot_colorbar(scale: ColorScale, label: str = "", horizontal: bool = True) -
 # their peaks overlap.
 SERIES_COLORS = ("#0032f0", "#1e96ff", "#009694", "#00c43c", "#000000", "#c8c400", "#f5a09a",
                  "#d40000")  # fmt: skip
+
+# The owner's titration colours (high contrast between points), taken in order: black, red,
+# green, blue, orange-yellow, cyan from the owner's overlays; purple and magenta next, as the
+# owner adds them; the last four are contrasting additions of ours for longer series.
+TITRATION_COLORS = ("#000000", "#ff0000", "#00cc33", "#0000ff", "#ffcc00", "#00cccc", "#9933ff",
+                    "#ff00ff", "#996633", "#808080", "#006600", "#ff6600")  # fmt: skip
+
+# Named palettes for overlays: "temperature" spreads along its colours (both ends kept, cold
+# blue to hot red), "titration" takes its colours in order.
+PALETTES = {"temperature": SERIES_COLORS, "titration": TITRATION_COLORS}
+_IN_ORDER = {"titration"}
+
+
+def palette_colors(name: str, n: int) -> list[str]:
+    """``n`` colours (hex) from the palette ``name`` in `PALETTES`, for spectra in series
+    order. A palette taken in order starts again from its first colour past its end (with a
+    warning); the others are spread along, as `series_colors`."""
+    try:
+        palette = PALETTES[name]
+    except KeyError:
+        raise ValueError(f"palette {name!r}: one of {sorted(PALETTES)}") from None
+    if name in _IN_ORDER:
+        if n > len(palette):
+            log.warning("palette %s: %d colours for %d spectra; colours repeat", name,
+                        len(palette), n)  # fmt: skip
+        return [palette[i % len(palette)] for i in range(n)]
+    picked = series_colors([str(i) for i in range(n)], palette=palette)
+    return [to_hex(c) for c in picked.values()]
 
 
 @renamed_kwargs(samples="peaklists")
