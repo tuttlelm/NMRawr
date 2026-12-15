@@ -632,3 +632,144 @@ def test_crosshair_follows_a_drag(qtbot, hub):
     assert ch.get("black", "1H") == pytest.approx(7.0, abs=0.02)
     assert ch.get("black", "15N") == pytest.approx(110.0, abs=0.2)
     assert w.vb.viewRange()[0] == pytest.approx([6.02, 10.0])  # the drag did not pan
+
+
+# ---------------------------------------------------------------------- sessions
+
+
+def _fake_files(tmp_path, monkeypatch, spectra: dict):
+    """Files named after ``spectra``'s keys, read as those spectra."""
+    from nmrtools.gui import session as sessions  # noqa: F401 (the module under test)
+
+    monkeypatch.setattr("nmrtools.gui.model.io.read_spectrum",
+                        lambda path: spectra[Path(path).stem])  # fmt: skip
+    paths = {}
+    for name in spectra:
+        p = tmp_path / "data" / f"{name}.nv"
+        p.parent.mkdir(exist_ok=True)
+        p.write_text("")
+        paths[name] = p
+    return paths
+
+
+def _comparable(state):
+    """A window's saved state without its place on the screen (the offscreen platform moves
+    windows as it likes)."""
+    import dataclasses
+
+    return dataclasses.replace(state, geometry=None)
+
+
+def test_session_round_trip(qtbot, hub, tmp_path, monkeypatch):
+    from nmrtools.gui import session as sessions
+
+    paths = _fake_files(tmp_path, monkeypatch,
+                        {"a": hsqc(), "b": hsqc(seed=1), "c": three_d()})  # fmt: skip
+    a, b, c = (hub.workspace.open(paths[n]) for n in "abc")
+    w1 = hub.new_window([a, b])
+    w2 = hub.new_window([c, a])
+    for w in (w1, w2):
+        qtbot.addWidget(w)
+        w.show()
+    # an overlay with its own palette, a colour and level set by hand, zoomed
+    w1.set_palette("titration")
+    w1.entries[1].settings.pos_color = "#00aa00"
+    w1.entries[1].settings.step(3)
+    w1.entries[0].settings.shown = False
+    w1.redraw_contours()
+    w1.vb.setRange(xRange=(7.5, 8.5), yRange=(125.0, 115.0), padding=0)
+    w1.settings_dock.hide()
+    # a 3D: planes through 13C as a stack, an axis unlinked with its own crosshair
+    w2.set_axes("1H", "15N", "13C")
+    w2.set_z_range(50.0, 60.0)
+    w2.set_linked("y", False)
+    w2.local_crosshairs["black"]["y"] = 121.5
+    w2.set_mode("select")
+    w2.tabs.setCurrentIndex(1)
+    hub.place_crosshair("red", {"1H": 8.1, "13C": 54.0})
+    for w in (w1, w2):
+        w.finish_contours()
+
+    file = sessions.save(hub.session(), tmp_path / "s")
+    saved = [w.state({id(d): i for i, d in enumerate((a, b, c))}) for w in (w1, w2)]
+
+    fresh = Hub()
+    windows = fresh.restore(sessions.load(file))
+    for w in windows:
+        qtbot.addWidget(w)
+        w.show()
+        w.finish_contours()
+    assert [w.title for w in windows] == [w1.title, w2.title]
+    assert len(fresh.workspace.datasets) == 3  # each read once, though in two windows
+    order = [d.name for d in fresh.workspace.datasets]
+    assert order == ["a", "b", "c"]
+    index = {id(d): i for i, d in enumerate(fresh.workspace.datasets)}
+    for before, w in zip(saved, windows, strict=True):
+        after = w.state(index)
+        assert _comparable(after) == _comparable(before)
+    r1, r2 = windows
+    np.testing.assert_allclose(r1.vb.viewRange(), w1.vb.viewRange(), atol=1e-9)
+    assert r1.settings_dock.isHidden() and not r2.settings_dock.isHidden()
+    assert r2.tabs.tabText(r2.tabs.currentIndex()) == "View"
+    assert r2.entries[0].view.planes == w2.entries[0].view.planes  # the stack
+    assert r2.entries[0].view.planes[0] < r2.entries[0].view.planes[1]
+    assert r2.crosshair("black")[1] == 121.5 and r2.crosshair("red")[0] == 8.1
+    # what is drawn matches: the same contour vertices in each window
+    assert r1.n_vertices == w1.n_vertices and r2.n_vertices == w2.n_vertices
+    # a new window after the restore does not take a restored title
+    assert fresh.new_window([fresh.workspace.datasets[0]]).title not in {w1.title, w2.title}
+    fresh.windows[-1].close()
+
+
+def test_session_needs_files(qtbot, hub):
+    _window(qtbot, hub, hsqc())  # made in memory, not read from a file
+    with pytest.raises(ValueError, match="not read from a file"):
+        hub.session()
+
+
+def test_main_window_session_with_moved_files(qtbot, hub, tmp_path, monkeypatch):
+    import shutil
+
+    paths = _fake_files(tmp_path, monkeypatch, {"a": hsqc(), "b": hsqc(seed=1)})
+    main = MainWindow(hub)
+    qtbot.addWidget(main)
+    opened = main.open_paths(list(paths.values()))
+    w = hub.new_window(opened)
+    qtbot.addWidget(w)
+    monkeypatch.setattr(QtWidgets.QFileDialog, "getSaveFileName",
+                        lambda *a, **k: (str(tmp_path / "sessions" / "x"), ""))  # fmt: skip
+    (tmp_path / "sessions").mkdir()
+    saved = main.save_session()
+    assert saved == tmp_path / "sessions" / "x.nmrsession" and main.session_path == saved
+    assert main.save_session() == saved  # saved again without asking
+    assert "x.nmrsession" in main.windowTitle()
+
+    shutil.move(tmp_path / "data", tmp_path / "moved")
+    asked = []
+
+    def locate(ref, folder):
+        asked.append(ref.name)
+        return str(tmp_path / "moved" / "a.nv")
+
+    monkeypatch.setattr(main, "ask_locate", locate)
+    monkeypatch.setattr(main, "_confirm_close", lambda: True)
+    hub.workspace.datasets.clear()  # as in a new start of the viewer
+    windows = main.open_session(saved)
+    for x in windows:
+        qtbot.addWidget(x)
+    assert asked == ["a"]  # b was found by the same move
+    assert not w.isVisible() and hub.windows == windows  # the open window was closed
+    assert [e.dataset.path for e in windows[0].entries] == [
+        str(tmp_path / "moved" / "a.nv"), str(tmp_path / "moved" / "b.nv")]
+
+    # nothing found: the dataset is left out and the window opens with the rest
+    shutil.move(tmp_path / "moved" / "b.nv", tmp_path / "gone.nv")
+    monkeypatch.setattr(main, "ask_locate", lambda ref, folder: None)
+    hub.workspace.datasets.clear()
+    main.session_path = None
+    windows = main.open_session(tmp_path / "sessions" / "x.nmrsession")
+    for x in windows:
+        qtbot.addWidget(x)
+    # the session still names the old folder; a.nv is asked for again and refused too
+    assert windows[0].entries == []
+    main.close()

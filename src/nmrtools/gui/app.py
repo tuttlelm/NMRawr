@@ -6,18 +6,21 @@ from __future__ import annotations
 import logging
 import sys
 from collections.abc import Sequence
+from pathlib import Path
 
 from PySide6 import QtWidgets
 
 from nmrtools.gui.main_window import MainWindow
+from nmrtools.gui.session import SUFFIX
 from nmrtools.gui.spectrum_window import Hub
 
 log = logging.getLogger(__name__)
 
 
 def launch(paths: Sequence[str] = (), keys: str = "Set 1", bench: bool = False) -> int:
-    """Open the viewer with ``paths`` in one spectrum window; returns when it is closed. With
-    ``bench``, time a fixed sequence of redraws instead (`nmrtools.gui.bench`) and quit."""
+    """Open the viewer with ``paths`` in one spectrum window (a session file among them is
+    opened as a session); returns when it is closed. With ``bench``, time a fixed sequence of
+    redraws instead (`nmrtools.gui.bench`) and quit."""
     app = QtWidgets.QApplication.instance() or QtWidgets.QApplication(sys.argv[:1])
     app.setApplicationName("nmrtools")
     hub = Hub(keys=keys)
@@ -28,6 +31,13 @@ def launch(paths: Sequence[str] = (), keys: str = "Set 1", bench: bool = False) 
         return 0
     main = MainWindow(hub)
     main.show()
+    session_files = [p for p in paths if Path(p).suffix == SUFFIX]
+    paths = [p for p in paths if Path(p).suffix != SUFFIX]
+    for s in session_files[:1]:
+        main.open_session(s)
+    if len(session_files) > 1:
+        log.warning("one session at a time: %s opened, not %s", session_files[0],
+                    ", ".join(map(str, session_files[1:])))  # fmt: skip
     if paths:
         opened = main.open_paths(paths)
         if opened:

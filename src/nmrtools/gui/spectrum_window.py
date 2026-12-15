@@ -10,7 +10,9 @@ is Qt's own painter on the CPU, without OpenGL, so the window works over a remot
 
 from __future__ import annotations
 
+import copy
 import logging
+import re
 import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
@@ -46,6 +48,7 @@ from nmrtools.gui.model import (
     power_of_ten,
     readout_text,
 )
+from nmrtools.gui.session import DatasetRef, EntryState, Session, WindowState
 from nmrtools.gui.timing import RedrawLog
 from nmrtools.plots import PALETTES, palette_colors
 
@@ -109,6 +112,54 @@ class Hub(QtCore.QObject):
         if window in self.windows:
             self.windows.remove(window)
             self.windows_changed.emit()
+
+    def session(self) -> Session:
+        """The open windows as a session (`nmrtools.gui.session`). Datasets not read from a
+        file cannot be kept, so they raise."""
+        used = [e.dataset for w in self.windows for e in w.entries]
+        datasets = list(dict.fromkeys(d for d in self.workspace.datasets if d in used))
+        nofile = [d.name for d in datasets if not d.path]
+        if nofile:
+            raise ValueError(f"not read from a file, cannot go in a session: {nofile}")
+        index = {id(d): i for i, d in enumerate(datasets)}
+        return Session(
+            datasets=[DatasetRef(d.name, d.path) for d in datasets],
+            windows=[w.state(index) for w in self.windows],
+            crosshairs=copy.deepcopy(self.workspace.crosshairs.positions),
+        )
+
+    def restore(self, session: Session) -> list[SpectrumWindow]:
+        """Open the windows of ``session``: its datasets read (or taken from those open), each
+        window as saved. Datasets whose files are missing (``path`` None) or cannot be read
+        are left out, and said so."""
+        datasets: list[Dataset | None] = []
+        for ref in session.datasets:
+            if ref.path is None:
+                datasets.append(None)
+                continue
+            try:
+                datasets.append(self.workspace.open(ref.path))
+            except Exception as exc:  # noqa: BLE001 (any reader error: left out, not fatal)
+                log.error("session: %s (%s) cannot be read: %s", ref.name, ref.path, exc)
+                datasets.append(None)
+        for c, shifts in session.crosshairs.items():
+            if c in CROSSHAIRS and isinstance(shifts, dict):
+                self.workspace.crosshairs.positions[c] = {
+                    str(n): float(v) for n, v in shifts.items()}  # fmt: skip
+        opened = []
+        for st in session.windows:
+            numbers = [int(n) for n in re.findall(r"\d+", st.title)]
+            if st.title and numbers:
+                self._count = max(self._count, numbers[-1])
+            else:
+                self._count += 1
+            w = SpectrumWindow(self, st.title or f"Spectrum {self._count}")
+            self.windows.append(w)
+            w.apply_state(st, datasets)
+            opened.append(w)
+        self.windows_changed.emit()
+        self.crosshairs_changed.emit()
+        return opened
 
 
 class ContourItem(pg.GraphicsObject):
@@ -294,6 +345,17 @@ def _swatch(color: str) -> str:
     flat = f"background-color: {color}; border: 1px solid #808080; border-radius: 2px;"
     return (f"QPushButton {{ {flat} }} QPushButton:hover {{ border: 2px solid #404040; }} "
             f"QPushButton:pressed {{ {flat} }}")
+
+
+def _on_screen(rect: QtCore.QRect) -> QtCore.QRect:
+    """``rect`` as saved, unless no screen shows its top left corner (a session from another
+    machine or display): then the same size, on the primary screen."""
+    screens = QtGui.QGuiApplication.screens()
+    if any(s.availableGeometry().contains(rect.topLeft()) for s in screens) or not screens:
+        return rect
+    avail = QtGui.QGuiApplication.primaryScreen().availableGeometry()
+    w, h = min(rect.width(), avail.width()), min(rect.height(), avail.height())
+    return QtCore.QRect(avail.x() + 40, avail.y() + 40, w, h)
 
 
 def _tint(color: str, amount: float = 0.55) -> str:
@@ -962,6 +1024,69 @@ class SpectrumWindow(QtWidgets.QMainWindow):
                 values[c] = e.view.value_at(e.dataset, x, y)
         axes = (e.view.x_axis(e.dataset), e.view.y_axis(e.dataset))
         self.readout_label.setText(readout_text(positions, axes, values))
+
+    # ------------------------------------------------------------------ sessions
+
+    def state(self, index: dict[int, int]) -> WindowState:
+        """What a session keeps of this window (`nmrtools.gui.session`); ``index`` gives each
+        dataset's place in the session's list, by ``id``."""
+        g = self.geometry()
+        (x0, x1), (y0, y1) = self.vb.viewRange()
+        return WindowState(
+            title=self.title,
+            geometry=(g.x(), g.y(), g.width(), g.height()),
+            axes=copy.deepcopy(self.axes),
+            view=((float(x0), float(x1)), (float(y0), float(y1))),
+            level_exponent=self.level_exponent,
+            palette=self.palette,
+            mode=self.mode,
+            local_crosshairs=copy.deepcopy(self.local_crosshairs),
+            settings_shown=not self.settings_dock.isHidden(),
+            settings_tab=self.tabs.tabText(self.tabs.currentIndex()),
+            entries=[EntryState(index[id(e.dataset)], e.dims, copy.deepcopy(e.settings))
+                     for e in self.entries],  # fmt: skip
+        )
+
+    def apply_state(self, st: WindowState, datasets: list[Dataset | None]) -> None:
+        """Show what ``st`` describes, with ``datasets`` in the session's order (None: its file
+        was not found, and its entries are left out). Colours and levels are as saved, not
+        made afresh."""
+        if st.palette in PALETTES:
+            self.palette = st.palette
+        self.level_exponent = st.level_exponent
+        self.axes = copy.deepcopy(st.axes)
+        for es in st.entries:
+            d = datasets[es.dataset]
+            if d is None:
+                continue
+            if self.level_exponent is None:
+                self.level_exponent = level_exponent([d])
+            if self.axes is None:
+                self.axes = WindowAxes.for_dataset(d)
+            e = Entry(d, None, copy.deepcopy(es.contours), dims=es.dims)
+            e.view = DatasetView.for_axes(d, self.axes, e.dims)
+            if e.view is None:
+                self._not_shown(e)
+            self.entries.append(e)
+        self.local_crosshairs = {c: dict(st.local_crosshairs.get(c, {})) for c in CROSSHAIRS}
+        if st.geometry is not None:
+            self.setGeometry(_on_screen(QtCore.QRect(*st.geometry)))
+        self.settings_dock.setVisible(st.settings_shown)
+        for i in range(self.tabs.count()):
+            if self.tabs.tabText(i) == st.settings_tab:
+                self.tabs.setCurrentIndex(i)
+        self.set_mode("select" if st.mode == "select" else "cursor")
+        self._update_axes()
+        self.redraw_contours()
+        self.table.rebuild()
+        self.view_tab.rebuild()
+        self._update_plane_controls()
+        self.update_crosshairs()
+        self.setWindowTitle(f"{self.title}: " + ", ".join(e.dataset.name for e in self.entries))
+        if st.view is not None and self.entries:
+            self.vb.setRange(xRange=st.view[0], yRange=st.view[1], padding=0)
+        else:
+            self.full()
 
     # ------------------------------------------------------------------ timing
 

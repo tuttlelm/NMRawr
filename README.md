@@ -24,6 +24,7 @@ The viewer needs the `gui` extra (Qt for Python, pyqtgraph; `.[dev]` includes it
 uv pip install --python .venv/bin/python -e ".[gui]"
 .venv/bin/nmrtools-gui spectrum1.nv spectrum2.nv ...       # or python -m nmrtools.gui
 .venv/bin/nmrtools-gui --bench spectrum1.nv ... cbcanh.nv  # time redraws on this machine
+.venv/bin/nmrtools-gui work.nmrsession                     # reopen a saved session
 ```
 
 The spectra given open overlaid in one spectrum window. In a spectrum window: left click
@@ -35,7 +36,9 @@ and range of each axis, and for 3D data one plane or a stack of every plane in a
 arrows pan, Ctrl + up / down move the contour levels (Command on a Mac), up / down step
 through planes in a 3D window (Shift + up / down pans there), Page Up / Page Down step planes
 (Shift: 10), `m` switches between cursor and selection mode. "Set 2" in the Keys menu keeps
-the arrow keys for panning. The log pane of the main window shows the redraw times.
+the arrow keys for panning. The log pane of the main window shows the redraw times. File > Save session keeps the open
+windows (datasets, views, contour settings) for File > Open session; files moved since are
+asked for, and one found finds the others moved with it.
 
 ## Example
 

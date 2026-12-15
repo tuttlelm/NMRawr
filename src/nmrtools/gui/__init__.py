@@ -2,13 +2,15 @@
 """The spectrum viewer (docs/GUI.md). It needs the ``gui`` extra (``pip install
 "nmrtools[gui]"``: Qt for Python, pyqtgraph, contourpy).
 
-Started with ``nmrtools-gui [SPECTRUM ...]`` or ``python -m nmrtools.gui``. ``--bench`` runs a
+Started with ``nmrtools-gui [SPECTRUM ...]`` or ``python -m nmrtools.gui``; a session file
+(``.nmrsession``) given there is opened as a session. ``--bench`` runs a
 fixed sequence of pans, zooms and plane steps on the spectra given and logs the redraw times,
 for comparing machines (``nmrtools-gui --bench FILE ...``).
 
 This is the prototype (docs/GUI.md, "Order of work", step 1): datasets, separate spectrum
 windows, contour levels, crosshairs, the keys, 3D planes, and redraw times in the log. The
-modules without Qt (`model`, `contours`, `keys`, `timing`) import without the extra.
+modules without Qt (`model`, `contours`, `keys`, `timing`, `session`) import without the
+extra.
 """
 
 from __future__ import annotations
@@ -32,7 +34,8 @@ def available() -> bool:
 
 def _parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(prog="nmrtools-gui", description="nmrtools spectrum viewer")
-    p.add_argument("spectra", nargs="*", help="spectra to open (.nv, NMRPipe, Sparky .ucsf)")
+    p.add_argument("spectra", nargs="*", help="spectra to open (.nv, NMRPipe, Sparky .ucsf), or a "
+                                                "session (.nmrsession)")
     p.add_argument("--keys", choices=("Set 1", "Set 2"), default="Set 1", help="key layout")
     p.add_argument("--bench", action="store_true",
                    help="time a fixed sequence of redraws on the spectra given, then "

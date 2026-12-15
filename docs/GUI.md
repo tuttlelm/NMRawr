@@ -282,6 +282,44 @@ enough to follow a slider. Lines are kept per level, so moving the levels one st
 ratio between them) computes one new level per dataset. Redraw times measured with the
 prototype are under "Order of work", step 1.
 
+## Sessions
+
+Built 15 Dec 2026 (owner: before the peak lists, so a set of windows need not be built again
+each time the viewer starts). File menu: Open session, Save session (Ctrl+S; to the session
+last opened or saved) and Save session as; a session file given on the command line opens as
+a session. Module `nmrtools.gui.session` (no Qt).
+
+- **What it keeps:** the datasets by file (each read once on opening, however many windows
+  show it), and per spectrum window its title, place and size on the screen, axes (nuclei, z
+  range, linked boxes), shown ranges, the window's power of ten for levels, palette, cursor or
+  selection mode, the crosshair positions of unlinked axes, whether the settings panel is open
+  and which tab, and per dataset its dimension choices and contour settings (shown, selected,
+  signs, colours, width, level, lines, climb), as saved, not made afresh. The shared
+  crosshair positions too. Not the key layout (a setting of the viewer, not of a session),
+  and no data.
+- **Format:** JSON, with a format name and a version. Planned as TOML; Python reads TOML but
+  cannot write it without another package, and JSON needs none. Reading is tolerant: keys a
+  version does not know are logged and skipped, missing ones take their defaults, and a
+  session from a newer version opens with what this one knows (and says so).
+- **Paths:** relative to the session file when the dataset lies in its folder or below (a
+  folder copied to another machine opens), else absolute, always with `/`; the absolute path
+  is written as well, so a session file moved on its own still finds its data.
+- **Files not found:** the viewer asks for each one (Cancel leaves it out). One found also
+  finds the others moved the same way (the folders that differ between its old and new path
+  replaced in theirs). Datasets left out are named in the status bar and the log; their
+  windows open with the rest.
+- Opening a session closes the spectrum windows open (after asking). Datasets made in memory
+  (not read from a file) cannot go in a session, and saving says so.
+- A window off every screen (a session from another display) is put on the main screen at
+  its saved size.
+
+Measured on the FimH overlay (3 temperatures) and the nAD + ABD2 CBCANH in a second window
+with a 4 ppm 15N stack: restored in 1.9 s (reading the files and their noise), with the same
+contour vertices, planes and ranges as saved.
+
+Later: peak lists and their display settings (with the peak lists), panel grids, linked axes
+between windows, and asking before closing when a session has changed since it was saved.
+
 ## Peak lists
 
 Proposal (14 Dec 2026). Peak lists are part of the viewer and need nothing from the tracker.
@@ -519,10 +557,9 @@ says when one differs from its default.
   peak), peak list, action, peak number and position (so a decision can be matched again by
   position after re-picking), and when it was made. The library reads it and passes it to
   `track_series`.
-- **Session file** (TOML): datasets and lists open, windows, views, zooms, contour settings,
-  selections, layout. Saving and opening a session comes with the viewer, before any tracker
-  work, so a set of windows can be reopened as it was. A tracker project is referred to from
-  the session; it is not part of it.
+- **Session file** (`.nmrsession`; built 15 Dec 2026, before the peak lists, at the owner's
+  choice): see "Sessions". A tracker project will be referred to from the session; it is not
+  part of it.
 - **Output:** one `.xpk` per spectrum (`TrackResult.peak_table` with the comments it writes
   now), the track summary table (CSV), and figures through `plots`.
 - **Where (owner):** chosen when saving; by default beside the data.
@@ -704,7 +741,8 @@ the peak table column `sample` was renamed to `peaklist` ("Names").
 2. **Viewer:** the rest of it: open datasets, separate spectrum windows, linked axes, ranges
    per nucleus, contour controls, crosshairs with the readout window, cursor and selection
    modes, the keys above, figure export, 3D planes, projections, stacks and strips, peak lists (read, show, edit, write),
-   peak tables, the peak inspector, and saving and opening sessions (library items 8-12).
+   peak tables, the peak inspector, and saving and opening sessions (built; "Sessions")
+   (library items 8-12).
    Useful alone; none of it needs the tracker.
 3. **Samples and conditions:** the model and sample records, the "Samples" panel, shift lists
    per sample + conditions, the titration table (library items 13, 14 and 16).
