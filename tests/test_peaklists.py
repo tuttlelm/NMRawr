@@ -171,3 +171,81 @@ def test_real_lists_read_whole():
             pd.testing.assert_frame_equal(pl.table, t)
             assert len(pl.peaks) == len(t)
     assert n_read > 300 and n3 > 0
+
+
+def test_editing_keeps_numbers_and_the_table(tmp_path):
+    (pl,) = io.read_peaklists_nd(_write(tmp_path, "hncacb.xpk", XPK_3D))
+    assert pl.next_number() == 4  # after the highest (3), not the count
+    numbers = pl.add([{"ppm_0": 7.9, "ppm_1": 60.0, "ppm_2": 121.0, "width_0": 0.03,
+                       "intensity": 3.0, "peak": 99}])  # fmt: skip
+    assert numbers == [4] and pl.peaks["peak"].tolist() == [0, 3, 4]
+    assert pl.labels(0).tolist() == ["12.HN", "", ""]
+    pl.update(3, ppm_0=8.45, label_0="13.HN", comment="moved")
+    assert pl.peaks.loc[1, ["ppm_0", "label_0", "comment"]].tolist() == [8.45, "13.HN", "moved"]
+    # the peak table follows the edits
+    assert pl.table["peak"].tolist() == [0, 3, 4]
+    assert pl.table.set_index("peak").loc[3, "label"] == "13.HN"
+    assert pl.delete([0, 77]) == 1 and pl.peaks["peak"].tolist() == [3, 4]
+    assert pl.table["peak"].tolist() == [3, 4]
+    with pytest.raises(KeyError):
+        pl.update(0, ppm_0=1.0)
+    with pytest.raises(KeyError):
+        pl.update(3, nonsense=1.0)
+
+
+def test_xpk_round_trip_keeps_unchanged_fields(tmp_path):
+    from nmrtools.io.xpk import parse_xpk
+
+    src = _write(tmp_path, "hncacb.xpk", XPK_3D.replace("{0.0} {} {12.N}", "{0.0} {x} {12.N}"))
+    (pl,) = io.read_peaklists_nd(src)
+    out = tmp_path / "copy.xpk"
+    io.write_xpk_peaklist(pl, out)
+    assert parse_xpk(out)[1].equals(parse_xpk(src)[1])  # every field as read
+    # an edit changes only its fields; the peak's other fields (user field "x") stay as read
+    pl.update(0, ppm_2=120.5, intensity=6.0)
+    pl.add([{"ppm_0": 7.9, "ppm_1": 60.0, "ppm_2": 121.0}])
+    io.write_xpk_peaklist(pl, out)
+    header, raw = parse_xpk(out)
+    assert header.dims == ["HN", "13C", "15N"] and header.sf == [500.132, 125.765, 50.684]
+    first = raw.iloc[0]
+    assert first["15N.P"] == "120.50000" and first["int"] == "6"
+    assert first["13C.U"] == "x" and first["HN.P"] == "8.20"  # unchanged text kept
+    new = raw.iloc[2]
+    assert new["pk"] == "4" and new["HN.E"] == "++" and new["HN.L"] == ""
+    (back,) = io.read_peaklists_nd(out)
+    np.testing.assert_allclose(back.ppm(2), [120.5, 118.7, 121.0])
+
+
+def test_write_xpk_from_another_format(tmp_path):
+    from tests.test_peaklists import SPARKY_3D
+
+    (pl,) = io.read_peaklists_nd(_write(tmp_path, "c.list", SPARKY_3D))
+    out = tmp_path / "c.xpk"
+    io.write_xpk_peaklist(pl, out)
+    (back,) = io.read_peaklists_nd(out)
+    assert [d.name for d in back.dims] == ["w1", "w2", "w3"]
+    np.testing.assert_allclose(back.ppm(1), pl.ppm(1))
+    assert back.labels(2).tolist() == pl.labels(2).tolist()
+
+
+@pytest.mark.skipif(not DATA.exists(), reason="test data not found")
+def test_real_lists_written_back_as_read(tmp_path):
+    """Every readable .xpk among the first 400 under the test data is written back field for
+    field as read, and its peak table made again from the peaks equals the reader's."""
+    from nmrtools.io.xpk import parse_xpk
+
+    out = tmp_path / "x.xpk"
+    n = 0
+    for f in sorted(DATA.rglob("*.xpk"))[:400]:
+        try:
+            (pl,) = io.read_peaklists_nd(f)
+        except ValueError:
+            continue
+        io.write_xpk_peaklist(pl, out)
+        h1, r1 = parse_xpk(f)
+        h2, r2 = parse_xpk(out)
+        assert h1 == h2 and r1.equals(r2), f
+        if pl.table is not None:
+            pd.testing.assert_frame_equal(pl.to_table(), pl.table)
+        n += 1
+    assert n > 300

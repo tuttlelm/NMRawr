@@ -28,6 +28,10 @@ dimensions, the direct one first).
 
 Labels are kept per dimension as written, so a label in the heteronucleus column only (which
 the peak table, labelled from the proton column, reads as unassigned) is kept and can be shown.
+
+Editing (`PeakList.add`, `delete`, `update`) keeps peak numbers: a peak keeps its number
+through every change, and a new one takes the next after the highest in the list. The peak
+table is made again from the edited peaks (`to_table`).
 """
 
 from __future__ import annotations
@@ -141,6 +145,92 @@ class PeakList:
     def describe(self) -> str:
         names = " x ".join(d.nucleus or d.name for d in self.dims)
         return f"{names}, {len(self.peaks)} peaks"
+
+    def rows(self, numbers) -> np.ndarray:
+        """Row positions of the peaks ``numbers`` (those in the list)."""
+        return np.flatnonzero(np.isin(self.peaks["peak"].to_numpy(), list(numbers)))
+
+    # ---------------------------------------------------------------- editing
+
+    def next_number(self) -> int:
+        """The number a new peak takes: one after the highest in the list (0 when empty)."""
+        numbers = self.peaks["peak"].dropna()
+        return int(numbers.max()) + 1 if len(numbers) else 0
+
+    def add(self, peaks: pd.DataFrame | list[dict]) -> list[int]:
+        """Add peaks (columns as in `peaks`; ``peak`` is ignored) with new numbers, in order;
+        returns their numbers."""
+        new = pd.DataFrame(peaks).copy()
+        start = self.next_number()
+        numbers = list(range(start, start + len(new)))
+        new["peak"] = numbers
+        if len(new):
+            new = self.normalized(new, self.ndim)
+            self.peaks = pd.concat([self.peaks, new[self.peaks.columns.intersection(new.columns)]],
+                                   ignore_index=True)  # fmt: skip
+            self.peaks = self.normalized(self.peaks, self.ndim)
+            self.refresh_table()
+        return numbers
+
+    def delete(self, numbers) -> int:
+        """Remove the peaks ``numbers``; returns how many were removed."""
+        rows = self.rows(numbers)
+        if len(rows):
+            self.peaks = self.peaks.drop(index=self.peaks.index[rows]).reset_index(drop=True)
+            self.refresh_table()
+        return len(rows)
+
+    def update(self, number: int, **values) -> None:
+        """Set columns of peak ``number`` (``ppm_0=8.1``, ``label_1="12.N"``, ``comment=...``)."""
+        rows = self.rows([number])
+        if not len(rows):
+            raise KeyError(f"{self.name}: no peak {number}")
+        unknown = set(values) - set(self.peaks.columns)
+        if unknown:
+            raise KeyError(f"{self.name}: no column {sorted(unknown)}")
+        for col, value in values.items():
+            self.peaks.loc[self.peaks.index[rows[0]], col] = value
+        self.refresh_table()
+
+    def proton_and_x(self) -> tuple[int, int] | None:
+        """The dimensions the peak table uses: the first 1H and the first 15N, else the first
+        other dimension whose nucleus is known; None without such a pair."""
+        nuclei = self.nuclei
+        protons = [i for i, n in enumerate(nuclei) if n == "1H"]
+        others = [i for i, n in enumerate(nuclei) if n not in (None, "1H")]
+        if not protons or not others:
+            return None
+        x = next((i for i in others if nuclei[i] == "15N"), others[0])
+        return protons[0], x
+
+    def to_table(self) -> pd.DataFrame | None:
+        """The peak table (`nmrtools.peaks`) of the peaks as they are now, from the dimensions
+        `proton_and_x` gives; None without them."""
+        pair = self.proton_and_x()
+        if pair is None:
+            return None
+        h, x = pair
+        d = self.peaks
+        return pk.make_table(pd.DataFrame({
+            "peaklist": self.name,
+            "peak": d["peak"],
+            "ppm_h": d[f"ppm_{h}"],
+            "ppm_x": d[f"ppm_{x}"],
+            "nucleus_x": pk.normalize_nucleus(self.dims[x].nucleus),
+            "sw_x": self.dims[x].sw_ppm,
+            "label_h_raw": d[f"label_{h}"],
+            "label_x_raw": d[f"label_{x}"],
+            "width_h": d[f"width_{h}"],
+            "width_x": d[f"width_{x}"],
+            "volume": d["volume"],
+            "intensity": d["intensity"],
+            "status": d["status"],
+            "comment": d["comment"],
+        }))  # fmt: skip
+
+    def refresh_table(self) -> None:
+        """Make the peak table again after the peaks changed."""
+        self.table = self.to_table()
 
     @classmethod
     def from_table(cls, table: pd.DataFrame, name: str | None = None,

@@ -31,6 +31,7 @@ from nmrtools.io.xpk import (
     read_xpk_file,
     read_xpk_peaklist,
     write_xpk,
+    write_xpk_peaklist,
 )
 from nmrtools.peaklists import PeakList
 
@@ -56,6 +57,7 @@ __all__ = [
     "read_xpk_peaklist",
     "write_sparky",
     "write_xpk",
+    "write_xpk_peaklist",
 ]
 
 

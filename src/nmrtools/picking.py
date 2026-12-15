@@ -343,3 +343,113 @@ def pick_near(
         if dist <= 1.0:
             rows.append((ph, px, sign * height, height / sigma, dist))
     return pd.DataFrame(rows, columns=columns).sort_values("distance", ignore_index=True)
+
+
+def widths_at(spectrum: Spectrum, ppm_h: float, ppm_x: float,
+              offset: float = 0.0) -> tuple[float, float]:  # fmt: skip
+    """Full widths at half height (ppm) along the 1H and heteronucleus axes of the peak whose
+    top is at (``ppm_h``, ``ppm_x``), read at the nearest grid point, as `pick_peaks` reads
+    them; NaN along an axis where the line does not fall to half (a neighbour, the edge)."""
+    h_ax, x_ax = spectrum.hsqc_axes()
+    ah, ax = spectrum.axes[h_ax], spectrum.axes[x_ax]
+    idx = {h_ax: int(round(float(ah.index(ppm_h)))), x_ax: int(round(float(ax.index(ppm_x))))}
+    shape = spectrum.data.shape
+    if not all(0 <= idx[a] < shape[a] for a in (0, 1)):
+        return np.nan, np.nan
+    d = spectrum.data - offset
+    top = float(d[idx[0], idx[1]])
+    if top == 0:
+        return np.nan, np.nan
+    d = np.sign(top) * d
+    half = abs(top) / 2.0
+    w0 = _width(d[:, idx[1]], idx[0], half)
+    w1 = _width(d[idx[0], :], idx[1], half)
+    widths = {0: w0, 1: w1}
+    return widths[h_ax] * ah.ppm_per_point, widths[x_ax] * ax.ppm_per_point
+
+
+def peak_at(
+    spectrum: Spectrum,
+    ppm_h: float,
+    ppm_x: float,
+    noise: NoiseEstimate | float,
+    radius: int = 6,
+    threshold: float = 4.0,
+) -> dict | None:
+    """The peak nearest a position, for picking one peak by hand: the closest local maximum
+    within ``radius`` points along each axis, of the sign of the spectrum there (positive at
+    zero), above ``threshold`` x noise; its refined position and height, widths at half height
+    (`widths_at`) and signal-to-noise. None when there is none. (At 2 x noise a maximum of the
+    noise is nearly always found within 6 points; at 4 x, rarely.)"""
+    h_ax, x_ax = spectrum.hsqc_axes()
+    ah, ax = spectrum.axes[h_ax], spectrum.axes[x_ax]
+    offset = noise.offset if isinstance(noise, NoiseEstimate) else 0.0
+    here = value_at(spectrum, ppm_h, ppm_x, offset)
+    sign = -1.0 if np.isfinite(here) and here < 0 else 1.0
+    found = pick_near(spectrum, ppm_h, ppm_x, radius * ah.ppm_per_point,
+                      radius * ax.ppm_per_point, threshold, noise, sign)  # fmt: skip
+    if found.empty:
+        return None
+    best = found.iloc[0]
+    w_h, w_x = widths_at(spectrum, best["ppm_h"], best["ppm_x"], offset)
+    return {"ppm_h": float(best["ppm_h"]), "ppm_x": float(best["ppm_x"]),
+            "intensity": float(best["intensity"]), "width_h": w_h, "width_x": w_x,
+            "snr": float(best["snr"])}  # fmt: skip
+
+
+def recentre(
+    spectrum: Spectrum,
+    ppm_h,
+    ppm_x,
+    noise: NoiseEstimate | float,
+    radius: int = 4,
+    threshold: float = 5.0,
+    ids=None,
+) -> pd.DataFrame:
+    """Peaks moved to the nearest local maximum within ``radius`` points along each axis (of
+    the sign of the spectrum at each), one row per position given, in order; ``ids`` names
+    them in the notes (peak numbers; their order by default).
+
+    Two peaks are never moved onto one maximum (a peak on a shoulder may be placed there on
+    purpose): the one nearest the maximum moves, the others stay, and say so. A peak with no
+    maximum above ``threshold`` x noise nearby stays (a placeholder is not moved onto the
+    noise). Returns
+    ``ppm_h``, ``ppm_x`` (new, or as given when not moved), ``intensity`` (at the maximum, NaN
+    when not moved), ``moved`` and ``note`` (why one was not moved)."""
+    h_ax, x_ax = spectrum.hsqc_axes()
+    ah, ax = spectrum.axes[h_ax], spectrum.axes[x_ax]
+    offset = noise.offset if isinstance(noise, NoiseEstimate) else 0.0
+    ppm_h = np.atleast_1d(np.asarray(ppm_h, float))
+    ppm_x = np.atleast_1d(np.asarray(ppm_x, float))
+    ids = list(range(len(ppm_h))) if ids is None else list(ids)
+    best: list[tuple | None] = []
+    for h, x in zip(ppm_h, ppm_x, strict=True):
+        here = value_at(spectrum, h, x, offset)
+        sign = -1.0 if np.isfinite(here) and here < 0 else 1.0
+        found = pick_near(spectrum, h, x, radius * ah.ppm_per_point, radius * ax.ppm_per_point,
+                          threshold, noise, sign)  # fmt: skip
+        if found.empty:
+            best.append(None)
+            continue
+        f = found.iloc[0]
+        key = (int(round(float(ah.index(f["ppm_h"])))), int(round(float(ax.index(f["ppm_x"])))))
+        best.append((key, float(f["ppm_h"]), float(f["ppm_x"]), float(f["intensity"]),
+                     float(f["distance"])))  # fmt: skip
+    out = pd.DataFrame({"ppm_h": ppm_h, "ppm_x": ppm_x, "intensity": np.nan,
+                        "moved": False, "note": ""})  # fmt: skip
+    claims: dict[tuple, list[int]] = {}
+    for i, b in enumerate(best):
+        if b is None:
+            out.loc[i, "note"] = f"no maximum within {radius} points"
+        else:
+            claims.setdefault(b[0], []).append(i)
+    for rows in claims.values():
+        rows = sorted(rows, key=lambda i: best[i][4])
+        keep = rows[0]
+        _, h, x, height, _ = best[keep]
+        out.loc[keep, ["ppm_h", "ppm_x", "intensity", "moved"]] = [h, x, height, True]
+        for i in rows[1:]:
+            out.loc[i, "note"] = f"shares its maximum with peak {ids[keep]}: left in place"
+    moved = int(out["moved"].sum())
+    log.info("%s: %d of %d peaks re-centred", spectrum.name, moved, len(out))
+    return out

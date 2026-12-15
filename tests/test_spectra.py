@@ -18,7 +18,7 @@ from scipy.spatial import cKDTree
 from nmrtools import io
 from nmrtools.io.nmrview import MAGIC, read_nv, read_nv_header, read_par
 from nmrtools.io.spectra import read_pipe, read_spectrum, read_ucsf
-from nmrtools.picking import NoiseEstimate, estimate_noise, pick_peaks
+from nmrtools.picking import NoiseEstimate, estimate_noise, peak_at, pick_peaks, recentre, widths_at
 from nmrtools.spectrum import Axis, Spectrum, axis_nucleus
 
 DATA = Path(os.environ.get("NMRTOOLS_TESTDATA", "/data/tuttle/nmrdata"))
@@ -415,3 +415,42 @@ def test_t1_ridges_are_flagged_not_dropped():
     assert len(weak) == 1 and not weak["ridge"].any()  # a weak real peak elsewhere: kept clean
     dropped = pick_peaks(s, noise=1.0, threshold=10, reject_ridges=True)
     assert len(dropped) == len(t) - int(t["ridge"].sum()) == 2  # the strong and the weak peak
+
+
+def test_peak_at_picks_one_peak_with_widths(synthetic):
+    h, x = synthetic.axes[1], synthetic.axes[0]
+    noise = estimate_noise(synthetic)
+    # a click a few points off the first peak: its maximum, height and widths
+    p = peak_at(synthetic, float(h.ppm(43.0)), float(x.ppm(21.5)), noise)
+    assert h.index(p["ppm_h"]) == pytest.approx(40.6, abs=0.4)
+    assert x.index(p["ppm_x"]) == pytest.approx(20.3, abs=0.4)
+    assert p["intensity"] == pytest.approx(100.0, abs=3.0)
+    assert p["width_h"] / h.ppm_per_point == pytest.approx(WIDTHS[1], rel=0.1)
+    assert p["width_x"] / x.ppm_per_point == pytest.approx(WIDTHS[0], rel=0.15)
+    assert p["snr"] == pytest.approx(p["intensity"] / noise.sigma)
+    # a negative peak: the sign of the spectrum where clicked
+    q = peak_at(synthetic, float(h.ppm(251.0)), float(x.ppm(30.0)), noise)
+    assert q["intensity"] == pytest.approx(-50.0, abs=3.0)
+    # nothing near: None
+    assert peak_at(synthetic, float(h.ppm(150.0)), float(x.ppm(110.0)), noise) is None
+    # widths at a peak's top, as the picker reads them
+    w_h, w_x = widths_at(synthetic, p["ppm_h"], p["ppm_x"], noise.offset)
+    assert (w_h, w_x) == (p["width_h"], p["width_x"])
+
+
+def test_recentre_never_moves_two_peaks_onto_one_maximum(synthetic):
+    h, x = synthetic.axes[1], synthetic.axes[0]
+    noise = estimate_noise(synthetic)
+    # peak 10 two points off the first maximum, peak 11 three points off it (a shoulder placed
+    # on purpose), peak 12 off the second maximum, peak 13 where there is nothing
+    pos = [(42.6, 20.3), (37.6, 20.3), (100.2, 51.5), (150.0, 110.0)]
+    out = recentre(synthetic, [float(h.ppm(c1)) for c1, _ in pos],
+                   [float(x.ppm(c0)) for _, c0 in pos], noise, ids=[10, 11, 12, 13])
+    assert out["moved"].tolist() == [True, False, True, False]
+    assert h.index(out.loc[0, "ppm_h"]) == pytest.approx(40.6, abs=0.4)
+    assert x.index(out.loc[2, "ppm_x"]) == pytest.approx(50.0, abs=0.4)
+    assert out.loc[0, "intensity"] == pytest.approx(100.0, abs=3.0)
+    # the one left keeps its place, and says why
+    assert h.index(out.loc[1, "ppm_h"]) == pytest.approx(37.6)
+    assert "shares its maximum with peak 10" in out.loc[1, "note"]
+    assert "no maximum" in out.loc[3, "note"] and np.isnan(out.loc[3, "intensity"])

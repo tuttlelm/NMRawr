@@ -256,6 +256,98 @@ def read_xpk_peaklist(path: str | Path, peaklist: str | None = None) -> PeakList
                     XpkFile(header, raw, table))  # fmt: skip
 
 
+def _same(raw: object, value: object) -> bool:
+    """Whether a raw field (a string as read) holds ``value`` (a number, or text)."""
+    if raw is None:
+        return False
+    if isinstance(value, str):
+        return str(raw) == value
+    try:
+        a = float(str(raw))
+    except ValueError:
+        return False
+    if value is None or value is pd.NA or (isinstance(value, float) and np.isnan(value)):
+        return np.isnan(a)
+    return a == float(value)
+
+
+def write_xpk_peaklist(pl: PeakList, path: str | Path) -> None:
+    """Write a peak list with all its dimensions as an ``.xpk`` file (library item 10 of
+    docs/GUI.md: the round trip).
+
+    A list read from ``.xpk`` keeps its header, columns and every field of each peak as read
+    where its value is unchanged: couplings, bounds, user fields and flags, and the shifts,
+    widths, labels, heights and comments not edited, in their original text. Edited values are
+    written new; new peaks get NMRViewJ's defaults for the fields the list does not hold. A
+    list from another format gets a header from its dimensions."""
+    src = pl.source if isinstance(pl.source, XpkFile) else None
+    if src is not None and len(src.header.dims) == pl.ndim:
+        header = src.header
+        raw = {int(r["pk"]): r for _, r in src.raw.iterrows() if str(r["pk"]).lstrip("-").isdigit()}
+    else:
+        names = [d.name for d in pl.dims]
+        if len(set(names)) != len(names):
+            names = [f"{d.nucleus or 'X'}{i + 1}" for i, d in enumerate(pl.dims)]
+        sw = [d.sw if np.isfinite(d.sw) else 0.0 for d in pl.dims]
+        sf = [d.sf if np.isfinite(d.sf) else 0.0 for d in pl.dims]
+        header = XpkHeader(dims=names, dataset="", sw=sw, sf=sf)
+        raw = {}
+    columns = header.columns or [
+        *(f"{d}.{f}" for d in header.dims for f in _DIM_FIELDS), "vol", "int", "stat",
+        "comment", "flag0",
+    ]  # fmt: skip
+    braced = {c for c in columns if c.endswith((".L", ".J", ".U")) or c == "comment"}
+    defaults = {"B": "0.0", "E": "++", "J": "0.0", "U": "", "W": "0.0", "P": "0.0", "L": ""}
+
+    out = [
+        "label dataset sw sf" + (" condition" if header.condition is not None else ""),
+        " ".join(header.dims),
+        header.dataset,
+        " ".join(f"{v}" for v in header.sw),
+        " ".join(f"{v}" for v in header.sf),
+    ]
+    if header.condition is not None:
+        out.append(header.condition)
+    out.append(" ".join(columns))
+
+    def number(value, fmt: str, missing: str) -> str:
+        if value is None or value is pd.NA or (isinstance(value, float) and np.isnan(value)):
+            return missing
+        return format(float(value), fmt)
+
+    for row in pl.peaks.itertuples(index=False):
+        rec = row._asdict()
+        old = raw.get(int(rec["peak"]))
+        values: dict[str, object] = {}
+        for i, d in enumerate(header.dims):
+            values[f"{d}.L"] = rec[f"label_{i}"]
+            values[f"{d}.P"] = rec[f"ppm_{i}"]
+            values[f"{d}.W"] = rec[f"width_{i}"]
+        values.update({"vol": rec["volume"], "int": rec["intensity"], "stat": rec["status"],
+                       "comment": rec["comment"]})  # fmt: skip
+        fields = []
+        for c in columns:
+            if old is not None and c in old.index and (c not in values or _same(old[c], values[c])):
+                v = old[c]  # as read
+            elif c in values:
+                suffix = c.rsplit(".", 1)[-1]
+                if c.endswith((".L",)) or c == "comment":
+                    v = values[c] or ""
+                elif suffix in ("P", "W"):
+                    v = number(values[c], ".5f", "0.0")
+                elif c == "stat":
+                    v = number(values[c], ".0f", "0")
+                else:
+                    v = number(values[c], "g", "0.0")
+            else:
+                suffix = c.rsplit(".", 1)[-1] if "." in c else ""
+                v = defaults.get(suffix, "0")
+            fields.append(_fmt_field(v, c in braced))
+        out.append(f"{rec['peak']} " + " ".join(fields))
+    Path(path).write_text("\n".join(out) + "\n")
+    log.info("%s: %d peaks written", path, len(pl.peaks))
+
+
 def _fmt_field(value: object, braced: bool) -> str:
     text = "" if value is None or (isinstance(value, float) and np.isnan(value)) else str(value)
     return "{" + text + "}" if braced else text
