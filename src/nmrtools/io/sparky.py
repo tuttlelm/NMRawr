@@ -13,6 +13,7 @@ residue (``G12N-H``). For a 15N HSQC, w1 is usually the 15N shift and w2 the pro
 
 from __future__ import annotations
 
+import logging
 import re
 from pathlib import Path
 
@@ -20,6 +21,9 @@ import pandas as pd
 
 from nmrtools import peaks as pk
 from nmrtools._deprecation import renamed_kwargs
+from nmrtools.peaklists import ListDim, PeakList
+
+log = logging.getLogger(__name__)
 
 # residue name, number, optional minor-state letter (lower case), atom (starting upper case)
 _ATOM = re.compile(r"^([A-Za-z]*?)(-?\d+)([a-z]?)([A-Z][A-Za-z0-9']*)$")
@@ -63,6 +67,94 @@ def _proton_label(assignment: str, h_index: int) -> str:
     return ""
 
 
+def _parse_sparky(path: Path) -> tuple[list[str], list[dict[str, str]]]:
+    """The header (column names) and one dict of fields per peak of a Sparky list."""
+    lines = [ln for ln in path.read_text().splitlines() if ln.strip()]
+    if not lines:
+        raise ValueError(f"{path}: empty file")
+    header = lines[0].replace("Data Height", "Data_Height").split()
+    header = [h.replace("Data_Height", "Data Height") for h in header]
+    if header[0] != "Assignment":
+        raise ValueError(f"{path}: first column is {header[0]!r}, expected 'Assignment'")
+    rows = []
+    for n, line in enumerate(lines[1:]):
+        fields = line.split()
+        if len(fields) < len(header):
+            raise ValueError(
+                f"{path}: line {n + 2} has {len(fields)} fields, expected {len(header)}"
+            )
+        rows.append(dict(zip(header, fields, strict=False)))
+    return header, rows
+
+
+def _dim_labels(assignment: str, n: int) -> list[str]:
+    """A label per dimension (``"<resname><resid>.<atom>"``) from a Sparky assignment, the
+    residue carried from earlier atoms; "" for ``?`` or a missing atom."""
+    parts = _split_assignment(assignment)
+    out, residue = [], None
+    for i in range(n):
+        part = parts[i] if i < len(parts) else "?"
+        m = _ATOM.match(part)
+        if m:
+            residue = m.group(1) + m.group(2) + m.group(3)
+            atom = m.group(4)
+        else:
+            atom = part
+        if "?" in part or not part:
+            out.append("")
+        elif m is None and residue is None:
+            out.append(part)  # not understood (lower-case atoms...): kept as written
+        else:
+            out.append(f"{residue}.{atom}")
+    return out
+
+
+def _atom_nucleus(label: str) -> str | None:
+    """The nucleus of a label's atom (``H``, ``HN``, ``HA`` -> 1H; ``N`` -> 15N; ``C``, ``CA``
+    -> 13C; in a label not understood, such as ``881hn``, the letters after the number), else
+    None."""
+    atom = label.rsplit(".", 1)[-1] if "." in label else re.sub(r"^.*\d", "", label)
+    return {"H": "1H", "N": "15N", "C": "13C"}.get(atom[:1].upper())
+
+
+def read_sparky_peaklist(path: str | Path, peaklist: str | None = None) -> PeakList:
+    """Read a Sparky ``.list`` with every dimension (`nmrtools.peaklists.PeakList`), named
+    ``w1``, ``w2``... as in the file. Sparky lists do not record nuclei; each dimension's is
+    taken from the atoms assigned in it when they agree (None otherwise). The peak table uses
+    the last 1H dimension (the direct one, in Sparky's order) and a 15N dimension, else a 13C
+    one (None when there is no such pair)."""
+    path = Path(path)
+    name = peaklist if peaklist is not None else path.stem
+    header, rows = _parse_sparky(path)
+    wcols = [h for h in header if re.fullmatch(r"w\d+", h)]
+    if not wcols:
+        raise ValueError(f"{path}: no shift columns (w1, w2...) in {header}")
+    labels = [_dim_labels(r["Assignment"], len(wcols)) for r in rows]
+    nuclei = []
+    for i, w in enumerate(wcols):
+        seen = {_atom_nucleus(lab[i]) for lab in labels if lab[i]} - {None}
+        if len(seen) > 1:
+            log.warning("%s: %s has atoms of %s; its nucleus is left unknown", path.name, w,
+                        ", ".join(sorted(seen)))  # fmt: skip
+        nuclei.append(seen.pop() if len(seen) == 1 else None)
+    peaks = {"peak": range(len(rows))}
+    for i, w in enumerate(wcols):
+        peaks[f"label_{i}"] = [lab[i] for lab in labels]
+        peaks[f"ppm_{i}"] = [float(r[w]) for r in rows]
+    for col, target in _KNOWN.items():
+        if col in header:
+            peaks[target] = [float(r[col]) for r in rows]
+    dims = tuple(ListDim(w, n) for w, n in zip(wcols, nuclei, strict=True))
+    protons = [w for w, n in zip(wcols, nuclei, strict=True) if n == "1H"]
+    hetero = [w for n_ in ("15N", "13C") for w, n in zip(wcols, nuclei, strict=True) if n == n_]
+    table = None
+    if protons and hetero:
+        x = hetero[0]
+        table = read_sparky(path, name, h_column=protons[-1], x_column=x,
+                            nucleus_x=nuclei[wcols.index(x)])  # fmt: skip
+    return PeakList(name, dims, pd.DataFrame(peaks), str(path), table)
+
+
 @renamed_kwargs(sample="peaklist")
 def read_sparky(
     path: str | Path,
@@ -79,26 +171,14 @@ def read_sparky(
     ``Height``/``Data Height`` become ``intensity`` and ``Volume`` becomes ``volume``.
     """
     path = Path(path)
-    lines = [ln for ln in path.read_text().splitlines() if ln.strip()]
-    if not lines:
-        raise ValueError(f"{path}: empty file")
-    header = lines[0].replace("Data Height", "Data_Height").split()
-    header = [h.replace("Data_Height", "Data Height") for h in header]
-    if header[0] != "Assignment":
-        raise ValueError(f"{path}: first column is {header[0]!r}, expected 'Assignment'")
+    header, rows = _parse_sparky(path)
     for col in (h_column, x_column):
         if col not in header:
             raise ValueError(f"{path}: no column {col!r} in {header}")
     h_index = int(h_column.lstrip("w")) - 1
 
     records = []
-    for n, line in enumerate(lines[1:]):
-        fields = line.split()
-        if len(fields) < len(header):
-            raise ValueError(
-                f"{path}: line {n + 2} has {len(fields)} fields, expected {len(header)}"
-            )
-        values = dict(zip(header, fields, strict=False))
+    for n, values in enumerate(rows):
         assignment = values["Assignment"]
         rec = {
             "peaklist": peaklist if peaklist is not None else path.stem,

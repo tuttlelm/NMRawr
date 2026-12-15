@@ -30,6 +30,8 @@ import pandas as pd
 
 from nmrtools import peaks as pk
 from nmrtools._deprecation import renamed_kwargs
+from nmrtools.peaklists import ListDim, PeakList
+from nmrtools.spectrum import infer_nuclei
 
 log = logging.getLogger(__name__)
 
@@ -93,18 +95,9 @@ def _split(line: str) -> list[str]:
     return [t[1:-1] if t.startswith("{") else t for t in _TOKEN.findall(line)]
 
 
-@renamed_kwargs(sample="peaklist")
-def read_xpk_file(
-    path: str | Path,
-    peaklist: str | None = None,
-    h_dim: str | None = None,
-    x_dim: str | None = None,
-) -> XpkFile:
-    """Read an ``.xpk`` file into its header, raw fields and peak table.
-
-    ``peaklist`` (the list's name) defaults to the file name without its suffix. ``h_dim`` and
-    ``x_dim`` choose the dimensions for a list with more than two (see `choose_dims`).
-    """
+def parse_xpk(path: str | Path) -> tuple[XpkHeader, pd.DataFrame]:
+    """The header and raw fields (strings, braces removed; peak number in ``pk``) of an
+    ``.xpk`` file, every dimension kept."""
     path = Path(path)
     lines = path.read_text().splitlines()
     if len(lines) < 2:
@@ -142,7 +135,38 @@ def read_xpk_file(
             raise ValueError(f"{path}, line {n}: {len(fields)} fields, expected {ncol + 1}")
         rows.append(fields)
     raw = pd.DataFrame(rows, columns=["pk", *header.columns], dtype=object)
+    return header, raw
 
+
+@renamed_kwargs(sample="peaklist")
+def read_xpk_file(
+    path: str | Path,
+    peaklist: str | None = None,
+    h_dim: str | None = None,
+    x_dim: str | None = None,
+) -> XpkFile:
+    """Read an ``.xpk`` file into its header, raw fields and peak table.
+
+    ``peaklist`` (the list's name) defaults to the file name without its suffix. ``h_dim`` and
+    ``x_dim`` choose the dimensions for a list with more than two (see `choose_dims`).
+    """
+    path = Path(path)
+    header, raw = parse_xpk(path)
+    return XpkFile(header=header, raw=raw,
+                   table=xpk_table(header, raw, peaklist if peaklist is not None else path.stem,
+                                   h_dim, x_dim))  # fmt: skip
+
+
+def xpk_table(
+    header: XpkHeader,
+    raw: pd.DataFrame,
+    peaklist: str,
+    h_dim: str | None = None,
+    x_dim: str | None = None,
+) -> pd.DataFrame:
+    """The peak table of an ``.xpk`` file's fields (`parse_xpk`), with the proton and
+    heteronucleus dimensions chosen by `choose_dims`."""
+    dims = header.dims
     h, x = choose_dims(dims, h_dim, x_dim)
 
     def _num(col: str) -> pd.Series:
@@ -162,10 +186,10 @@ def read_xpk_file(
             if len(header.sw) == len(dims) and len(header.sf) == len(dims) and header.sf[xi]
             else np.nan)  # fmt: skip
 
-    table = pk.make_table(
+    return pk.make_table(
         pd.DataFrame(
             {
-                "peaklist": peaklist if peaklist is not None else path.stem,
+                "peaklist": peaklist,
                 "peak": pd.to_numeric(raw["pk"], errors="coerce"),
                 "ppm_h": _num(f"{h}.P"),
                 "ppm_x": _num(f"{x}.P"),
@@ -182,7 +206,6 @@ def read_xpk_file(
             }
         )
     )
-    return XpkFile(header=header, raw=raw, table=table)
 
 
 @renamed_kwargs(sample="peaklist")
@@ -194,6 +217,43 @@ def read_xpk(
 ) -> pd.DataFrame:
     """Read an ``.xpk`` file into a peak table (see `read_xpk_file`)."""
     return read_xpk_file(path, peaklist, h_dim, x_dim).table
+
+
+def read_xpk_peaklist(path: str | Path, peaklist: str | None = None) -> PeakList:
+    """Read an ``.xpk`` file with every dimension (`nmrtools.peaklists.PeakList`). Nuclei come
+    from the dimension names, else from the spectrometer frequencies in the header. The peak
+    table is made as `read_xpk_file` makes it (None for a list without a proton and a
+    heteronucleus dimension)."""
+    path = Path(path)
+    name = peaklist if peaklist is not None else path.stem
+    header, raw = parse_xpk(path)
+    dims = header.dims
+    whole = len(header.sw) == len(dims) and len(header.sf) == len(dims)
+    sfs = header.sf if whole else [float("nan")] * len(dims)
+    sws = header.sw if whole else [float("nan")] * len(dims)
+    nuclei = infer_nuclei(dims, sfs)
+    list_dims = tuple(ListDim(d, n, float(sf), float(sw))
+                      for d, n, sf, sw in zip(dims, nuclei, sfs, sws, strict=True))  # fmt: skip
+
+    def col(name_: str, text: bool = False) -> pd.Series:
+        if name_ not in raw.columns:
+            return pd.Series("" if text else np.nan, index=raw.index)
+        return raw[name_] if text else pd.to_numeric(raw[name_], errors="coerce")
+
+    peaks = {"peak": col("pk")}
+    for i, d in enumerate(dims):
+        peaks[f"label_{i}"] = col(f"{d}.L", text=True)
+        peaks[f"ppm_{i}"] = col(f"{d}.P")
+        peaks[f"width_{i}"] = col(f"{d}.W")
+    peaks.update(intensity=col("int"), volume=col("vol"), status=col("stat"),
+                 comment=col("comment", text=True))  # fmt: skip
+    try:
+        table = xpk_table(header, raw, name)
+    except ValueError as exc:
+        log.info("%s: no peak table (%s)", path.name, exc)
+        table = None
+    return PeakList(name, list_dims, pd.DataFrame(peaks), str(path), table,
+                    XpkFile(header, raw, table))  # fmt: skip
 
 
 def _fmt_field(value: object, braced: bool) -> str:

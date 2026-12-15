@@ -166,23 +166,35 @@ class Spectrum:
         return replace(self, axes=tuple(axes))
 
 
-def _fill_nuclei(axes: tuple[Axis, ...]) -> tuple[Axis, ...]:
-    """Nuclei from labels, else from the frequency ratio to the highest-frequency axis when that
-    one is 1H (a label such as ``X`` or ``Y`` says nothing)."""
-    axes = tuple(ax if ax.nucleus else replace(ax, nucleus=axis_nucleus(ax.label)) for ax in axes)
-    if all(ax.nucleus for ax in axes):
-        return axes
-    top = max(axes, key=lambda ax: ax.sf)
-    if top.nucleus not in (None, "1H") or top.sf <= 0:
-        return axes
-    out = []
-    for ax in axes:
-        if ax.nucleus is None:
-            ratio = ax.sf / top.sf
-            guess = min(_FREQ_RATIO, key=lambda n: abs(_FREQ_RATIO[n] - ratio))
+def infer_nuclei(
+    labels: list[str], sfs: list[float], known: list[str | None] | None = None
+) -> list[str | None]:
+    """The nucleus of each dimension: ``known`` where given, else from its label (``HN``,
+    ``13C``, ``N``...), else from the ratio of its spectrometer frequency ``sfs`` (MHz) to the
+    highest one when that dimension is 1H (a label such as ``X`` or ``w1`` says nothing). None
+    where it cannot be told."""
+    known = list(known) if known is not None else [None] * len(labels)
+    nuclei = [k or axis_nucleus(lab) for k, lab in zip(known, labels, strict=True)]
+    if all(nuclei) or not sfs or len(sfs) != len(labels):
+        return nuclei
+    sfs = [float(s) if s is not None and np.isfinite(s) else 0.0 for s in sfs]
+    top = int(np.argmax(sfs))
+    if nuclei[top] not in (None, "1H") or sfs[top] <= 0:
+        return nuclei
+    for i, n in enumerate(nuclei):
+        if n is None and sfs[i] > 0:
+            ratio = sfs[i] / sfs[top]
+            guess = min(_FREQ_RATIO, key=lambda k: abs(_FREQ_RATIO[k] - ratio))
             if abs(_FREQ_RATIO[guess] - ratio) < 0.002:
-                log.info("axis %s taken as %s from its frequency (%.4f of 1H)",
-                         ax.label, guess, ratio)  # fmt: skip
-                ax = replace(ax, nucleus=guess)
-        out.append(ax)
-    return tuple(out)
+                log.info("dimension %s taken as %s from its frequency (%.4f of 1H)",
+                         labels[i], guess, ratio)  # fmt: skip
+                nuclei[i] = guess
+    return nuclei
+
+
+def _fill_nuclei(axes: tuple[Axis, ...]) -> tuple[Axis, ...]:
+    """Nuclei from labels, else from the frequency ratio (`infer_nuclei`)."""
+    nuclei = infer_nuclei([ax.label for ax in axes], [ax.sf for ax in axes],
+                          [ax.nucleus for ax in axes])  # fmt: skip
+    return tuple(replace(ax, nucleus=n) if n != ax.nucleus else ax
+                 for ax, n in zip(axes, nuclei, strict=True))  # fmt: skip
