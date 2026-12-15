@@ -24,6 +24,7 @@ import pandas as pd
 from scipy import ndimage
 
 from nmrtools import peaks as pk
+from nmrtools._deprecation import renamed_kwargs
 from nmrtools.spectrum import Spectrum
 
 log = logging.getLogger(__name__)
@@ -129,9 +130,10 @@ def _width(line: np.ndarray, centre: int, half: float) -> float:
     return left + right
 
 
+@renamed_kwargs(sample="peaklist")
 def pick_peaks(
     spectrum: Spectrum,
-    sample: str | None = None,
+    peaklist: str | None = None,
     threshold: float = 10.0,
     noise: NoiseEstimate | float | None = None,
     sign: str = "positive",
@@ -213,7 +215,7 @@ def pick_peaks(
     w_x = np.array(widths[x_ax]) * ax.ppm_per_point
     table = pd.DataFrame(
         {
-            "sample": sample if sample is not None else spectrum.name,
+            "peaklist": peaklist if peaklist is not None else spectrum.name,
             "ppm_h": ah.ppm(idx_h),
             "ppm_x": ax.ppm(idx_x),
             "nucleus_x": ax.nucleus,

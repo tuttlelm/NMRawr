@@ -53,7 +53,7 @@ def _table():
     picked = pk.make_table(
         [
             {
-                "sample": "narrow",
+                "peaklist": "narrow",
                 "peak": p,
                 "ppm_h": h,
                 "ppm_x": x,
@@ -67,7 +67,7 @@ def _table():
     assigned = pk.make_table(
         [
             {
-                "sample": "assigned",
+                "peaklist": "assigned",
                 "peak": p,
                 "label_h_raw": lab,
                 "ppm_h": h,
@@ -93,22 +93,22 @@ def test_columns_and_true_shifts():
 
 def test_fill_folds():
     t = folding.fill_folds(_table())
-    assert list(pk.sample_rows(t, "assigned")["fold_x"]) == [1, 0]
-    assert pk.sample_rows(t, "narrow")["fold_x"].isna().all()
+    assert list(pk.peaklist_rows(t, "assigned")["fold_x"]) == [1, 0]
+    assert pk.peaklist_rows(t, "narrow")["fold_x"].isna().all()
 
 
 def test_set_folds():
     t = folding.set_folds(_table(), "narrow", {1: 1, 3: 2})
-    rows = pk.sample_rows(t, "narrow")
+    rows = pk.peaklist_rows(t, "narrow")
     np.testing.assert_allclose(rows["ppm_x"], [42.18, 22.0, 74.2])
     assert list(rows["fold_x"].fillna(-99)) == [1, -99, 2]
     np.testing.assert_allclose(folding.observed_x(rows), [7.18, 22.0, 4.2])
     # replacing a fold works from the observed position
     t2 = folding.set_folds(t, "narrow", {1: 0})
-    assert pk.sample_rows(t2, "narrow")["ppm_x"].iloc[0] == pytest.approx(7.18)
+    assert pk.peaklist_rows(t2, "narrow")["ppm_x"].iloc[0] == pytest.approx(7.18)
     # one number for all peaks of unknown fold
     t3 = folding.set_folds(t, "narrow", 0)
-    assert list(pk.sample_rows(t3, "narrow")["fold_x"]) == [1, 0, 2]
+    assert list(pk.peaklist_rows(t3, "narrow")["fold_x"]) == [1, 0, 2]
 
 
 def test_set_folds_refusals():
@@ -117,9 +117,9 @@ def test_set_folds_refusals():
         folding.set_folds(t, "assigned", {1: 1})
     with pytest.raises(KeyError, match="no peak 9"):
         folding.set_folds(t, "narrow", {9: 1})
-    with pytest.raises(KeyError, match="no sample"):
+    with pytest.raises(KeyError, match="no peak list"):
         folding.set_folds(t, "other", 0)
-    t.loc[t["sample"] == "narrow", "sw_x"] = np.nan
+    t.loc[t["peaklist"] == "narrow", "sw_x"] = np.nan
     with pytest.raises(ValueError, match="sw_x"):
         folding.set_folds(t, "narrow", {1: 1})
 
@@ -128,7 +128,7 @@ def test_folds_from_reference(caplog):
     t = _table()
     full = pk.make_table(
         [
-            {"sample": "full", "peak": p, "ppm_h": h, "ppm_x": x, "nucleus_x": "13C"}
+            {"peaklist": "full", "peak": p, "ppm_h": h, "ppm_x": x, "nucleus_x": "13C"}
             for p, h, x in [(1, 2.99, 42.2), (2, 0.85, 22.05), (3, 4.10, 74.25), (4, 4.10, 39.2)]
         ]
     )
@@ -142,7 +142,7 @@ def test_folds_from_reference(caplog):
 
 def test_check_windows(caplog):
     t = _table()
-    wide = pk.sample_rows(t, "narrow").assign(sample="wide", sw_x=70.0, top_x=77.8)
+    wide = pk.peaklist_rows(t, "narrow").assign(peaklist="wide", sw_x=70.0, top_x=77.8)
     t2 = pk.concat([t, wide])
     with caplog.at_level(logging.WARNING):
         msgs = folding.check_windows(t2, ["narrow", "wide"])
@@ -212,7 +212,7 @@ def test_folds_from_full_width_chsqc():
     assert len(folds) > 0.85 * len(narrow)
     assert sum(1 for k in folds.values() if k == 1) > 80
     t = folding.set_folds(t, "narrow", folds)
-    rows = pk.sample_rows(t, "narrow")
+    rows = pk.peaklist_rows(t, "narrow")
     # Lys CE: seen at 2.99/7.18 ppm, true shift 42.2 ppm
     lys = rows[(rows["ppm_h"] - 2.99).abs() < 0.01]
     assert isinstance(lys, pd.DataFrame) and (lys["ppm_x"].between(42.0, 42.4)).any()

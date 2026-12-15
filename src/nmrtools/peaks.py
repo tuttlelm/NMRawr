@@ -6,7 +6,7 @@ A peak table is a pandas DataFrame with one row per peak, in the order of the so
 ============  ========  =============================================================
 column        dtype     meaning
 ============  ========  =============================================================
-sample        str       name of the peak list (by default the file name without suffix)
+peaklist      str       name of the peak list (by default the file name without suffix)
 peak          Int64     peak number in the source list
 label         str/NA    normalised assignment, ``"<resid><state>.<atom>"`` such as ``"88.HN"``
                         or ``"280b.HN"``
@@ -39,6 +39,11 @@ is set by hand, from a full-width spectrum or from assignments.
 
 Peaks are matched between lists by ``label``, which comes from the proton-dimension label only.
 
+The column ``peaklist`` was called ``sample`` before Dec 2026. A table with ``sample`` and no
+``peaklist`` is still accepted: the column is renamed, with a deprecation warning
+(`peaklist_column`). So are the former names of the functions and arguments named after it
+(``samples``, ``sample_rows``, ``sample_nucleus``; ``sample=``, ``samples=``).
+
 Combined shifts weight the heteronucleus as ``d_x / scale``; `resolve_scale` picks the divisor
 from the lists' heteronucleus (`DEFAULT_SCALES`: 15N 5, 13C 1, that is unscaled) unless one is
 given, as a number or per nucleus (``{"15N": 6.5}``; values differ between groups and between
@@ -58,6 +63,7 @@ from typing import NamedTuple
 import numpy as np
 import pandas as pd
 
+from nmrtools._deprecation import deprecated_alias, renamed_kwargs, warn_deprecated
 from nmrtools.nomenclature import bonded_x_atom, normalize_atom, residue_code
 
 __all__ = [
@@ -65,7 +71,7 @@ __all__ = [
     "DEFAULT_SCALES",
     "normalize_nucleus",
     "resolve_scale",
-    "sample_nucleus",
+    "peaklist_nucleus",
     "bonded_x_atom",
     "concat",
     "coordinates",
@@ -77,17 +83,18 @@ __all__ = [
     "label_shifts",
     "make_table",
     "parse_label",
+    "peaklist_column",
+    "peaklist_rows",
+    "peaklists",
     "renormalize",
     "renumber",
-    "sample_rows",
-    "samples",
     "split_label",
 ]
 
 log = logging.getLogger(__name__)
 
 COLUMNS: tuple[str, ...] = (
-    "sample",
+    "peaklist",
     "peak",
     "label",
     "resid",
@@ -111,7 +118,7 @@ COLUMNS: tuple[str, ...] = (
 )
 
 _DTYPES: dict[str, str] = {
-    "sample": "object",
+    "peaklist": "object",
     "peak": "Int64",
     "label": "object",
     "resid": "Int64",
@@ -247,7 +254,7 @@ def make_table(
     is absent; ``nomenclature`` names the atom-naming system of the labels (see
     `nmrtools.nomenclature`).
     """
-    df = pd.DataFrame(records).copy()
+    df = peaklist_column(pd.DataFrame(records)).copy()
     if "label" not in df.columns:
         df = _derive_labels(df, nomenclature)
     for col in COLUMNS:
@@ -267,18 +274,19 @@ def make_table(
     return df.reset_index(drop=True)
 
 
+@renamed_kwargs(samples="peaklists")
 def renormalize(
     table: pd.DataFrame,
     nomenclature: str | None = None,
-    samples: Iterable[str] | None = None,
+    peaklists: Iterable[str] | None = None,
 ) -> pd.DataFrame:
     """Recompute ``atom`` and ``label`` from the raw labels, the current residue numbers and the
     current ``resname`` column (after `renumber` or `nmrtools.sequence.apply_sequence`), in all
-    samples or only in ``samples``."""
-    out = table.copy()
+    peak lists or only in ``peaklists``."""
+    out = peaklist_column(table).copy()
     rows = out["resid"].notna()
-    if samples is not None:
-        rows &= out["sample"].isin(set(samples))
+    if peaklists is not None:
+        rows &= out["peaklist"].isin(set(peaklists))
     for i in out.index[rows]:
         atom = normalize_atom(
             split_label(out.at[i, "label_h_raw"]).atom, out.at[i, "resname"], nomenclature
@@ -299,23 +307,24 @@ def _replace_number(text: object, new: int) -> object:
     return f"{m.group('pre')}{new}{m.group('post')}{dot}{atom}"
 
 
+@renamed_kwargs(samples="peaklists")
 def renumber(
     table: pd.DataFrame,
     offset: int = 0,
     mapping: Mapping[int, int] | Callable[[int], int] | None = None,
-    samples: Iterable[str] | None = None,
+    peaklists: Iterable[str] | None = None,
 ) -> pd.DataFrame:
-    """Renumber residues, in all samples or only in ``samples``.
+    """Renumber residues, in all peak lists or only in ``peaklists``.
 
     Each residue number ``r`` becomes ``mapping[r]`` when ``mapping`` (a dict or a function)
     gives one, else ``r + offset``. Results may be 0 or negative. The labels and the raw labels
     are renumbered, so written lists use the new numbers; residue types are kept (a residue is
     the same amino acid under its new number).
     """
-    out = table.copy()
+    out = peaklist_column(table).copy()
     rows = out["resid"].notna()
-    if samples is not None:
-        rows &= out["sample"].isin(set(samples))
+    if peaklists is not None:
+        rows &= out["peaklist"].isin(set(peaklists))
 
     def _new(r: int) -> int:
         if callable(mapping):
@@ -343,16 +352,39 @@ def concat(tables: Iterable[pd.DataFrame]) -> pd.DataFrame:
     return make_table(pd.concat(tables, ignore_index=True))
 
 
-def samples(table: pd.DataFrame) -> list[str]:
-    """Sample names in order of first appearance."""
-    return list(dict.fromkeys(table["sample"]))
+def peaklist_column(table: pd.DataFrame, what: str = "peak table") -> pd.DataFrame:
+    """``table`` with its peak list names in the column ``peaklist``.
+
+    A table with the former column ``sample`` and no ``peaklist`` gets it renamed, with a
+    deprecation warning; the table is returned as it is otherwise. A table with both keeps
+    ``sample`` as an extra column (the sample, not the list), with a warning, since scripts
+    written before the rename set ``sample`` to name the list. ``what`` names the table in the
+    warning.
+    """
+    if "sample" not in table.columns:
+        return table
+    if "peaklist" in table.columns:
+        warn_deprecated(
+            f"the {what} has columns 'peaklist' and 'sample': the list name is taken from "
+            "'peaklist' ('sample' was its former name and is kept as an extra column)"
+        )
+        return table
+    warn_deprecated(f"the {what} column 'sample' is now 'peaklist'; renamed")
+    return table.rename(columns={"sample": "peaklist"})
 
 
-def sample_rows(table: pd.DataFrame, sample: str) -> pd.DataFrame:
-    """The rows of one sample, raising KeyError for an unknown sample."""
-    rows = table[table["sample"] == sample]
+def peaklists(table: pd.DataFrame) -> list[str]:
+    """Peak list names in order of first appearance."""
+    return list(dict.fromkeys(peaklist_column(table)["peaklist"]))
+
+
+@renamed_kwargs(sample="peaklist")
+def peaklist_rows(table: pd.DataFrame, peaklist: str) -> pd.DataFrame:
+    """The rows of one peak list, raising KeyError for an unknown list."""
+    table = peaklist_column(table)
+    rows = table[table["peaklist"] == peaklist]
     if rows.empty:
-        raise KeyError(f"no peaks for sample {sample!r}; samples are {samples(table)}")
+        raise KeyError(f"no peaks for peak list {peaklist!r}; peak lists are {peaklists(table)}")
     return rows
 
 
@@ -363,17 +395,19 @@ class DuplicateLabelError(ValueError):
     """A label is used by more than one peak in a list (with ``duplicates="error"``)."""
 
 
-def duplicated_labels(table: pd.DataFrame, sample: str) -> list[str]:
-    """Labels used by more than one peak in one sample."""
-    rows = sample_rows(table, sample)
+@renamed_kwargs(sample="peaklist")
+def duplicated_labels(table: pd.DataFrame, peaklist: str) -> list[str]:
+    """Labels used by more than one peak in one peak list."""
+    rows = peaklist_rows(table, peaklist)
     rows = rows[rows["label"].notna()]
     return sorted(set(rows.loc[rows["label"].duplicated(keep=False), "label"]))
 
 
+@renamed_kwargs(sample="peaklist")
 def label_shifts(
-    table: pd.DataFrame, sample: str, duplicates: str = "skip", warn: bool = True
+    table: pd.DataFrame, peaklist: str, duplicates: str = "skip", warn: bool = True
 ) -> pd.DataFrame:
-    """Shifts of the labelled peaks of one sample, indexed by label.
+    """Shifts of the labelled peaks of one peak list, indexed by label.
 
     A label used by more than one peak is ambiguous. ``duplicates`` says what to do:
     ``"skip"`` (default) leaves the label out, logged as a warning when ``warn`` is set, and
@@ -382,18 +416,18 @@ def label_shifts(
     """
     if duplicates not in DUPLICATE_POLICIES:
         raise ValueError(f"duplicates must be one of {DUPLICATE_POLICIES}, not {duplicates!r}")
-    rows = sample_rows(table, sample)
+    rows = peaklist_rows(table, peaklist)
     rows = rows[rows["label"].notna()]
-    dup_labels = duplicated_labels(table, sample)
+    dup_labels = duplicated_labels(table, peaklist)
     if dup_labels:
         if duplicates == "error":
             raise DuplicateLabelError(
-                f"sample {sample}: labels on more than one peak: {', '.join(dup_labels)}"
+                f"{peaklist}: labels on more than one peak: {', '.join(dup_labels)}"
             )
         if warn:
             log.warning(
-                "sample %s: labels on more than one peak, left out: %s",
-                sample,
+                "%s: labels on more than one peak, left out: %s",
+                peaklist,
                 ", ".join(dup_labels),
             )
         rows = rows[~rows["label"].isin(dup_labels)]
@@ -420,27 +454,29 @@ def normalize_nucleus(name: object) -> str | None:
     return None
 
 
-def sample_nucleus(table: pd.DataFrame, sample: str) -> str | None:
-    """The heteronucleus of one sample (None if not recorded)."""
-    nuclei = set(sample_rows(table, sample)["nucleus_x"].dropna())
+@renamed_kwargs(sample="peaklist")
+def peaklist_nucleus(table: pd.DataFrame, peaklist: str) -> str | None:
+    """The heteronucleus of one peak list (None if not recorded)."""
+    nuclei = set(peaklist_rows(table, peaklist)["nucleus_x"].dropna())
     if len(nuclei) > 1:
-        raise ValueError(f"sample {sample} mixes heteronuclei: {sorted(nuclei)}")
+        raise ValueError(f"peak list {peaklist} mixes heteronuclei: {sorted(nuclei)}")
     return nuclei.pop() if nuclei else None
 
 
-def resolve_scale(table: pd.DataFrame, samples: Sequence[str], scale_x: ScaleX = None) -> float:
-    """The heteronucleus divisor for comparing ``samples``.
+@renamed_kwargs(samples="peaklists")
+def resolve_scale(table: pd.DataFrame, peaklists: Sequence[str], scale_x: ScaleX = None) -> float:
+    """The heteronucleus divisor for comparing ``peaklists``.
 
     ``scale_x`` may be a number (used as given), a mapping from nucleus to divisor (overriding
-    `DEFAULT_SCALES`) or None. Samples whose nucleus is not recorded are taken as 15N. Raises
-    ValueError for samples with different heteronuclei.
+    `DEFAULT_SCALES`) or None. Lists whose nucleus is not recorded are taken as 15N. Raises
+    ValueError for lists with different heteronuclei.
     """
-    by_sample = {s: sample_nucleus(table, s) for s in samples}
-    nuclei = {n for n in by_sample.values() if n is not None}
+    by_list = {s: peaklist_nucleus(table, s) for s in peaklists}
+    nuclei = {n for n in by_list.values() if n is not None}
     if len(nuclei) > 1:
         raise ValueError(
             "lists with different heteronuclei cannot be compared: "
-            + ", ".join(f"{s} ({n or '?'})" for s, n in by_sample.items())
+            + ", ".join(f"{s} ({n or '?'})" for s, n in by_list.items())
         )
     if isinstance(scale_x, int | float):
         return float(scale_x)
@@ -451,20 +487,26 @@ def resolve_scale(table: pd.DataFrame, samples: Sequence[str], scale_x: ScaleX =
     return float(scales[nucleus])
 
 
+@renamed_kwargs(sample="peaklist")
 def coordinates(
-    table: pd.DataFrame, sample: str, scale_x: ScaleX = None
+    table: pd.DataFrame, peaklist: str, scale_x: ScaleX = None
 ) -> tuple[np.ndarray, np.ndarray]:
-    """Scaled shift coordinates ``[ppm_h, ppm_x / scale]`` of every peak of one sample (see
+    """Scaled shift coordinates ``[ppm_h, ppm_x / scale]`` of every peak of one peak list (see
     `resolve_scale` for ``scale_x``).
 
     Returns the coordinates (n, 2) and the matching peak numbers. Peaks with a missing shift
     are left out, with a warning.
     """
-    scale = resolve_scale(table, [sample], scale_x)
-    rows = sample_rows(table, sample)
+    scale = resolve_scale(table, [peaklist], scale_x)
+    rows = peaklist_rows(table, peaklist)
     ok = rows["ppm_h"].notna() & rows["ppm_x"].notna()
     if not ok.all():
-        log.warning("sample %s: %d peaks without shifts left out", sample, int((~ok).sum()))
+        log.warning("%s: %d peaks without shifts left out", peaklist, int((~ok).sum()))
         rows = rows[ok]
     xy = np.column_stack([rows["ppm_h"].to_numpy(float), rows["ppm_x"].to_numpy(float) / scale])
     return xy, rows["peak"].to_numpy()
+
+
+samples = deprecated_alias(peaklists, "samples")
+sample_rows = deprecated_alias(peaklist_rows, "sample_rows")
+sample_nucleus = deprecated_alias(peaklist_nucleus, "sample_nucleus")

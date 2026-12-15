@@ -26,16 +26,17 @@ import numpy as np
 import pandas as pd
 
 from nmrtools import peaks as pk
+from nmrtools._deprecation import renamed_kwargs
 from nmrtools.compare import combined_shift
 
 log = logging.getLogger(__name__)
 
 
 def _consensus(table: pd.DataFrame, label: str, exclude: str) -> tuple[float, float] | None:
-    """Median position of ``label`` in the samples other than ``exclude`` that have the same
+    """Median position of ``label`` in the peak lists other than ``exclude`` that have the same
     heteronucleus."""
-    nucleus = pk.sample_nucleus(table, exclude)
-    rows = table[(table["label"] == label) & (table["sample"] != exclude)]
+    nucleus = pk.peaklist_nucleus(table, exclude)
+    rows = table[(table["label"] == label) & (table["peaklist"] != exclude)]
     if nucleus is not None:
         rows = rows[rows["nucleus_x"].isna() | (rows["nucleus_x"] == nucleus)]
     if rows.empty:
@@ -49,30 +50,32 @@ def _distance(row: pd.Series, pos: tuple[float, float] | None, scale: float) -> 
     return float(combined_shift(row["ppm_h"] - pos[0], row["ppm_x"] - pos[1], scale))
 
 
+@renamed_kwargs(samples="peaklists")
 def check_duplicate_labels(
     table: pd.DataFrame,
-    samples: Iterable[str] | None = None,
+    peaklists: Iterable[str] | None = None,
     scale_x: pk.ScaleX = None,
     doubling_max: float = 0.15,
 ) -> pd.DataFrame:
     """Labels used by more than one peak within a list, with a probable cause for each.
 
-    Returns one row per duplicated label: ``sample``, ``label``, ``peaks`` (peak numbers),
+    Returns one row per duplicated label: ``peaklist``, ``label``, ``peaks`` (peak numbers),
     ``separation`` (largest combined-shift distance between its peaks), ``cause``
     (``identical``, ``trp_indole``, ``doubling`` or ``unexplained``) and ``note``.
     """
-    names = pk.samples(table) if samples is None else list(samples)
-    lab = table[table["label"].notna() & table["sample"].isin(set(names))]
-    dup = lab[lab.duplicated(["sample", "label"], keep=False)]
+    table = pk.peaklist_column(table)
+    names = pk.peaklists(table) if peaklists is None else list(peaklists)
+    lab = table[table["label"].notna() & table["peaklist"].isin(set(names))]
+    dup = lab[lab.duplicated(["peaklist", "label"], keep=False)]
     out = []
-    for (sample, label), grp in dup.groupby(["sample", "label"], sort=False):
-        scale = pk.resolve_scale(table, [sample], scale_x)
+    for (peaklist, label), grp in dup.groupby(["peaklist", "label"], sort=False):
+        scale = pk.resolve_scale(table, [peaklist], scale_x)
         h = grp["ppm_h"].to_numpy(float)
         x = grp["ppm_x"].to_numpy(float)
         sep = float(np.max(combined_shift(h[:, None] - h[None, :], x[:, None] - x[None, :], scale)))
         resid, atom = grp["resid"].iloc[0], grp["atom"].iloc[0]
         resname, state = grp["resname"].iloc[0], grp["state"].iloc[0]
-        same = _consensus(table, label, sample)
+        same = _consensus(table, label, peaklist)
         d_same = [_distance(r, same, scale) for _, r in grp.iterrows()]
         peaks = grp["peak"].tolist()
         cause, note = "unexplained", ""
@@ -82,7 +85,7 @@ def check_duplicate_labels(
         elif atom in ("HN", "HE1") and resname in (None, "W"):
             other_atom = "HE1" if atom == "HN" else "HN"
             other_label = pk.format_label(resid, other_atom, state)
-            other = _consensus(table, other_label, sample)
+            other = _consensus(table, other_label, peaklist)
             if other is not None and same is not None:
                 d_other = [_distance(r, other, scale) for _, r in grp.iterrows()]
                 nearer_other = [p for p, a, b in zip(peaks, d_same, d_other, strict=True) if b < a]
@@ -109,19 +112,19 @@ def check_duplicate_labels(
         elif cause == "unexplained":
             note = f"peaks {sep:.3f} ppm apart; label not found in other lists"
         out.append(
-            {"sample": sample, "label": label, "peaks": peaks, "separation": sep,
+            {"peaklist": peaklist, "label": label, "peaks": peaks, "separation": sep,
              "cause": cause, "note": note}
         )  # fmt: skip
-    return pd.DataFrame(out, columns=["sample", "label", "peaks", "separation", "cause", "note"])
+    return pd.DataFrame(out, columns=["peaklist", "label", "peaks", "separation", "cause", "note"])
 
 
 def report_duplicate_labels(table: pd.DataFrame, **kwargs) -> pd.DataFrame:
     """Run `check_duplicate_labels` and log one warning per list that has duplicates."""
     found = check_duplicate_labels(table, **kwargs)
-    for sample, grp in found.groupby("sample", sort=False):
+    for peaklist, grp in found.groupby("peaklist", sort=False):
         log.warning(
             "%s: %d labels on more than one peak (left out of CSPs and fits by default): %s",
-            sample,
+            peaklist,
             len(grp),
             "; ".join(f"{r.label} peaks {r.peaks}: {r.cause}" for r in grp.itertuples()),
         )

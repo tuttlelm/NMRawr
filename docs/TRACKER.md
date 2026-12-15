@@ -316,7 +316,7 @@ the track's unshared points (neutral to slightly better on every series).
 
 ## Output
 
-One peak table per spectrum (the usual columns, `sample` = spectrum name), plus:
+One peak table per spectrum (the usual columns, `peaklist` = spectrum name), plus:
 `track` (track number), `cluster` (cluster number or NA), `source` (picked / re-picked /
 cluster / placeholder / user), `confidence`, and flags on the track (`off_progress`,
 `curved`). Labels from the seeding list travel with their tracks. `.xpk` output marks
@@ -691,9 +691,9 @@ joining lacked.
 **Anchors (optional mode, Dec 2026).** Not a general approach: it suits systems whose parts
 behave much as they do alone, as the owner put it: other IDPs, structured systems with flexible
 linkers, domains joined flexibly. `track_series(..., anchors=...)` takes expected positions of
-labelled tracks at some points (`label`, `sample`, `ppm_h`, `ppm_x`, optional `spread`,
+labelled tracks at some points (`label`, `peaklist`, `ppm_h`, `ppm_x`, optional `spread`,
 default `anchor_spread` = 0.03 combined ppm); `anchors_from_template(seeds, start, end,
-sample, factor, spread)` makes them from a related series (seed position plus the template's
+peaklist, factor, spread)` makes them from a related series (seed position plus the template's
 change for the same label, so referencing offsets cancel). An anchor is a soft observation:
 combined with the track's prediction at its point (inverse-variance), standing in for
 interpolation where the track is not linked, and counted in path comparisons (swap tests,

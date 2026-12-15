@@ -15,11 +15,11 @@ def _close_figures():
     plt.close("all")
 
 
-def make_peaks(sample, rows):
+def make_peaks(peaklist, rows):
     """A peak table from (label, ppm_h, ppm_x) tuples, numbered from 0."""
     return pk.make_table(
         [
-            {"sample": sample, "peak": i, "label_h_raw": lab, "ppm_h": h, "ppm_x": x}
+            {"peaklist": peaklist, "peak": i, "label_h_raw": lab, "ppm_h": h, "ppm_x": x}
             for i, (lab, h, x) in enumerate(rows)
         ]
     )

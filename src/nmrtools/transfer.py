@@ -27,6 +27,7 @@ import numpy as np
 import pandas as pd
 
 from nmrtools import peaks as pk
+from nmrtools._deprecation import warn_deprecated
 from nmrtools.folding import fold_shift, true_shift_known
 from nmrtools.sites import map_residues, mapping_sites, site_factors
 from nmrtools.tracking import _FORBID, _assignment_costs, _solve
@@ -51,14 +52,20 @@ class TransferResult:
     assignments: pd.DataFrame
     offset: tuple[float, float]
     scale_x: float
-    target_sample: str
+    target_peaklist: str
+
+    @property
+    def target_sample(self) -> str:
+        """Former name of `target_peaklist`."""
+        warn_deprecated("TransferResult.target_sample is now TransferResult.target_peaklist")
+        return self.target_peaklist
 
     def peak_table(self, target: pd.DataFrame, min_confidence: float = 0.9) -> pd.DataFrame:
         """The target peaks with the confident transfers as their labels (others unlabelled;
         existing labels are replaced). A peak shared by several residues is listed once per
         residue, the extra rows numbered after the target's peaks with a comment naming the peak
         they share."""
-        rows = pk.sample_rows(target, self.target_sample).copy()
+        rows = pk.peaklist_rows(target, self.target_peaklist).copy()
         rows["label_h_raw"] = ""
         rows["label_x_raw"] = ""
         rows["resname"] = None
@@ -106,7 +113,7 @@ def transfer_assignments(
     site_confidence: float = 0.5,
 ) -> TransferResult:
     """Transfer the labels of ``source`` (assigned peaks of one list) to the peaks of
-    ``target`` (one sample: picked peaks or a list).
+    ``target`` (one peak list: picked peaks or a list).
 
     - ``mapping``: residue numbers of the source to those of the target (a dict or a function,
       as for `peaks.renumber`); residues it leaves out or maps to None are not transferred.
@@ -131,10 +138,11 @@ def transfer_assignments(
     - ``fit_offset``: estimate a referencing offset between the datasets from the confident,
       unshared transfers (median), and assign again with it.
     """
-    samples = list(dict.fromkeys(target["sample"]))
-    if len(samples) != 1:
-        raise ValueError(f"the target must be one sample, not {len(samples)}")
-    tsample = samples[0]
+    target = pk.peaklist_column(target, "target")
+    peaklists = pk.peaklists(target)
+    if len(peaklists) != 1:
+        raise ValueError(f"the target must be one peak list, not {len(peaklists)}")
+    tlist = peaklists[0]
     src = source[source["label"].notna() & source["ppm_h"].notna() & source["ppm_x"].notna()]
     sites = list(sites) + mapping_sites(mapping, src["resid"].dropna().astype(int))
     src = map_residues(src, mapping)
@@ -145,7 +153,7 @@ def transfer_assignments(
         src = src[~dup]
     src = src.reset_index(drop=True)
     tgt = target[target["ppm_h"].notna() & target["ppm_x"].notna()].reset_index(drop=True)
-    scale = pk.resolve_scale(tgt, [tsample], scale_x)
+    scale = pk.resolve_scale(tgt, [tlist], scale_x)
 
     # expected positions, folded into the target's window when its positions are as seen
     ex_h = src["ppm_h"].to_numpy(float)
@@ -228,10 +236,10 @@ def transfer_assignments(
     table["peak"] = table["peak"].astype("Int64")
     table["resid"] = table["resid"].astype("Int64")
     log.info("transferred %d of %d labels to %s (%d with confidence > 0.9); offset %.4f, %.3f; "
-             "spread %.4f", int(table["peak"].notna().sum()), len(table), tsample,
+             "spread %.4f", int(table["peak"].notna().sum()), len(table), tlist,
              int((table["confidence"] > 0.9).sum()), offset[0], offset[1] * scale,
              float(np.nanmedian(sp)))  # fmt: skip
-    return TransferResult(table, (float(offset[0]), float(offset[1] * scale)), scale, tsample)
+    return TransferResult(table, (float(offset[0]), float(offset[1] * scale)), scale, tlist)
 
 
 def _min_marginals(cost: np.ndarray, choice: np.ndarray, total: float, m: int) -> np.ndarray:

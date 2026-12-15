@@ -155,7 +155,7 @@ def star_path(tmp_path):
 def test_nmrstar_author_numbering_and_side_chains(star_path):
     d = io.read_nmrstar(star_path)
     t = d.table
-    assert set(t["sample"]) == {"prot"}
+    assert set(t["peaklist"]) == {"prot"}
     # Met H has no N shift, Met HE is a methyl, Arg has no backbone N, Pro has no H
     assert t["label"].tolist() == ["12.HN", "12.HE1", "13.HN", "13.HD21", "13.HD22", "14.HE"]
     assert t["resname"].tolist() == ["W", "W", "N", "N", "N", "R"]
@@ -180,9 +180,9 @@ def test_nef_shifts_peaks_and_sequence(tmp_path):
     d = io.read_nef(p)
     seq = d.sequences["A"]
     assert (seq.residues, seq.start) == ("GSWQ", -1)
-    shifts = d.table[d.table["sample"] == "x_shifts_default"]
+    shifts = d.table[d.table["peaklist"] == "x_shifts_default"]
     assert shifts["label"].tolist() == ["0.HN", "1.HN", "1.HE1", "2.HE21", "2.HE22"]
-    peaks = d.table[d.table["sample"] == "x_hsqc"]
+    peaks = d.table[d.table["peaklist"] == "x_hsqc"]
     assert peaks["peak"].tolist() == [1, 2, 3]
     assert peaks["label"].tolist()[:2] == ["0.HN", "1.HE1"] and peaks["label"].isna().tolist()[2]
     assert peaks["intensity"].tolist() == [1000, 900, 500]
@@ -192,7 +192,7 @@ def test_load_peaklists_reads_star_and_nef(star_path, tmp_path):
     nef = tmp_path / "x.nef"
     nef.write_text(NEF)
     t = io.load_peaklists([star_path, nef])
-    assert set(t["sample"]) == {"prot", "x_shifts_default", "x_hsqc"}
+    assert set(t["peaklist"]) == {"prot", "x_shifts_default", "x_hsqc"}
 
 
 @pytest.mark.skipif(not os.environ.get("NMRTOOLS_ONLINE"), reason="set NMRTOOLS_ONLINE=1")
@@ -354,11 +354,11 @@ def test_nmrstar_21(tmp_path):
     p = tmp_path / "old.str"
     p.write_text(STAR21)
     d = io.read_nmrstar(p)
-    shifts = d.table[d.table["sample"] == "old"]
+    shifts = d.table[d.table["peaklist"] == "old"]
     assert shifts["label"].tolist() == ["277.HN", "278.HN", "278.HE1"]
     seq = d.sequences["prot"]
     assert (seq.residues, seq.start) == ("NWP", 277)
-    peaks = d.table[d.table["sample"] == "hsqc"]
+    peaks = d.table[d.table["peaklist"] == "hsqc"]
     assert peaks["label"].tolist()[0] == "277.HN" and peaks["label"].isna().tolist()[1]
     assert peaks["ppm_x"].tolist() == [120.27, 125.76214]
     assert peaks["intensity"].tolist() == [9.0682, 23.40]
@@ -377,7 +377,7 @@ def test_nmrview_v3_save_without_data_line(tmp_path):
     p.write_text(NVJ_V3)
     d = io.read_nmrstar(p)
     t = d.table
-    assert set(t["sample"]) == {"my-hsqc"}
+    assert set(t["peaklist"]) == {"my-hsqc"}
     assert t["label"].tolist()[0] == "77.HN" and t["label"].isna().tolist()[1]
     assert t["intensity"].tolist() == [0.13, 8.09] and t["volume"].tolist()[0] == 2.5
     assert t["width_h"].tolist() == [20.5, 19.0]

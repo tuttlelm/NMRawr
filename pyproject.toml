@@ -48,6 +48,8 @@ packages = ["src/nmrtools"]
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 addopts = "-ra"
+# old names (peak table column "sample", Dec 2026) must not be used inside nmrtools or its tests
+filterwarnings = ["error::nmrtools._deprecation.NmrtoolsDeprecationWarning"]
 
 [tool.ruff]
 line-length = 100

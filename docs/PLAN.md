@@ -26,6 +26,21 @@ in the middle of a series and come back.
   set aside: NMRViewJ and NMRFx script in Jython (no numpy/scipy), so the tracker would have to be
   rewritten in Java.
 
+- **Peak table column `peaklist`** (Dec 2026; `docs/GUI.md`, "Names"): the name of the list a
+  peak comes from. It was called `sample` (as in the notebooks), which is kept for the sample
+  itself (GUI.md, "Samples and conditions"). The functions, arguments and attributes named after
+  it were renamed with it (`peaks.peaklists`, `peaklist_rows`, `peaklist_nucleus`;
+  `peaklist=`, `peaklists=`; `TrackResult.peaklists`, `CsdResult.peaklists`, `Pairing.peaklist`
+  and `n_peaklist`, `NumberingCheck.peaklist`, `TransferResult.target_peaklist`; output columns
+  of the CSP, duplicate-label and tracker tables). The old names still work with an
+  `NmrtoolsDeprecationWarning` (a FutureWarning, shown by default): tables with a `sample`
+  column and no `peaklist` are renamed where nmrtools receives them (peak, fixed-link, anchor,
+  CSP and link tables). Not covered: scripts reading `["sample"]` from tables nmrtools returns
+  (KeyError). A table with both columns warns on every use, since such a table most likely
+  comes from a script that sets `sample` to name the list; when sample labels become a column
+  (GUI.md, "Order of work", step 3), that warning goes. The tests turn these warnings into
+  errors, so nmrtools and its tests use only the new names.
+
 - PyMOL 3 is the target for structure output (`/usr/software/pymol/bin/pymol`). nmrtools writes
   self-contained `.pml` scripts and does not import PyMOL, so it keeps its own environment
   (PyMOL 3 bundles Python 3.10; nmrtools requires 3.11). PyMOL 3's Python already has
@@ -39,7 +54,7 @@ in the middle of a series and come back.
 - NMR-STAR v3 files, BMRB entries and NEF files are read with **pynmrstar** (MIT, maintained
   by BMRB; NEF uses STAR syntax and NEF-Pipelines is built on it); NMR-STAR 2.1, which the
   owner's older NMRViewJ exports use, with a small parser of our own. Assigned shifts become
-  peak tables (one sample per shift list), peak lists become peak tables, and the sequence comes
+  peak tables (one peak list per shift list), peak lists become peak tables, and the sequence comes
   with them. Writing STAR/NEF later.
 
 - **Heteronucleus.** Every peak table records it (`nucleus_x`: 15N or 13C, from `.xpk` dimension
@@ -432,7 +447,7 @@ they are wrong or fragile, nmrtools does better; each difference is listed here 
 3. **Peaks stay in file order** (the notebooks sorted by residue with an unstable sort, so the
    order of tied rows depended on the pandas version). This only affects which of two equally
    good pairings is chosen.
-4. **Each pair of samples is paired once** and the result mirrored; the optimal pairing is the
+4. **Each pair of peak lists is paired once** and the result mirrored; the optimal pairing is the
    same in both directions.
 5. **The CSP penalty counts labels found in only one of the two lists**:
    `(sum of CSPs over shared labels + penalty * unshared) / (shared + unshared)`. The notebooks
@@ -466,7 +481,7 @@ they are wrong or fragile, nmrtools does better; each difference is listed here 
     -4.5 ppb/K threshold, which was established for backbone amides; side chains and minor
     states are optional and hatched, not coloured by the threshold.
 13. **Temperature coefficients are fitted per series**: `temperature_coefficients` takes the
-    samples of one series. The temperature notebook's loop collects points across all reference
+    peak lists of one series. The temperature notebook's loop collects points across all reference
     series before each fit, so loading two series together (such as with and without mannose)
     would mix them into the second series' fits.
 14. **Intrinsic exchange rates are not rounded.** The HDX-NMR notebooks call

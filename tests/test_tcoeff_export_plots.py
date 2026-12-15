@@ -45,7 +45,7 @@ def test_residue_values_selects_atoms_and_states():
     assert allv["atom"].tolist() == ["HE1", "HN", "HD21", "HD22", "HN"]
     minor = export.residue_values(tab, "csp", state="b")
     assert minor[["resid", "atom", "value"]].values.tolist() == [[5, "HN", 0.3]]
-    with pytest.raises(ValueError, match="select one sample first"):
+    with pytest.raises(ValueError, match="select one peak list first"):
         export.residue_values(pd.concat([tab, tab]), "csp")
 
 

@@ -29,6 +29,7 @@ import numpy as np
 import pandas as pd
 
 from nmrtools import peaks as pk
+from nmrtools._deprecation import renamed_kwargs
 
 log = logging.getLogger(__name__)
 
@@ -92,16 +93,17 @@ def _split(line: str) -> list[str]:
     return [t[1:-1] if t.startswith("{") else t for t in _TOKEN.findall(line)]
 
 
+@renamed_kwargs(sample="peaklist")
 def read_xpk_file(
     path: str | Path,
-    sample: str | None = None,
+    peaklist: str | None = None,
     h_dim: str | None = None,
     x_dim: str | None = None,
 ) -> XpkFile:
     """Read an ``.xpk`` file into its header, raw fields and peak table.
 
-    ``sample`` defaults to the file name without its suffix. ``h_dim`` and ``x_dim`` choose the
-    dimensions for a list with more than two (see `choose_dims`).
+    ``peaklist`` (the list's name) defaults to the file name without its suffix. ``h_dim`` and
+    ``x_dim`` choose the dimensions for a list with more than two (see `choose_dims`).
     """
     path = Path(path)
     lines = path.read_text().splitlines()
@@ -163,7 +165,7 @@ def read_xpk_file(
     table = pk.make_table(
         pd.DataFrame(
             {
-                "sample": sample if sample is not None else path.stem,
+                "peaklist": peaklist if peaklist is not None else path.stem,
                 "peak": pd.to_numeric(raw["pk"], errors="coerce"),
                 "ppm_h": _num(f"{h}.P"),
                 "ppm_x": _num(f"{x}.P"),
@@ -183,14 +185,15 @@ def read_xpk_file(
     return XpkFile(header=header, raw=raw, table=table)
 
 
+@renamed_kwargs(sample="peaklist")
 def read_xpk(
     path: str | Path,
-    sample: str | None = None,
+    peaklist: str | None = None,
     h_dim: str | None = None,
     x_dim: str | None = None,
 ) -> pd.DataFrame:
     """Read an ``.xpk`` file into a peak table (see `read_xpk_file`)."""
-    return read_xpk_file(path, sample, h_dim, x_dim).table
+    return read_xpk_file(path, peaklist, h_dim, x_dim).table
 
 
 def _fmt_field(value: object, braced: bool) -> str:
@@ -206,7 +209,7 @@ def write_xpk(
     x_dim: str | None = None,
     use_normalised_labels: bool = False,
 ) -> None:
-    """Write one sample's peak table as an ``.xpk`` file with the given header.
+    """Write one peak list's table as an ``.xpk`` file with the given header.
 
     Labels, shifts, widths, volume, intensity, status and comment come from the table. The
     other fields (``.B``, ``.E``, ``.J``, ``.U``, flags) are written with NMRViewJ's defaults.
@@ -214,8 +217,9 @@ def write_xpk(
     residue number. With ``use_normalised_labels`` the proton label is the normalised label
     instead of the raw one.
     """
-    if table["sample"].nunique() > 1:
-        raise ValueError("write_xpk writes one sample; select its rows first")
+    table = pk.peaklist_column(table)
+    if table["peaklist"].nunique() > 1:
+        raise ValueError("write_xpk writes one peak list; select its rows first")
     h, x = choose_dims(header.dims, h_dim, x_dim)
     columns = header.columns or [
         *(f"{d}.{f}" for d in header.dims for f in _DIM_FIELDS),

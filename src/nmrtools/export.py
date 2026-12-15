@@ -67,12 +67,12 @@ def residue_values(
     """One value per residue and atom from a per-label table.
 
     ``table`` has a ``label`` column and the value ``column``: for example the CSPs of one
-    sample (`nmrtools.compare.assigned_csp`), temperature coefficients or nearest-peak
+    peak list (`nmrtools.compare.assigned_csp`), temperature coefficients or nearest-peak
     distances. ``atoms`` chooses which labels to use (by default backbone amides; None for all,
     including side chains) and ``state`` which state (None: the major state). Rows without a
     value are dropped. Returns ``resid``, ``atom``, ``value``, ``resname`` and ``nucleus`` (from
     the table's ``resname`` and ``nucleus_x`` columns when it has them). Raises ValueError if a
-    label occurs more than once (select one sample first).
+    label occurs more than once (select one peak list first).
     """
     parts = [pk.split_label(lab) for lab in table["label"]]
     resname = table["resname"] if "resname" in table else pd.Series([p.resname for p in parts])
@@ -95,7 +95,7 @@ def residue_values(
     dup = df["label"].duplicated(keep=False)
     if dup.any():
         raise ValueError(
-            f"labels with more than one value (select one sample first): "
+            f"labels with more than one value (select one peak list first): "
             f"{sorted(set(df.loc[dup, 'label']))}"
         )
     out = df[["resid", "atom", "value", "resname", "nucleus"]].astype({"resid": int})

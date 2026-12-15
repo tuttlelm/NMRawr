@@ -24,6 +24,7 @@ import numpy as np
 import pandas as pd
 
 from nmrtools import peaks as pk
+from nmrtools._deprecation import renamed_kwargs
 
 log = logging.getLogger(__name__)
 
@@ -64,12 +65,13 @@ def observed_x(table: pd.DataFrame) -> pd.Series:
     return out
 
 
-def fill_folds(table: pd.DataFrame, samples: Sequence[str] | None = None) -> pd.DataFrame:
-    """Set ``fold_x`` of assigned peaks (true shifts) from their sample's window, where known."""
-    out = table.copy()
+@renamed_kwargs(samples="peaklists")
+def fill_folds(table: pd.DataFrame, peaklists: Sequence[str] | None = None) -> pd.DataFrame:
+    """Set ``fold_x`` of assigned peaks (true shifts) from their list's window, where known."""
+    out = pk.peaklist_column(table).copy()
     rows = out["fold_x"].isna() & _is_assigned(out) & out["sw_x"].notna() & out["top_x"].notna()
-    if samples is not None:
-        rows &= out["sample"].isin(samples)
+    if peaklists is not None:
+        rows &= out["peaklist"].isin(peaklists)
     if rows.any():
         k = fold_shift(out.loc[rows, "ppm_x"].to_numpy(), out.loc[rows, "top_x"].to_numpy(),
                        out.loc[rows, "sw_x"].to_numpy())[1]  # fmt: skip
@@ -77,43 +79,45 @@ def fill_folds(table: pd.DataFrame, samples: Sequence[str] | None = None) -> pd.
     return out
 
 
-def set_folds(table: pd.DataFrame, sample: str, folds: Mapping[int, int] | int) -> pd.DataFrame:
-    """Set the folds of unassigned peaks of ``sample``: ``ppm_x`` becomes the true shift,
+@renamed_kwargs(sample="peaklist")
+def set_folds(table: pd.DataFrame, peaklist: str, folds: Mapping[int, int] | int) -> pd.DataFrame:
+    """Set the folds of unassigned peaks of ``peaklist``: ``ppm_x`` becomes the true shift,
     ``observed + k * sw_x``. ``folds`` maps peak numbers to folds (a fold already set is
     replaced), or is one number for every unassigned peak whose fold is unknown (0 for a
     spectrum whose window holds all peaks). Assigned peaks carry true shifts already (see
     `fill_folds`)."""
-    out = table.copy()
-    in_sample = out["sample"] == sample
-    if not in_sample.any():
-        raise KeyError(f"no sample {sample}")
+    out = pk.peaklist_column(table).copy()
+    in_list = out["peaklist"] == peaklist
+    if not in_list.any():
+        raise KeyError(f"no peak list {peaklist}")
     if not isinstance(folds, Mapping):
-        todo = in_sample & out["fold_x"].isna() & ~_is_assigned(out)
+        todo = in_list & out["fold_x"].isna() & ~_is_assigned(out)
         folds = {int(p): int(folds) for p in out.loc[todo, "peak"]}
     observed = observed_x(out)
     for peak, k in folds.items():
-        rows = in_sample & (out["peak"] == peak)
+        rows = in_list & (out["peak"] == peak)
         if not rows.any():
-            raise KeyError(f"no peak {peak} in sample {sample}")
+            raise KeyError(f"no peak {peak} in {peaklist}")
         if _is_assigned(out[rows]).any():
-            raise ValueError(f"{sample} peak {peak} is assigned: its shift is the true shift")
+            raise ValueError(f"{peaklist} peak {peak} is assigned: its shift is the true shift")
         sw = out.loc[rows, "sw_x"]
         if sw.isna().any():
-            raise ValueError(f"{sample}: the spectral width (sw_x) is not known")
+            raise ValueError(f"{peaklist}: the spectral width (sw_x) is not known")
         out.loc[rows, "ppm_x"] = observed[rows] + int(k) * sw
         out.loc[rows, "fold_x"] = int(k)
     return out
 
 
+@renamed_kwargs(sample="peaklist")
 def folds_from_reference(
     table: pd.DataFrame,
-    sample: str,
+    peaklist: str,
     reference: str,
     tol_h: float = 0.02,
     tol_x: float = 0.3,
     max_fold: int = 2,
 ) -> dict[int, int]:
-    """Folds of the peaks of ``sample`` from a list of the same sample recorded with a wider
+    """Folds of the peaks of ``peaklist`` from a list of the same sample recorded with a wider
     window (``reference``, its shifts taken as true).
 
     A peak gets fold ``k`` when ``reference`` has a peak within ``tol_h`` (1H) and ``tol_x`` of
@@ -121,10 +125,10 @@ def folds_from_reference(
     for several ``k`` are logged and left out, as are peaks without a match. Returns
     ``{peak: k}``, to pass to `set_folds`.
     """
-    rows = pk.sample_rows(table, sample)
-    ref = pk.sample_rows(table, reference)
+    rows = pk.peaklist_rows(table, peaklist)
+    ref = pk.peaklist_rows(table, reference)
     if rows["sw_x"].isna().any():
-        raise ValueError(f"{sample}: the spectral width (sw_x) is not known")
+        raise ValueError(f"{peaklist}: the spectral width (sw_x) is not known")
     obs = observed_x(rows).to_numpy()
     ref_h, ref_x = ref["ppm_h"].to_numpy(), ref["ppm_x"].to_numpy()
     out: dict[int, int] = {}
@@ -140,22 +144,23 @@ def folds_from_reference(
             ambiguous.append((int(peak), ks))
     if ambiguous:
         log.warning("%s: %d peaks match %s for more than one fold (left unset): %s",
-                    sample, len(ambiguous), reference, ambiguous)  # fmt: skip
-    log.info("%s: folds from %s for %d of %d peaks (%d folded)", sample, reference, len(out),
+                    peaklist, len(ambiguous), reference, ambiguous)  # fmt: skip
+    log.info("%s: folds from %s for %d of %d peaks (%d folded)", peaklist, reference, len(out),
              len(rows), sum(1 for k in out.values() if k))  # fmt: skip
     return out
 
 
-def check_windows(table: pd.DataFrame, samples: Sequence[str]) -> list[str]:
-    """Warn (and return the messages) when samples about to be compared by position may have
+@renamed_kwargs(samples="peaklists")
+def check_windows(table: pd.DataFrame, peaklists: Sequence[str]) -> list[str]:
+    """Warn (and return the messages) when peak lists about to be compared by position may have
     folded peaks at different places: their windows differ, and some peaks have positions of
-    unknown fold; or assigned (true) shifts of one sample lie outside the window of a sample
-    whose peaks have unknown folds."""
+    unknown fold; or assigned (true) shifts of one list lie outside the window of a list whose
+    peaks have unknown folds."""
     messages = []
     windows = {}
     unknown = {}
-    for s in samples:
-        rows = pk.sample_rows(table, s)
+    for s in peaklists:
+        rows = pk.peaklist_rows(table, s)
         w = rows[["sw_x", "top_x"]].dropna().round(4).drop_duplicates()
         if len(w) == 1:
             windows[s] = (float(w["sw_x"].iloc[0]), float(w["top_x"].iloc[0]))
@@ -164,7 +169,7 @@ def check_windows(table: pd.DataFrame, samples: Sequence[str]) -> list[str]:
             unknown[s] = n
     if unknown and len(set(windows.values())) > 1:
         messages.append(
-            f"samples {list(samples)} have different heteronucleus windows "
+            f"peak lists {list(peaklists)} have different heteronucleus windows "
             f"({', '.join(f'{s} {w[1] - w[0]:.2f}-{w[1]:.2f} ppm' for s, w in windows.items())}) "
             f"and peaks of unknown fold ({unknown}): folded peaks may be compared at the "
             "wrong shift"
@@ -173,10 +178,10 @@ def check_windows(table: pd.DataFrame, samples: Sequence[str]) -> list[str]:
         if s not in windows:
             continue
         sw, top = windows[s]
-        for other in samples:
+        for other in peaklists:
             if other == s:
                 continue
-            rows = pk.sample_rows(table, other)
+            rows = pk.peaklist_rows(table, other)
             true = rows[true_shift_known(rows)]["ppm_x"]
             outside = int(((true > top) | (true <= top - sw)).sum())
             if outside:

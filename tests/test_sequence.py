@@ -49,7 +49,7 @@ def test_label_residue_name_kept_unless_prefer_sequence(caplog):
 SEQ = "MSPKTLWEPRDGPAQYVNPLFEKHPTGSWIPQDRELPAKSMPGVTYEPNA"
 
 
-def _assigned_list(sample, shift=0):
+def _assigned_list(peaklist, shift=0):
     """HN labels for every non-proline residue after the first, HE1 for each Trp; residue
     numbers shifted by ``shift`` (as in a list numbered differently from the sequence)."""
     rows = []
@@ -58,7 +58,7 @@ def _assigned_list(sample, shift=0):
             rows.append((f"{i + shift}.hn", 8.0 + 0.01 * i, 120.0))
         if res == "W":
             rows.append((f"{i + shift}.he1", 10.1, 129.0))
-    return make_peaks(sample, rows)
+    return make_peaks(peaklist, rows)
 
 
 def test_check_numbering_finds_offset():
@@ -77,7 +77,7 @@ def test_apply_sequence_refuses_misnumbered_list():
     with pytest.raises(NumberingError, match=r"shifted: .*offset -20 gives 0"):
         apply_sequence(t, seq)
     apply_sequence(t, seq, force=True)  # allowed on request
-    fixed = pk.renumber(t, offset=-20, samples=["shifted"])
+    fixed = pk.renumber(t, offset=-20, peaklists=["shifted"])
     out = apply_sequence(fixed, seq)
     w = out[out["atom"] == "HE1"]
     assert set(w["resname"]) == {"W"} and len(w) == 4
@@ -99,22 +99,22 @@ def test_all_labels_outside_is_refused():
         apply_sequence(t, Sequence(SEQ))
 
 
-def test_apply_sequence_to_some_samples():
+def test_apply_sequence_to_some_peaklists():
     t = pk.concat(
         [make_peaks("a", [("2.e", 10.1, 129.0)]), make_peaks("b", [("2.e", 10.1, 129.0)])]
     )
-    out = apply_sequence(t, Sequence("GSW", start=0), samples=["a"])
+    out = apply_sequence(t, Sequence("GSW", start=0), peaklists=["a"])
     assert out["label"].tolist() == ["2.HE1", "2.E"]
 
 
-def test_renumber_offset_mapping_and_samples():
+def test_renumber_offset_mapping_and_peaklists():
     t = pk.concat(
         [
             make_peaks("a", [("W3.hn", 8.0, 120.0), ("5.he1", 10.0, 129.0), ("", 7.0, 110.0)]),
             make_peaks("b", [("3.hn", 8.0, 120.0)]),
         ]
     )
-    out = pk.renumber(t, offset=-4, samples=["a"])
+    out = pk.renumber(t, offset=-4, peaklists=["a"])
     assert out["resid"].tolist()[:2] == [-1, 1]
     assert out["label"].tolist() == ["-1.HN", "1.HE1", None, "3.HN"]
     assert out["label_h_raw"].tolist() == ["W-1.hn", "1.he1", "", "3.hn"]

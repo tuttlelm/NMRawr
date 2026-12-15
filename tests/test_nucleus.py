@@ -23,8 +23,8 @@ c.nv
 """
 
 
-def _c13(sample, rows):
-    return make_peaks(sample, rows).assign(nucleus_x="13C")
+def _c13(peaklist, rows):
+    return make_peaks(peaklist, rows).assign(nucleus_x="13C")
 
 
 @pytest.mark.parametrize(

@@ -15,6 +15,7 @@ from matplotlib.colors import LinearSegmentedColormap, Normalize
 from matplotlib.figure import Figure
 
 from nmrtools import peaks as pk
+from nmrtools._deprecation import renamed_kwargs
 from nmrtools.compare import Pairing
 from nmrtools.export import ColorScale
 from nmrtools.tcoeff import HBOND_THRESHOLD
@@ -32,9 +33,9 @@ def _colors(names: Sequence[str], colors: Mapping[str, object] | None) -> dict[s
 _AXIS = {"15N": r"$^{15}$N, ppm", "13C": r"$^{13}$C, ppm"}
 
 
-def _nucleus(table: pd.DataFrame, samples: Sequence[str]) -> str | None:
-    """The heteronucleus of the plotted samples (15N when not recorded, None if mixed)."""
-    nuclei = set(table.loc[table["sample"].isin(set(samples)), "nucleus_x"].dropna())
+def _nucleus(table: pd.DataFrame, peaklists: Sequence[str]) -> str | None:
+    """The heteronucleus of the plotted lists (15N when not recorded, None if mixed)."""
+    nuclei = set(table.loc[table["peaklist"].isin(set(peaklists)), "nucleus_x"].dropna())
     return "15N" if not nuclei else (nuclei.pop() if len(nuclei) == 1 else None)
 
 
@@ -53,9 +54,9 @@ def plot_score_matrix(
     other_is_count: bool = True,
     title: str = "Similarity of spectra",
 ) -> Figure:
-    """Sample-by-sample heatmap: ``score`` below the diagonal and ``other`` above it.
+    """List-by-list heatmap: ``score`` below the diagonal and ``other`` above it.
 
-    Rows are references and columns compared samples, as in the score matrices. With
+    Rows are references and columns compared lists, as in the score matrices. With
     ``other_is_count`` the upper triangle is shown as integers on a red-white-red scale (as for
     the peak-count differences of `nmrtools.compare.CsdResult.missing`); otherwise it gets its own
     colour bar (for example CSP scores). Cells without a value are marked "nd".
@@ -112,7 +113,7 @@ def plot_score_matrix(
     ax.set_yticks(np.arange(-0.5, n), minor=True)
     ax.grid(which="minor", color="k", lw=0.5)
     ax.tick_params(which="minor", length=0)
-    ax.set_xlabel("compared sample")
+    ax.set_xlabel("compared list")
     ax.set_ylabel("reference")
     ax.set_title(title)
     if other is not None and other_is_count:
@@ -120,18 +121,20 @@ def plot_score_matrix(
     return fig
 
 
+@renamed_kwargs(samples="peaklists")
 def plot_overlay(
     table: pd.DataFrame,
-    samples: Sequence[str] | None = None,
+    peaklists: Sequence[str] | None = None,
     colors: Mapping[str, object] | None = None,
     labels: bool = False,
 ) -> Figure:
     """Peak positions of several lists overlaid; with ``labels`` each peak is annotated."""
-    names = pk.samples(table) if samples is None else list(samples)
+    table = pk.peaklist_column(table)
+    names = pk.peaklists(table) if peaklists is None else list(peaklists)
     cmap = _colors(names, colors)
     fig, ax = plt.subplots(figsize=(8, 6))
     for s in names:
-        rows = pk.sample_rows(table, s)
+        rows = pk.peaklist_rows(table, s)
         ax.scatter(rows["ppm_h"], rows["ppm_x"], s=16, alpha=0.6, color=cmap[s], label=s)
         if labels:
             for x, y, t in zip(rows["ppm_h"], rows["ppm_x"], rows["label"], strict=True):
@@ -151,18 +154,20 @@ def plot_overlay(
     return fig
 
 
+@renamed_kwargs(sample="peaklist")
 def plot_pair(
     table: pd.DataFrame,
     reference: str,
-    sample: str,
+    peaklist: str,
     pairing: Pairing,
     colors: tuple[object, object] = ("tab:red", "tab:blue"),
 ) -> Figure:
     """Two panels for one pair of lists: lines between peaks with the same label (assigned),
     and lines between CSD partners (paired). Filled markers are connected peaks; open markers
     show every peak."""
-    ref = pk.sample_rows(table, reference)
-    oth = pk.sample_rows(table, sample)
+    table = pk.peaklist_column(table)
+    ref = pk.peaklist_rows(table, reference)
+    oth = pk.peaklist_rows(table, peaklist)
     cr, co = colors
     fig, axes = plt.subplots(1, 2, figsize=(15, 5.5))
 
@@ -173,7 +178,7 @@ def plot_pair(
     ax = axes[0]
     _all(ax)
     a = pk.label_shifts(table, reference)
-    b = pk.label_shifts(table, sample)
+    b = pk.label_shifts(table, peaklist)
     common = a.index.intersection(b.index)
     for lab in common:
         ax.plot(
@@ -183,9 +188,9 @@ def plot_pair(
             lw=0.8,
         )
     ax.scatter(a.loc[common, "ppm_h"], a.loc[common, "ppm_x"], s=30, color=cr, label=reference)
-    ax.scatter(b.loc[common, "ppm_h"], b.loc[common, "ppm_x"], s=30, color=co, label=sample)
-    ax.set_title(f"{reference} vs. {sample}\nassigned ({len(common)} labels)", fontsize=10)
-    _spectrum_axes(ax, _nucleus(table, [reference, sample]))
+    ax.scatter(b.loc[common, "ppm_h"], b.loc[common, "ppm_x"], s=30, color=co, label=peaklist)
+    ax.set_title(f"{reference} vs. {peaklist}\nassigned ({len(common)} labels)", fontsize=10)
+    _spectrum_axes(ax, _nucleus(table, [reference, peaklist]))
 
     ax = axes[1]
     _all(ax)
@@ -197,13 +202,13 @@ def plot_pair(
     for i in range(len(p)):
         ax.plot([xa[i], xb[i]], [ya[i], yb[i]], "k-", lw=0.8)
     ax.scatter(xa, ya, s=30, color=cr, label=reference)
-    ax.scatter(xb, yb, s=30, color=co, label=sample)
+    ax.scatter(xb, yb, s=30, color=co, label=peaklist)
     ax.scatter([], [], s=30, facecolors="none", edgecolors="k", label="unpaired")
     ax.set_title(
-        f"{reference} vs. {sample}\nunassigned paired (CSD {pairing.mean_distance:.3f})",
+        f"{reference} vs. {peaklist}\nunassigned paired (CSD {pairing.mean_distance:.3f})",
         fontsize=10,
     )
-    _spectrum_axes(ax, _nucleus(table, [reference, sample]))
+    _spectrum_axes(ax, _nucleus(table, [reference, peaklist]))
     ax.legend(loc="upper left", bbox_to_anchor=(1.01, 0.9), frameon=False)
     fig.tight_layout()
     return fig
@@ -215,14 +220,15 @@ def _label_order(labels: pd.DataFrame) -> list[str]:
     return list(labels["label"])
 
 
+@renamed_kwargs(sample="peaklist")
 def plot_residue_bars(
     csp: pd.DataFrame | None = None,
     distances: pd.DataFrame | None = None,
-    sample: str | None = None,
+    peaklist: str | None = None,
     pairing: Pairing | None = None,
     missing_value: float = -0.05,
 ) -> Figure:
-    """Per-residue bars: the assigned CSP of ``sample`` (from `nmrtools.compare.assigned_csp`) and
+    """Per-residue bars: the assigned CSP of ``peaklist`` (from `nmrtools.compare.assigned_csp`) and
     the nearest-peak distance (minCSD, from `nmrtools.compare.peak_distances`) of labelled peaks.
 
     Labels without a CSP are drawn at ``missing_value``. With ``pairing``, dashed lines mark the
@@ -232,8 +238,9 @@ def plot_residue_bars(
         raise ValueError("give csp, distances or both")
     parts = []
     if csp is not None:
-        if sample is not None:
-            csp = csp[csp["sample"] == sample]
+        csp = pk.peaklist_column(csp, "CSP table")
+        if peaklist is not None:
+            csp = csp[csp["peaklist"] == peaklist]
         parts.append(csp[["label", "resid"]])
     if distances is not None:
         parts.append(distances[["label", "resid"]])
@@ -245,7 +252,7 @@ def plot_residue_bars(
         c = csp.dropna(subset=["label"]).drop_duplicates("label")
         y = c["csp"].fillna(missing_value)
         ref = c["reference"].iloc[0] if len(c) else ""
-        ax.bar(c["label"].map(pos), y, width=0.8, label=f"CSP {sample or ''} vs. {ref}".strip())
+        ax.bar(c["label"].map(pos), y, width=0.8, label=f"CSP {peaklist or ''} vs. {ref}".strip())
     if distances is not None:
         d = distances.dropna(subset=["label"]).drop_duplicates("label")
         ax.bar(
@@ -270,10 +277,11 @@ def plot_residue_bars(
     return fig
 
 
+@renamed_kwargs(sample="peaklist")
 def plot_csp_vs_nearest(
     csp: pd.DataFrame,
     distances: pd.DataFrame,
-    sample: str | None = None,
+    peaklist: str | None = None,
     csp_cutoff: float = 0.1,
     nearest_cutoff: float = 0.05,
 ) -> Figure:
@@ -283,8 +291,9 @@ def plot_csp_vs_nearest(
     assignment-free comparison cannot see their change; those with a CSP above ``csp_cutoff``
     are the significant CSPs it misses.
     """
-    if sample is not None:
-        csp = csp[csp["sample"] == sample]
+    csp = pk.peaklist_column(csp, "CSP table")
+    if peaklist is not None:
+        csp = csp[csp["peaklist"] == peaklist]
     m = (
         csp.dropna(subset=["label"])
         .merge(distances.dropna(subset=["label"])[["label", "nearest"]], on="label")
@@ -318,7 +327,7 @@ def plot_csp_vs_nearest(
     ax.set_ylabel("min CSD, ppm")
     if len(m):
         ax.set_title(
-            f"{m['sample'].iloc[0]} vs. {m['reference'].iloc[0]}: {int(missed.sum())} missed"
+            f"{m['peaklist'].iloc[0]} vs. {m['reference'].iloc[0]}: {int(missed.sum())} missed"
         )
     ax.legend(fontsize=8)
     fig.tight_layout()
@@ -393,23 +402,24 @@ SERIES_COLORS = ("#0032f0", "#1e96ff", "#009694", "#00c43c", "#000000", "#c8c400
                  "#d40000")  # fmt: skip
 
 
+@renamed_kwargs(samples="peaklists")
 def series_colors(
-    samples: Sequence[str],
+    peaklists: Sequence[str],
     colors: Mapping[str, object] | None = None,
     palette: Sequence[object] = SERIES_COLORS,
 ) -> dict[str, object]:
-    """A colour per sample in series order: evenly spaced picks from ``palette`` (both ends
+    """A colour per peak list in series order: evenly spaced picks from ``palette`` (both ends
     kept) when it has enough colours, otherwise interpolated along it; ``colors`` overrides
-    single samples."""
-    samples = list(samples)
-    n, m = len(samples), len(palette)
+    single lists."""
+    peaklists = list(peaklists)
+    n, m = len(peaklists), len(palette)
     if n <= m:
         picked = [palette[i] for i in np.round(np.linspace(0, m - 1, n)).astype(int)] if n > 1 \
             else [palette[0]] * n
     else:
         cm = LinearSegmentedColormap.from_list("series", list(palette))
         picked = [cm(t) for t in np.linspace(0, 1, n)]
-    return {s: (colors or {}).get(s, c) for s, c in zip(samples, picked, strict=True)}
+    return {s: (colors or {}).get(s, c) for s, c in zip(peaklists, picked, strict=True)}
 
 
 def _full_window(sp) -> tuple[tuple[float, float], tuple[float, float]]:
@@ -474,13 +484,14 @@ def _region_finish(fig: Figure, ax, centre, half_width, nucleus: str) -> None:
     fig.supylabel(_AXIS.get(nucleus, "heteronucleus, ppm"), fontsize=9)
 
 
-def _region_links(links, samples, centre, half_width, labels) -> pd.DataFrame:
+def _region_links(links, peaklists, centre, half_width, labels) -> pd.DataFrame:
     """The track peaks to draw: those of ``labels``, or of every labelled track with a peak
-    in the region at any of ``samples``."""
+    in the region at any of ``peaklists``."""
     if links is None:
-        return pd.DataFrame(columns=["sample", "label", "ppm_h", "ppm_x", "confidence"])
+        return pd.DataFrame(columns=["peaklist", "label", "ppm_h", "ppm_x", "confidence"])
+    links = pk.peaklist_column(links, "links table")
     (ch, cx), (wh, wx) = centre, half_width
-    lk = links[links["sample"].isin(set(samples)) & links["peak"].notna()
+    lk = links[links["peaklist"].isin(set(peaklists)) & links["peak"].notna()
                & links["label"].notna()]  # fmt: skip
     if labels is None:
         inside = ((lk["ppm_h"] - ch).abs() <= wh) & ((lk["ppm_x"] - cx).abs() <= wx)
@@ -489,7 +500,7 @@ def _region_links(links, samples, centre, half_width, labels) -> pd.DataFrame:
 
 
 def _region_hand(hand, s, axx, centre, half_width, labels):
-    """Hand peaks of sample ``s`` in the region, or those of ``labels`` when given
+    """Hand peaks of list ``s`` in the region, or those of ``labels`` when given
     (heteronucleus folded into the window): label, 1H, heteronucleus."""
     if hand is None or s not in hand:
         return []
@@ -502,9 +513,10 @@ def _region_hand(hand, s, axx, centre, half_width, labels):
     return list(zip(hd["label"][sel], hd["ppm_h"][sel], hx[sel], strict=True))
 
 
+@renamed_kwargs(samples="peaklists")
 def plot_track_region(
     spectra: Mapping[str, object],
-    samples: Sequence[str],
+    peaklists: Sequence[str],
     centre: tuple[float, float],
     half_width: tuple[float, float] = (0.15, 1.2),
     links: pd.DataFrame | None = None,
@@ -518,23 +530,23 @@ def plot_track_region(
     ncols: int = 4,
 ) -> Figure:
     """One region (``centre`` 1H, heteronucleus ppm, ± ``half_width``) of each spectrum in
-    ``samples``, side by side, for checking tracks by eye (:func:`plot_track_overlay` draws
+    ``peaklists``, side by side, for checking tracks by eye (:func:`plot_track_overlay` draws
     them on top of each other). Contours (positive black, negative grey) as in
     :func:`contour_levels`, from each spectrum's noise. ``links`` (a tracking result's links):
     each track's peak at that point, with its label, for the tracks in ``labels`` (default:
     every labelled track with a peak in the region), open where its confidence is below 0.5.
-    ``hand``: peak tables per sample (assigned lists), drawn as red crosses with their labels.
+    ``hand``: peak tables per list (assigned lists), drawn as red crosses with their labels.
     Positions are where the peaks appear in each spectrum (heteronucleus shifts folded into its
     window)."""
     from nmrtools.picking import estimate_noise
 
-    samples = list(samples)
-    ncols = max(1, min(ncols, len(samples)))
-    nrows = -(-len(samples) // ncols)
+    peaklists = list(peaklists)
+    ncols = max(1, min(ncols, len(peaklists)))
+    nrows = -(-len(peaklists) // ncols)
     fig, axes = plt.subplots(nrows, ncols, figsize=(3.2 * ncols, 3.0 * nrows), squeeze=False,
                              sharex=True, sharey=True)  # fmt: skip
-    lk_all = _region_links(links, samples, centre, half_width, labels)
-    for n, s in enumerate(samples):
+    lk_all = _region_links(links, peaklists, centre, half_width, labels)
+    for n, s in enumerate(peaklists):
         ax = axes[n // ncols][n % ncols]
         hs, xs, block, axx = _region(spectra[s], centre, half_width)
         sigma = estimate_noise(spectra[s]).sigma
@@ -542,7 +554,7 @@ def plot_track_region(
         lv = contour_levels(sigma, floor, factor, count, levels, top)
         _region_contours(ax, hs, xs, block, lv, "k", False, linewidth)
         _region_contours(ax, hs, xs, -block, lv, "0.6", False, linewidth)
-        for row in lk_all[lk_all["sample"] == s].itertuples():
+        for row in lk_all[lk_all["peaklist"] == s].itertuples():
             sure = row.confidence >= 0.5
             ax.plot(row.ppm_h, row.ppm_x, "o", ms=5, mfc="tab:blue" if sure else "none",
                     mec="tab:blue")  # fmt: skip
@@ -556,15 +568,16 @@ def plot_track_region(
         ax.set_title(s, fontsize=8)
         ax.tick_params(labelsize=7)
         _region_finish(fig, ax, centre, half_width, spectra[s].nucleus_x)
-    for n in range(len(samples), nrows * ncols):
+    for n in range(len(peaklists), nrows * ncols):
         axes[n // ncols][n % ncols].set_visible(False)
     fig.tight_layout()
     return fig
 
 
+@renamed_kwargs(samples="peaklists")
 def plot_track_overlay(
     spectra: Mapping[str, object],
-    samples: Sequence[str],
+    peaklists: Sequence[str],
     centre: tuple[float, float] | None = None,
     half_width: tuple[float, float] = (0.15, 1.2),
     links: pd.DataFrame | None = None,
@@ -583,8 +596,8 @@ def plot_track_overlay(
     ax=None,
     figsize: tuple[float, float] = (7.0, 6.0),
 ) -> Figure:
-    """The spectra in ``samples`` overlaid, one colour each in series order
-    (:func:`series_colors`: ``palette``, or ``colors`` per sample), for following peaks through
+    """The spectra in ``peaklists`` overlaid, one colour each in series order
+    (:func:`series_colors`: ``palette``, or ``colors`` per list), for following peaks through
     the series. One region (``centre`` 1H, heteronucleus ppm, ± ``half_width``) or, with
     ``centre`` None, the whole spectrum. Spectra are drawn in series order, the last on top
     (``first_on_top``: the reverse). Contours as in :func:`contour_levels`: by default tight
@@ -592,7 +605,7 @@ def plot_track_overlay(
     ``links`` (a tracking result's links): each track as a line through its peaks, with a dot
     per point in that point's colour (open where the confidence is below 0.5) and its label at
     the first point it has, for the tracks in ``labels`` (default: every labelled track with a
-    peak in the view). ``hand`` (peak tables per sample): the hand list's path for the same
+    peak in the view). ``hand`` (peak tables per list): the hand list's path for the same
     labels (every hand peak in the view when ``labels`` is not given) as crosses in each point's
     colour on a dashed red line, its label in red at the end. ``ax``: draw into these axes (for
     several regions in one figure); the figure is returned either way."""
@@ -600,37 +613,37 @@ def plot_track_overlay(
 
     from nmrtools.picking import estimate_noise
 
-    samples = list(samples)
+    peaklists = list(peaklists)
     if centre is None:
-        centre, half_width = _full_window(spectra[samples[0]])
-    col = series_colors(samples, colors, palette)
+        centre, half_width = _full_window(spectra[peaklists[0]])
+    col = series_colors(peaklists, colors, palette)
     if ax is None:
         fig, ax = plt.subplots(figsize=figsize)
     else:
         fig = ax.figure
     halo = [patheffects.withStroke(linewidth=2.5, foreground="white")]
     axx_of = {}
-    for s in samples[::-1] if first_on_top else samples:
+    for s in peaklists[::-1] if first_on_top else peaklists:
         hs, xs, block, axx_of[s] = _region(spectra[s], centre, half_width)
         sigma = estimate_noise(spectra[s]).sigma
         top = float(np.abs(block).max(initial=0))
         lv = contour_levels(sigma, floor, factor, count, levels, top)
         _region_contours(ax, hs, xs, block, lv, col[s], negative, linewidth)
-    order = {s: i for i, s in enumerate(samples)}
-    lk = _region_links(links, samples, centre, half_width, labels)
-    lk = lk.assign(_o=lk["sample"].map(order)).sort_values("_o")
+    order = {s: i for i, s in enumerate(peaklists)}
+    lk = _region_links(links, peaklists, centre, half_width, labels)
+    lk = lk.assign(_o=lk["peaklist"].map(order)).sort_values("_o")
     for lab, t in lk.groupby("label", sort=False):
         ax.plot(t["ppm_h"], t["ppm_x"], "-", color="0.25", lw=1.0, zorder=3, path_effects=halo)
         for row in t.itertuples():
             sure = row.confidence >= 0.5
-            ax.plot(row.ppm_h, row.ppm_x, "o", ms=5, mfc=col[row.sample] if sure else "white",
-                    mec="0.25" if sure else col[row.sample], mew=1.0, zorder=4)  # fmt: skip
+            ax.plot(row.ppm_h, row.ppm_x, "o", ms=5, mfc=col[row.peaklist] if sure else "white",
+                    mec="0.25" if sure else col[row.peaklist], mew=1.0, zorder=4)  # fmt: skip
         first = t.iloc[0]
         ax.annotate(lab, (first["ppm_h"], first["ppm_x"]), xytext=(4, 4), zorder=5,
                     textcoords="offset points", fontsize=7, color="k",
                     path_effects=halo)  # fmt: skip
     paths: dict[str, list] = {}
-    for s in samples:
+    for s in peaklists:
         for lab, h, x in _region_hand(hand, s, axx_of[s], centre, half_width, labels):
             if isinstance(lab, str):
                 paths.setdefault(lab, []).append((h, x, col[s]))
@@ -642,7 +655,7 @@ def plot_track_overlay(
         ax.annotate(lab, (h[-1], x[-1]), xytext=(4, -10), textcoords="offset points",
                     fontsize=7, color="tab:red", zorder=5, path_effects=halo)  # fmt: skip
     if legend:
-        handles = [mpl.lines.Line2D([], [], color=col[s], lw=3, label=s) for s in samples]
+        handles = [mpl.lines.Line2D([], [], color=col[s], lw=3, label=s) for s in peaklists]
         ax.legend(handles=handles, loc="upper left", bbox_to_anchor=(1.01, 1), frameon=False,
                   fontsize=7)  # fmt: skip
     (ch, cx), (wh, wx) = centre, half_width
@@ -650,6 +663,6 @@ def plot_track_overlay(
     ax.set_ylim(cx + wx, cx - wx)
     ax.tick_params(labelsize=7)
     ax.set_xlabel(r"$^1$H, ppm", fontsize=8)
-    ax.set_ylabel(_AXIS.get(spectra[samples[0]].nucleus_x, "heteronucleus, ppm"), fontsize=8)
+    ax.set_ylabel(_AXIS.get(spectra[peaklists[0]].nucleus_x, "heteronucleus, ppm"), fontsize=8)
     fig.tight_layout()
     return fig

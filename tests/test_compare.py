@@ -27,7 +27,7 @@ def test_combined_shift():
 
 def test_assigned_csp(table):
     c = compare.assigned_csp(table, "A")
-    assert c["sample"].unique().tolist() == ["B"]
+    assert c["peaklist"].unique().tolist() == ["B"]
     assert c["label"].tolist() == ["1.HN", "2.HN", "3.HN"]
     np.testing.assert_allclose(c["csp"], STEP)
     np.testing.assert_allclose(c["d_x"], 0.1)
@@ -82,8 +82,8 @@ def test_peak_distances_nearest_differs_from_paired():
     assert d["paired_peak"].tolist() == [0, 1]
 
 
-def test_unknown_sample(table):
-    with pytest.raises(KeyError, match="unknown samples"):
+def test_unknown_peaklist(table):
+    with pytest.raises(KeyError, match="unknown peak lists"):
         compare.csd_matrix(table, ["A", "Z"])
 
 
@@ -95,6 +95,6 @@ def test_csp_leaves_out_duplicated_labels(table, caplog):
         m = compare.csp_matrix(t)
     assert c.set_index("label")["csp"].isna().tolist() == [True, False, True]
     assert m.loc["A", "C"] == pytest.approx(STEP)
-    assert caplog.text.count("sample C: labels on more than one peak, left out: 1.HN") == 2
+    assert caplog.text.count("C: labels on more than one peak, left out: 1.HN") == 2
     with pytest.raises(pk.DuplicateLabelError):
         compare.assigned_csp(t, "A", ["C"], duplicates="error")

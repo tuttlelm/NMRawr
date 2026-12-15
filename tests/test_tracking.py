@@ -30,7 +30,7 @@ FIMH = DATA / "FimH/10-24-20_15NLDK12_TempStudy/15NK12LD"
 ABD1 = DATA / "ABD1_cAD/15Nhsqc"
 
 G_TRUE = np.array([0.0, 0.2, 0.38, 0.69, 0.87, 0.96, 1.0])  # uneven, as in a titration
-SAMPLES = [f"p{i}" for i in range(len(G_TRUE))]
+POINTS = [f"p{i}" for i in range(len(G_TRUE))]
 
 
 def _series(starts, moves, g=G_TRUE, drop=(), jitter=0.0005, seed=0):
@@ -40,7 +40,7 @@ def _series(starts, moves, g=G_TRUE, drop=(), jitter=0.0005, seed=0):
     rng = np.random.default_rng(seed)
     tables = []
     truth = {}
-    for i, s in enumerate(SAMPLES):
+    for i, s in enumerate(POINTS):
         rows = []
         for k, (a, b) in enumerate(zip(starts, moves, strict=True)):
             if (k, i) in drop:
@@ -52,7 +52,7 @@ def _series(starts, moves, g=G_TRUE, drop=(), jitter=0.0005, seed=0):
         for n, j in enumerate(order, start=1):
             truth[(rows[j]["k"], i)] = n
         tables.append(pk.make_table([
-            {"sample": s, "peak": n, "ppm_h": rows[j]["ppm_h"], "ppm_x": rows[j]["ppm_x"],
+            {"peaklist": s, "peak": n, "ppm_h": rows[j]["ppm_h"], "ppm_x": rows[j]["ppm_x"],
              "nucleus_x": "15N", "intensity": 1.0}
             for n, j in enumerate(order, start=1)
         ]))  # fmt: skip
@@ -61,13 +61,13 @@ def _series(starts, moves, g=G_TRUE, drop=(), jitter=0.0005, seed=0):
 
 def _seeds(table, truth, point=0):
     """Labelled seeds from the peaks at one point (label k+1 for track k)."""
-    s = SAMPLES[point]
-    rows = pk.sample_rows(table, s).set_index("peak")
+    s = POINTS[point]
+    rows = pk.peaklist_rows(table, s).set_index("peak")
     recs = []
     for (k, i), n in truth.items():
         if i == point:
             r = rows.loc[n]
-            recs.append({"sample": "seeds", "peak": k + 1, "label_h_raw": f"{k + 1}.hn",
+            recs.append({"peaklist": "seeds", "peak": k + 1, "label_h_raw": f"{k + 1}.hn",
                          "ppm_h": r["ppm_h"], "ppm_x": r["ppm_x"], "nucleus_x": "15N"})  # fmt: skip
     return pk.make_table(sorted(recs, key=lambda d: d["peak"]))
 
@@ -93,7 +93,7 @@ def test_uneven_progress_recovered():
     rng = np.random.default_rng(1)
     starts, moves = _grid(40, rng)
     table, truth = _series(starts, moves)
-    res = track_series(table, SAMPLES, "p0", seeds=_seeds(table, truth))
+    res = track_series(table, POINTS, "p0", seeds=_seeds(table, truth))
     assert _accuracy(res, truth) == 1.0
     np.testing.assert_allclose(res.progress, G_TRUE, atol=0.03)
     assert list(res.links.groupby("track")["label"].first()) == [f"{k + 1}.HN" for k in range(40)]
@@ -104,7 +104,7 @@ def test_given_progress_as_array():
     rng = np.random.default_rng(1)
     starts, moves = _grid(20, rng)
     table, truth = _series(starts, moves)
-    res = track_series(table, SAMPLES, "p0", seeds=_seeds(table, truth), progress=G_TRUE * 2.0)
+    res = track_series(table, POINTS, "p0", seeds=_seeds(table, truth), progress=G_TRUE * 2.0)
     assert _accuracy(res, truth) == 1.0
     np.testing.assert_allclose(res.progress, G_TRUE * 2.0)
 
@@ -113,7 +113,7 @@ def test_reference_in_the_middle():
     rng = np.random.default_rng(2)
     starts, moves = _grid(30, rng)
     table, truth = _series(starts, moves)
-    res = track_series(table, SAMPLES, "p3", seeds=_seeds(table, truth, point=3))
+    res = track_series(table, POINTS, "p3", seeds=_seeds(table, truth, point=3))
     assert _accuracy(res, truth) == 1.0
 
 
@@ -128,7 +128,7 @@ def test_intensity_doubt_weak_links_and_shared_peaks_that_lose_a_member():
             if not alone:
                 both = 1e6 * (2.1 + 2.2)
                 inten = both * (1 - 0.02 * i) * (0.5 if i >= 4 else 1.0)  # 11 leaves at point 4
-            rows.append({"track": k, "sample": f"p{i}", "point": i, "peak": peak,
+            rows.append({"track": k, "peaklist": f"p{i}", "point": i, "peak": peak,
                          "intensity": inten, "source": "picked" if alone else "cluster",
                          "confidence": 0.99})
     links = pd.DataFrame(rows)
@@ -151,17 +151,17 @@ def test_several_starts_keep_the_cheapest_run(caplog):
     table, truth = _series(starts, moves)
     seeds = _seeds(table, truth)
     with caplog.at_level("INFO", logger="nmrtools.tracking"):
-        res = track_series(table, SAMPLES, "p0", seeds=seeds, starts=3)
+        res = track_series(table, POINTS, "p0", seeds=seeds, starts=3)
     assert "tracking starts: reference" in caplog.text and "ends" in caplog.text
     assert _accuracy(res, truth) == 1.0
     assert (res.links["confidence"] > 0.9).all()
     # a named subset; "steps" needs estimated progress, so it is left out with given progress
-    res = track_series(table, SAMPLES, "p0", seeds=seeds, progress=G_TRUE, starts=["steps"])
+    res = track_series(table, POINTS, "p0", seeds=seeds, progress=G_TRUE, starts=["steps"])
     assert _accuracy(res, truth) == 1.0
     with pytest.raises(ValueError, match="unknown starts"):
-        track_series(table, SAMPLES, "p0", seeds=seeds, starts=["middle"])
+        track_series(table, POINTS, "p0", seeds=seeds, starts=["middle"])
     with pytest.raises(ValueError, match="at least 1"):
-        track_series(table, SAMPLES, "p0", seeds=seeds, starts=0)
+        track_series(table, POINTS, "p0", seeds=seeds, starts=0)
 
 
 def test_crossing_tracks_keep_their_direction():
@@ -170,7 +170,7 @@ def test_crossing_tracks_keep_their_direction():
     starts = np.array([[8.00, 120.0], [8.08, 120.4], [9.5, 110.0]])
     moves = np.array([[0.12, 0.6], [-0.12, -0.6], [0.02, 0.1]])
     table, truth = _series(starts, moves, jitter=0.0002)
-    res = track_series(table, SAMPLES, "p0", seeds=_seeds(table, truth))
+    res = track_series(table, POINTS, "p0", seeds=_seeds(table, truth))
     assert _accuracy(res, truth) == 1.0
 
 
@@ -179,7 +179,7 @@ def test_peak_absent_in_the_middle_is_a_gap_then_found_again():
     starts, moves = _grid(20, rng)
     drop = {(5, 2), (5, 3)}
     table, truth = _series(starts, moves, drop=drop)
-    res = track_series(table, SAMPLES, "p0", seeds=_seeds(table, truth))
+    res = track_series(table, POINTS, "p0", seeds=_seeds(table, truth))
     assert _accuracy(res, truth) == 1.0
     gaps = res.links[(res.links["track"] == 5) & res.links["point"].isin([2, 3])]
     assert list(gaps["source"]) == ["gap", "gap"]
@@ -193,8 +193,8 @@ def test_fixed_links_are_kept():
     starts, moves = _grid(10, rng)
     table, truth = _series(starts, moves)
     # force track 0 onto track 1's peak at p4
-    fixed = pd.DataFrame({"track": [0], "sample": ["p4"], "peak": [truth[(1, 4)]]})
-    res = track_series(table, SAMPLES, "p0", seeds=_seeds(table, truth), fixed=fixed)
+    fixed = pd.DataFrame({"track": [0], "peaklist": ["p4"], "peak": [truth[(1, 4)]]})
+    res = track_series(table, POINTS, "p0", seeds=_seeds(table, truth), fixed=fixed)
     row = res.links[(res.links["track"] == 0) & (res.links["point"] == 4)].iloc[0]
     assert row["peak"] == truth[(1, 4)] and row["source"] == "fixed" and row["confidence"] == 1
 
@@ -220,10 +220,10 @@ def _late_jump():
     moves = np.r_[[[0.0, 0.0], [0.0, 0.0]], moves]
     table, truth = _series(starts, moves)
     jump = {0: (0.40, 0.0), 1: (-0.10, 0.0)}  # track 0: 8.00 -> 8.40, track 1: 8.20 -> 8.10
-    for i, s in enumerate(SAMPLES):
+    for i, s in enumerate(POINTS):
         for k, (dh, dx) in jump.items():
             if i >= 5:  # the jump, after point 4
-                sel = (table["sample"] == s) & (table["peak"] == truth[(k, i)])
+                sel = (table["peaklist"] == s) & (table["peak"] == truth[(k, i)])
                 table.loc[sel, "ppm_h"] += dh
                 table.loc[sel, "ppm_x"] += dx
     return table, truth, starts, jump
@@ -232,7 +232,7 @@ def _late_jump():
 def test_anchors_carry_tracks_across_a_jump():
     table, truth, starts, jump = _late_jump()
     seeds = _seeds(table, truth)
-    plain = track_series(table, SAMPLES, "p0", seeds=seeds, progress="index")
+    plain = track_series(table, POINTS, "p0", seeds=seeds, progress="index")
     end = [(k, i) for k in jump for i in (5, 6)]
 
     def right(res):
@@ -242,11 +242,11 @@ def test_anchors_carry_tracks_across_a_jump():
 
     assert right(plain) < len(end)  # without anchors the jumpers are lost or crossed
     anchors = pd.DataFrame({
-        "label": ["1.HN", "2.HN"], "sample": ["p6", "p6"],
+        "label": ["1.HN", "2.HN"], "peaklist": ["p6", "p6"],
         "ppm_h": [starts[0, 0] + jump[0][0] + 0.01, starts[1, 0] + jump[1][0] - 0.01],
         "ppm_x": [starts[0, 1], starts[1, 1]],
     })  # fmt: skip
-    res = track_series(table, SAMPLES, "p0", seeds=seeds, progress="index", anchors=anchors)
+    res = track_series(table, POINTS, "p0", seeds=seeds, progress="index", anchors=anchors)
     assert right(res) == len(end)
     links = res.links
     for (k, i), peak in truth.items():
@@ -261,18 +261,20 @@ def test_anchors_carry_tracks_across_a_jump():
 
 def test_anchors_with_unknown_labels_warn(caplog):
     table, truth, starts, jump = _late_jump()
-    anchors = pd.DataFrame({"label": ["99.HN"], "sample": ["p6"], "ppm_h": [8.0], "ppm_x": [120.0]})
+    anchors = pd.DataFrame(
+        {"label": ["99.HN"], "peaklist": ["p6"], "ppm_h": [8.0], "ppm_x": [120.0]}
+    )
     with caplog.at_level("WARNING", logger="nmrtools.tracking"):
-        track_series(table, SAMPLES, "p0", seeds=_seeds(table, truth), anchors=anchors)
+        track_series(table, POINTS, "p0", seeds=_seeds(table, truth), anchors=anchors)
     assert "no track carries" in caplog.text
-    bad = anchors.assign(label="1.HN", sample="elsewhere")
+    bad = anchors.assign(label="1.HN", peaklist="elsewhere")
     with pytest.raises(ValueError, match="not in the series"):
-        track_series(table, SAMPLES, "p0", seeds=_seeds(table, truth), anchors=bad)
+        track_series(table, POINTS, "p0", seeds=_seeds(table, truth), anchors=bad)
 
 
 def test_anchors_from_template_uses_the_change_only():
     def lst(rows):
-        return pk.make_table([{"sample": "t", "peak": i + 1, "label_h_raw": f"{r}.hn", "ppm_h": h,
+        return pk.make_table([{"peaklist": "t", "peak": i + 1, "label_h_raw": f"{r}.hn", "ppm_h": h,
                                "ppm_x": x, "nucleus_x": "15N"}
                               for i, (r, h, x) in enumerate(rows)])  # fmt: skip
     seeds = lst([(5, 8.00, 120.0), (6, 7.50, 118.0), (7, 9.0, 125.0)])
@@ -281,7 +283,7 @@ def test_anchors_from_template_uses_the_change_only():
     bound = lst([(5, 8.25, 120.7), (6, 7.55, 117.7)])
     a = anchors_from_template(seeds, free, bound, "end", factor=0.5, spread=0.02)
     a = a.set_index("label")
-    assert list(a.index) == ["5.HN", "6.HN"] and (a["sample"] == "end").all()
+    assert list(a.index) == ["5.HN", "6.HN"] and (a["peaklist"] == "end").all()
     np.testing.assert_allclose(a.loc["5.HN", ["ppm_h", "ppm_x"]].astype(float), [8.10, 120.5])
     np.testing.assert_allclose(a.loc["6.HN", ["ppm_h", "ppm_x"]].astype(float), [7.50, 118.0])
     assert (a["spread"] == 0.02).all()
@@ -312,21 +314,21 @@ def test_leftover_peaks_become_unlabelled_tracks():
     seeds = _seeds(table, truth)
     seeds = seeds[seeds["label"] != "12.HN"]  # residue 12 is not among the seeds
     # one stray peak at a single point
-    stray = pk.make_table([{"sample": "p3", "peak": 99, "ppm_h": 6.5, "ppm_x": 100.0,
+    stray = pk.make_table([{"peaklist": "p3", "peak": 99, "ppm_h": 6.5, "ppm_x": 100.0,
                             "nucleus_x": "15N", "intensity": 1.0}])  # fmt: skip
-    res = track_series(pk.concat([table, stray]), SAMPLES, "p0", seeds=seeds)
+    res = track_series(pk.concat([table, stray]), POINTS, "p0", seeds=seeds)
     left = res.links[res.links["source"] == "leftover"]
     assert left["track"].nunique() == 1 and left["label"].isna().all()
-    assert len(left) == len(SAMPLES) and left["confidence"].isna().all()
+    assert len(left) == len(POINTS) and left["confidence"].isna().all()
     assert all(int(row.peak) == truth[(11, row.point)] for row in left.itertuples())
-    assert res.tracks.set_index("track").loc[left["track"].iloc[0], "leftover"] == len(SAMPLES)
+    assert res.tracks.set_index("track").loc[left["track"].iloc[0], "leftover"] == len(POINTS)
     assert left["track"].iloc[0] == len(seeds)  # numbered after the seeded tracks
     assert 99 not in set(res.links["peak"].dropna())  # a single stray peak is not a track
     assert not res.peak_table()["track"].isin(left["track"]).any()
     out = res.peak_table(include_leftover=True)
     comments = out.loc[out["track"].isin(left["track"]), "comment"]
     assert (comments == "leftover (not from a seed)").all()
-    off = track_series(pk.concat([table, stray]), SAMPLES, "p0", seeds=seeds, leftover=False)
+    off = track_series(pk.concat([table, stray]), POINTS, "p0", seeds=seeds, leftover=False)
     assert "leftover" not in set(off.links["source"])
 
 
@@ -341,8 +343,8 @@ def test_leftover_side_chain_nh2_pairs_and_ridges():
     seeds = seeds[seeds["peak"] <= 10]
     # the lone one: flagged by the picker as a possible ridge at every point
     table["ridge"] = [truth.get((12, i)) == p for i, p in zip(
-        [SAMPLES.index(s) for s in table["sample"]], table["peak"], strict=True)]  # fmt: skip
-    res = track_series(table, SAMPLES, "p0", seeds=seeds)
+        [POINTS.index(s) for s in table["peaklist"]], table["peak"], strict=True)]  # fmt: skip
+    res = track_series(table, POINTS, "p0", seeds=seeds)
     tr = res.tracks.set_index("track")
     left = tr[tr["leftover"] > 0]
     assert len(left) == 3
@@ -350,9 +352,9 @@ def test_leftover_side_chain_nh2_pairs_and_ridges():
     assert len(nh2) == 2 and set(nh2["pair"]) == set(nh2.index)
     assert list(left.loc[left["kind"] == "ridge"].index) == sorted(set(left.index) - set(nh2.index))
     assert tr.loc[: len(seeds) - 1, "kind"].eq("").all()
-    assert res.links.loc[res.links["source"] == "leftover", "ridge"].sum() == len(SAMPLES)
+    assert res.links.loc[res.links["source"] == "leftover", "ridge"].sum() == len(POINTS)
     out = res.peak_table(include_leftover=True)
-    assert (out["comment"] == "leftover (not from a seed); possible t1 ridge").sum() == len(SAMPLES)
+    assert (out["comment"] == "leftover (not from a seed); possible t1 ridge").sum() == len(POINTS)
 
 
 def test_nhd_isotopomers_are_told_apart_from_nh2_pairs():
@@ -366,11 +368,11 @@ def test_nhd_isotopomers_are_told_apart_from_nh2_pairs():
     table, truth = _series(starts, moves)
     for (k, i), peak in truth.items():
         if k in (12, 13):
-            sel = (table["sample"] == SAMPLES[i]) & (table["peak"] == peak)
+            sel = (table["peaklist"] == POINTS[i]) & (table["peak"] == peak)
             table.loc[sel, "intensity"] = 0.15
     seeds = _seeds(table, truth)
     seeds = seeds[(seeds["peak"] <= 10) | (seeds["peak"] == 14)]
-    res = track_series(table, SAMPLES, "p0", seeds=seeds)
+    res = track_series(table, POINTS, "p0", seeds=seeds)
     tr = res.tracks.set_index("track")
     left = tr[tr["leftover"] > 0]
     assert sorted(left["kind"]) == ["NH2", "NH2", "NHD"]
@@ -386,19 +388,19 @@ def test_bad_reference_or_progress():
     starts, moves = _grid(5, rng)
     table, truth = _series(starts, moves)
     with pytest.raises(ValueError, match="reference"):
-        track_series(table, SAMPLES, "nope")
+        track_series(table, POINTS, "nope")
     with pytest.raises(ValueError, match="progress values"):
-        track_series(table, SAMPLES, "p0", progress=[0, 1])
+        track_series(table, POINTS, "p0", progress=[0, 1])
 
 
 # --- folding: windows and spectral widths that differ between points ---------------------------
 
 
 def _folded(table, sw, top=137.0):
-    """The series as seen: each sample's window is ``(top - sw[s], top]``; true 15N shifts
+    """The series as seen: each point's window is ``(top - sw[s], top]``; true 15N shifts
     outside it are folded in (``fold_x`` unknown, as for picked peaks)."""
     out = table.copy()
-    w = out["sample"].map(sw).astype(float)
+    w = out["peaklist"].map(sw).astype(float)
     out["sw_x"], out["top_x"] = w, top
     out["ppm_x"] = fold_shift(out["ppm_x"].to_numpy(), top, w.to_numpy())[0]
     return out
@@ -415,16 +417,16 @@ def _with_folded_track(seed):
 
 # p1 repeats p0's conditions with a wider window (as a "wide" HSQC next to a normal one)
 G_REPEAT = np.array([0.0, 0.0, 0.2, 0.38, 0.69, 0.87, 1.0])
-MIXED = {s: (40.0 if s == "p1" else 34.0) for s in SAMPLES}
+MIXED = {s: (40.0 if s == "p1" else 34.0) for s in POINTS}
 
 
 def test_mixed_widths_assigned_seeds():
     starts, moves = _with_folded_track(11)
     true, truth = _series(starts, moves, g=G_REPEAT)
     seeds = _seeds(true, truth)  # assigned: true shifts
-    res = track_series(_folded(true, MIXED), SAMPLES, "p0", seeds=seeds, progress=G_REPEAT)
+    res = track_series(_folded(true, MIXED), POINTS, "p0", seeds=seeds, progress=G_REPEAT)
     assert _accuracy(res, truth) == 1.0
-    t0 = res.links[res.links["track"] == 0].set_index("sample")
+    t0 = res.links[res.links["track"] == 0].set_index("peaklist")
     # 101 ppm is seen at 135 in the 34 ppm windows (true = seen - 34), unfolded in the 40 ppm one
     assert t0.loc["p0", "ppm_x"] == pytest.approx(135.0, abs=0.01)
     assert t0.loc["p1", "ppm_x"] == pytest.approx(101.0, abs=0.01)
@@ -433,7 +435,7 @@ def test_mixed_widths_assigned_seeds():
     # relative to the reference's fold, at the points with the reference's width only
     assert pd.isna(t0.loc["p1", "fold_rel"])
     assert (t0.drop(index="p1")["fold_rel"] == 0).all()
-    out = res.peak_table().set_index(["sample", "label"])
+    out = res.peak_table().set_index(["peaklist", "label"])
     assert out.loc[("p0", "1.HN"), "ppm_x"] == pytest.approx(101.0, abs=0.01)
     assert out.loc[("p0", "1.HN"), "fold_x"] == -1
     assert out.loc[("p4", "1.HN"), "ppm_x"] == pytest.approx(101.0 + 0.4 * G_REPEAT[4], abs=0.01)
@@ -445,7 +447,7 @@ def test_mixed_widths_assigned_seeds():
 def test_mixed_widths_folds_of_unassigned_seeds_inferred():
     starts, moves = _with_folded_track(11)
     true, truth = _series(starts, moves, g=G_REPEAT)
-    res = track_series(_folded(true, MIXED), SAMPLES, "p0", progress=G_REPEAT)  # picked seeds
+    res = track_series(_folded(true, MIXED), POINTS, "p0", progress=G_REPEAT)  # picked seeds
     assert _accuracy(_by_seed(res, truth), truth) == 1.0
     tr = res.tracks.set_index("track")
     first = _by_seed(res, truth).tracks.set_index("track")
@@ -454,15 +456,15 @@ def test_mixed_widths_folds_of_unassigned_seeds_inferred():
     assert tr.loc[k0, "fold"] == -1
     assert (tr.drop(index=k0)["fold"] == 0).all()
     out = res.peak_table()
-    row = out[(out["sample"] == "p0") & (out["track"] == k0)]
+    row = out[(out["peaklist"] == "p0") & (out["track"] == k0)]
     assert row["ppm_x"].iloc[0] == pytest.approx(101.0, abs=0.01)
 
 
 def test_fold_left_unknown_where_the_other_width_cannot_tell():
     starts, moves = _with_folded_track(11)
     true, truth = _series(starts, moves, g=G_REPEAT, drop={(0, 1)})
-    sw = {s: (40.0 if s in ("p1", "p5") else 34.0) for s in SAMPLES}
-    res = track_series(_folded(true, sw), SAMPLES, "p0", progress=G_REPEAT)
+    sw = {s: (40.0 if s in ("p1", "p5") else 34.0) for s in POINTS}
+    res = track_series(_folded(true, sw), POINTS, "p0", progress=G_REPEAT)
     k0 = _track_of(res, truth, 0)
     tr = res.tracks.set_index("track")
     assert pd.isna(tr.loc[k0, "fold"]) and tr.loc[k0, "fold_source"] == ""
@@ -479,8 +481,8 @@ def test_folded_seed_not_inferred_where_a_chance_match_is_likely():
     # peak a width away could be there by chance, so the folded seed's fold stays unknown
     starts, moves = _with_folded_track(11)
     true, truth = _series(starts, moves)
-    sw = {s: (40.0 if s == "p3" else 34.0) for s in SAMPLES}
-    res = track_series(_folded(true, sw), SAMPLES, "p0")
+    sw = {s: (40.0 if s == "p3" else 34.0) for s in POINTS}
+    res = track_series(_folded(true, sw), POINTS, "p0")
     k0 = _track_of(res, truth, 0)
     tr = res.tracks.set_index("track")
     assert pd.isna(tr.loc[k0, "fold"])
@@ -493,14 +495,14 @@ def test_track_crossing_the_window_edge():
     starts, moves = _grid(20, rng)
     starts[0], moves[0] = (8.30, 103.4), (0.02, -0.8)  # crosses 103 between p2 and p3
     true, truth = _series(starts, moves)
-    seen = _folded(true, {s: 34.0 for s in SAMPLES})
-    assert seen.loc[seen["sample"] == "p6", "ppm_x"].max() > 136
-    res = track_series(seen, SAMPLES, "p0", seeds=_seeds(true, truth))
+    seen = _folded(true, {s: 34.0 for s in POINTS})
+    assert seen.loc[seen["peaklist"] == "p6", "ppm_x"].max() > 136
+    res = track_series(seen, POINTS, "p0", seeds=_seeds(true, truth))
     assert _accuracy(res, truth) == 1.0
     crossing = [0, 0, 0, -1, -1, -1, -1]
     assert list(res.links.loc[res.links["track"] == 0, "fold_x"]) == crossing
     assert list(res.links.loc[res.links["track"] == 0, "fold_rel"]) == crossing
-    res = track_series(seen, SAMPLES, "p0")
+    res = track_series(seen, POINTS, "p0")
     assert _accuracy(_by_seed(res, truth), truth) == 1.0
     # without assignments the fold is not known, but the crossing is
     lk = res.links[res.links["track"] == _track_of(res, truth, 0)]
@@ -526,7 +528,7 @@ def _by_seed(res, truth):
     links["track"] = links["track"].map(k_of)
     tracks = res.tracks[res.tracks["track"].isin(k_of)].copy()
     tracks["track"] = tracks["track"].map(k_of)
-    return type(res)(res.samples, res.progress, links, tracks, res.sigma, res.scale_x,
+    return type(res)(res.peaklists, res.progress, links, tracks, res.sigma, res.scale_x,
                      res.iterations, res.resolution, res.windows)
 
 
@@ -557,18 +559,18 @@ def test_track_region_plot():
     rng = np.random.default_rng(6)
     starts, moves = _grid(6, rng)
     spectra = {s: _spectrum(s, [(h, x, 200.0) for h, x in starts + G_TRUE[i] * moves])
-               for i, s in enumerate(SAMPLES)}  # fmt: skip
-    table = pk.concat([pick_peaks(spectra[s], s, threshold=8) for s in SAMPLES])
+               for i, s in enumerate(POINTS)}  # fmt: skip
+    table = pk.concat([pick_peaks(spectra[s], s, threshold=8) for s in POINTS])
     seeds = pk.make_table([
-        {"sample": "seeds", "peak": k + 1, "label_h_raw": f"{k + 1}.hn", "ppm_h": h, "ppm_x": x,
+        {"peaklist": "seeds", "peak": k + 1, "label_h_raw": f"{k + 1}.hn", "ppm_h": h, "ppm_x": x,
          "nucleus_x": "15N"} for k, (h, x) in enumerate(starts)
     ])  # fmt: skip
-    res = track_series(table, SAMPLES, "p0", seeds=seeds, spectra=spectra)
+    res = track_series(table, POINTS, "p0", seeds=seeds, spectra=spectra)
     h0, x0 = starts[2]
-    fig = plot_track_region(spectra, SAMPLES, (h0, x0), (0.3, 3.0), links=res.links,
+    fig = plot_track_region(spectra, POINTS, (h0, x0), (0.3, 3.0), links=res.links,
                             hand={"p0": seeds}, ncols=4)  # fmt: skip
     shown = [ax for ax in fig.axes if ax.get_visible()]
-    assert len(shown) == len(SAMPLES) and len(fig.axes) == 8  # 2 x 4 grid, one left empty
+    assert len(shown) == len(POINTS) and len(fig.axes) == 8  # 2 x 4 grid, one left empty
     texts = {t.get_text() for t in shown[0].texts}
     assert "3.HN" in texts  # the track's label (blue) and the hand label (red)
     assert shown[0].get_xlim()[0] > shown[0].get_xlim()[1]  # ppm axes run right to left
@@ -576,22 +578,22 @@ def test_track_region_plot():
 
     from nmrtools.plots import SERIES_COLORS, contour_levels, plot_track_overlay, series_colors
 
-    fig = plot_track_overlay(spectra, SAMPLES, (h0, x0), (0.3, 3.0), links=res.links,
+    fig = plot_track_overlay(spectra, POINTS, (h0, x0), (0.3, 3.0), links=res.links,
                              labels=["3.HN"], hand={"p0": seeds})  # fmt: skip
     (ax,) = fig.axes
     assert ax.get_xlim()[0] > ax.get_xlim()[1] and ax.get_ylim()[0] > ax.get_ylim()[1]
     texts = [t.get_text() for t in ax.texts]
     assert texts.count("3.HN") == 2  # one track label, one hand label: only the track asked for
     legend = [t.get_text() for t in ax.get_legend().get_texts()]
-    assert legend == list(SAMPLES)
-    col = series_colors(SAMPLES)
-    assert col[SAMPLES[0]] == SERIES_COLORS[0] and col[SAMPLES[-1]] == SERIES_COLORS[-1]
-    assert len(set(col.values())) == len(SAMPLES)
+    assert legend == list(POINTS)
+    col = series_colors(POINTS)
+    assert col[POINTS[0]] == SERIES_COLORS[0] and col[POINTS[-1]] == SERIES_COLORS[-1]
+    assert len(set(col.values())) == len(POINTS)
     many = series_colors([f"s{i}" for i in range(12)], colors={"s3": "k"})
     assert len(many) == 12 and many["s3"] == "k"
     # the whole spectrum, into given axes
     fig2, axes2 = plt.subplots(1, 2)
-    assert plot_track_overlay(spectra, SAMPLES, ax=axes2[1], legend=False) is fig2
+    assert plot_track_overlay(spectra, POINTS, ax=axes2[1], legend=False) is fig2
     lo, hi = sorted(axes2[1].get_xlim())
     assert lo < starts[:, 0].min() and hi > starts[:, 0].max()
     lv = contour_levels(1.0, top=100.0)
@@ -604,18 +606,18 @@ def test_track_region_plot():
 def test_fading_peak_gets_placeholders_and_repicks():
     rng = np.random.default_rng(6)
     starts, moves = _grid(12, rng)
-    heights = np.full((12, len(SAMPLES)), 200.0)
+    heights = np.full((12, len(POINTS)), 200.0)
     heights[3, 2:5] = [4.0, 0.0, 4.0]  # fades below the picking threshold, then returns
     spectra = {}
-    for i, s in enumerate(SAMPLES):
+    for i, s in enumerate(POINTS):
         pos = starts + G_TRUE[i] * moves
         spectra[s] = _spectrum(s, [(h, x, heights[k, i]) for k, (h, x) in enumerate(pos)])
-    table = pk.concat([pick_peaks(spectra[s], s, threshold=8) for s in SAMPLES])
+    table = pk.concat([pick_peaks(spectra[s], s, threshold=8) for s in POINTS])
     seeds = pk.make_table([
-        {"sample": "seeds", "peak": k + 1, "label_h_raw": f"{k + 1}.hn", "ppm_h": h, "ppm_x": x,
+        {"peaklist": "seeds", "peak": k + 1, "label_h_raw": f"{k + 1}.hn", "ppm_h": h, "ppm_x": x,
          "nucleus_x": "15N"} for k, (h, x) in enumerate(starts)
     ])  # fmt: skip
-    res = track_series(table, SAMPLES, "p0", seeds=seeds, spectra=spectra)
+    res = track_series(table, POINTS, "p0", seeds=seeds, spectra=spectra)
     t3 = res.links[res.links["track"] == 3].set_index("point")
     assert t3.loc[3, "source"] == "placeholder"
     assert abs(t3.loc[3, "intensity"]) < 5  # the value at the predicted position: noise
@@ -623,9 +625,9 @@ def test_fading_peak_gets_placeholders_and_repicks():
     assert t3.loc[[0, 1, 5, 6], "source"].eq("picked").all()
     # output table: placeholders numbered after the picked peaks, with a comment
     out = res.peak_table()
-    p3 = out[(out["sample"] == "p3") & (out["track"] == 3)].iloc[0]
+    p3 = out[(out["peaklist"] == "p3") & (out["track"] == 3)].iloc[0]
     assert p3["comment"].startswith("placeholder") and p3["label"] == "4.HN"
-    assert p3["peak"] > pk.sample_rows(table, "p3")["peak"].max()
+    assert p3["peak"] > pk.peaklist_rows(table, "p3")["peak"].max()
 
 
 # --- the owner's series --------------------------------------------------------------------------
@@ -648,7 +650,7 @@ def test_fimh_temperature_series():
     assert confident_wrong < 12  # 6 when written (7 before the intensity doubt)
     assert np.all(np.diff(res.progress) > 0)
     # 9 is sent to weak peaks 2 ppm away below 298K (wrong): weak links, doubted from 293K out
-    l9 = res.links[res.links["label"] == "9.HN"].set_index("sample")["confidence"]
+    l9 = res.links[res.links["label"] == "9.HN"].set_index("peaklist")["confidence"]
     assert (l9[["283K", "288K", "293K"]] <= 0.3).all()
     # optional: two more starts; the reference start is still kept, and where another start's
     # path for a track is about as cheap, its links are doubted
@@ -670,12 +672,12 @@ def test_fimh_assignment_free():
         hand[t]["label"] = hand[t]["label"].replace({"74.HN": "117.HN", "117.HN": "74.HN"})
     hand = {t: h[~h["label"].duplicated(keep=False)] for t, h in hand.items()}
     res = track_series(picked, temps, "298K", spectra=spectra)
-    p = pk.sample_rows(picked, "298K")
+    p = pk.peaklist_rows(picked, "298K")
     h = hand["298K"]
     dist, j = cKDTree(np.c_[p["ppm_h"], p["ppm_x"] / 5]).query(np.c_[h["ppm_h"], h["ppm_x"] / 5])
     peak_label = {int(p["peak"].iloc[jj]): lab for lab, dd, jj in
                   zip(h["label"], dist, j, strict=True) if dd < 0.01}  # fmt: skip
-    start = res.links[res.links["sample"] == "298K"].set_index("track")["peak"]
+    start = res.links[res.links["peaklist"] == "298K"].set_index("track")["peak"]
     label = {k: peak_label.get(int(v)) for k, v in start.items() if pd.notna(v)}
     res.links["label"] = res.links["track"].map(label)
     others = [t for t in temps if t != "298K"]
@@ -704,20 +706,20 @@ def test_abd1_cad_titration():
     np.testing.assert_allclose(res.progress, [0, 0.20, 0.38, 0.69, 0.87, 0.96, 0.99, 1], atol=0.03)
 
 
-def _score(res, picked, hand, samples, spectra=None, skip=None):
+def _score(res, picked, hand, peaklists, spectra=None, skip=None):
     """Fraction of hand-assigned peaks (on a picked peak) whose track has that peak, and the
-    number of wrong links with confidence above 0.9. ``skip``: labels per sample left out (hand
+    number of wrong links with confidence above 0.9. ``skip``: labels per point left out (hand
     peaks left where the previous list had them, which may not have been moved)."""
     links = res.links
     ok = n = wrong_sure = 0
-    for s in samples:
+    for s in peaklists:
         h = hand[s]
         x = h["ppm_x"].to_numpy()
         if spectra is not None:
             x = spectra[s].axes[0].fold(x)[0]
-        p = pk.sample_rows(picked, s)
+        p = pk.peaklist_rows(picked, s)
         dist, j = cKDTree(np.c_[p["ppm_h"], p["ppm_x"] / 5]).query(np.c_[h["ppm_h"], x / 5])
-        lt = links[(links["sample"] == s) & links["label"].notna()]
+        lt = links[(links["peaklist"] == s) & links["label"].notna()]
         lt = lt.drop_duplicates("label").set_index("label")
         left_out = (skip or {}).get(s, set())
         for lab, dd, jj in zip(h["label"], dist, j, strict=True):
@@ -731,11 +733,11 @@ def _score(res, picked, hand, samples, spectra=None, skip=None):
     return ok / n, wrong_sure
 
 
-def _unmoved(hand, samples):
-    """Labels per sample whose hand position is exactly that of the previous list: possibly
+def _unmoved(hand, peaklists):
+    """Labels per point whose hand position is exactly that of the previous list: possibly
     copied forward without being moved (the owner: this happens in the titration lists)."""
-    out = {samples[0]: set()}
-    for a, b in zip(samples, samples[1:], strict=False):
+    out = {peaklists[0]: set()}
+    for a, b in zip(peaklists, peaklists[1:], strict=False):
         pa, pb = hand[a].set_index("label"), hand[b].set_index("label")
         c = pa.index.intersection(pb.index)
         same = ((pa.loc[c, "ppm_h"] - pb.loc[c, "ppm_h"]).abs() < 1e-4) & (
@@ -744,8 +746,8 @@ def _unmoved(hand, samples):
     return out
 
 
-def _hand(path, sample):
-    h = io.read_xpk(path, sample)
+def _hand(path, peaklist):
+    h = io.read_xpk(path, peaklist)
     return h[h["resid"].notna() & ~h["label"].duplicated(keep=False)].reset_index(drop=True)
 
 
@@ -837,7 +839,7 @@ def test_nad_abd1_titration():
     # 90 shares 4's peak from ratio 9.9 and leaves it, unpicked, from 3.1 (3D-confirmed at the
     # bound end): the shared peak loses about half its intensity, so 4 and 90 are in doubt there
     for lab in ("90.HN", "4.HN"):
-        lk = res.links[res.links["label"] == lab].set_index("sample")["confidence"]
+        lk = res.links[res.links["label"] == lab].set_index("peaklist")["confidence"]
         assert (lk[names[4:]] < 0.1).all() and (lk[names[1:3]] > 0.9).all()
     assert (plain.links[plain.links["label"] == "90.HN"]["confidence"] > 0.9).all()
     # fast movers (opt-in): the binding region (90s) steps 15-50 times further than the median

@@ -67,10 +67,10 @@ def test_coordinates_scale_and_skip_missing():
     assert peaks.tolist() == [0]
 
 
-def test_unknown_sample():
+def test_unknown_peaklist():
     t = make_peaks("a", [("1.hn", 8.0, 120.0)])
-    with pytest.raises(KeyError, match="no peaks for sample"):
-        pk.sample_rows(t, "b")
+    with pytest.raises(KeyError, match="no peaks for peak list"):
+        pk.peaklist_rows(t, "b")
 
 
 @pytest.mark.parametrize(

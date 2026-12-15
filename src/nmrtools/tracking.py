@@ -55,6 +55,7 @@ from scipy.optimize import linear_sum_assignment
 from scipy.spatial.distance import cdist
 
 from nmrtools import peaks as pk
+from nmrtools._deprecation import renamed_kwargs, warn_deprecated
 from nmrtools.folding import fold_shift, observed_x, true_shift_known
 from nmrtools.picking import estimate_noise, pick_near, value_at
 from nmrtools.sites import Residues, map_residues, mapping_sites, site_factors
@@ -70,9 +71,9 @@ SOURCES = ("picked", "cluster", "repicked", "placeholder", "gap", "fixed", "left
 class TrackResult:
     """The tracks of a series.
 
-    - ``samples``: the points of the series, in order; ``progress``: ``g`` per point (0 at the
-      first point, 1 at the last, unless given).
-    - ``links``: one row per track and point: ``track``, ``label``, ``sample``, ``point``,
+    - ``peaklists``: the points of the series (peak list names), in order; ``progress``: ``g``
+      per point (0 at the first point, 1 at the last, unless given).
+    - ``links``: one row per track and point: ``track``, ``label``, ``peaklist``, ``point``,
       ``peak`` (number of the picked peak, NA otherwise), ``ppm_h``, ``ppm_x`` (of the peak,
       or the prediction for placeholders and gaps), ``intensity``, ``source`` (picked,
       cluster, repicked, placeholder, gap, fixed, leftover), ``cluster`` (number shared by the
@@ -99,10 +100,10 @@ class TrackResult:
       ("given", "inferred" from points of another spectral width, or empty).
     - ``sigma``: spread of the predictions (combined ppm); ``scale_x``: the divisor used;
       ``resolution``: the overlap distance used; ``windows``: (spectral width, top) of the
-      heteronucleus window per sample, where known.
+      heteronucleus window per point, where known.
     """
 
-    samples: list[str]
+    peaklists: list[str]
     progress: np.ndarray
     links: pd.DataFrame
     tracks: pd.DataFrame
@@ -112,14 +113,20 @@ class TrackResult:
     resolution: float
     windows: dict[str, tuple[float, float]] = field(default_factory=dict)
 
+    @property
+    def samples(self) -> list[str]:
+        """Former name of `peaklists`."""
+        warn_deprecated("TrackResult.samples is now TrackResult.peaklists")
+        return self.peaklists
+
     def peak_table(
         self, include_gaps: bool = False, include_leftover: bool = False
     ) -> pd.DataFrame:
-        """The links as a peak table, one sample per point: picked, re-picked and placeholder
+        """The links as a peak table, one peak list per point: picked, re-picked and placeholder
         peaks (gaps and leftover tracks too if asked), with ``track``, ``source``, ``cluster``
         and ``confidence`` as extra columns. Placeholders and re-picked peaks are numbered after
         the picked ones; their ``comment`` says what they are. ``sw_x`` and ``top_x`` give each
-        sample's window; where a link's fold is known, ``fold_x`` is set and ``ppm_x`` is the
+        point's window; where a link's fold is known, ``fold_x`` is set and ``ppm_x`` is the
         true shift (as in any peak table), else ``ppm_x`` is the position as seen."""
         rows = self.links
         if not include_leftover:
@@ -128,7 +135,7 @@ class TrackResult:
         if not include_gaps:
             rows = rows[rows["source"] != "gap"]
         out = []
-        for _, grp in rows.groupby("sample", sort=False):
+        for _, grp in rows.groupby("peaklist", sort=False):
             grp = grp.copy()
             new = grp["peak"].isna()
             start = int(grp["peak"].max()) + 1 if grp["peak"].notna().any() else 1
@@ -144,15 +151,15 @@ class TrackResult:
         if not out:
             return pk.make_table([])
         df = pd.concat(out, ignore_index=True)
-        sw = df["sample"].map({s: w[0] for s, w in self.windows.items()}).astype(float)
-        top = df["sample"].map({s: w[1] for s, w in self.windows.items()}).astype(float)
+        sw = df["peaklist"].map({s: w[0] for s, w in self.windows.items()}).astype(float)
+        top = df["peaklist"].map({s: w[1] for s, w in self.windows.items()}).astype(float)
         fold = (df["fold_x"] if "fold_x" in df else pd.Series(pd.NA, index=df.index)
                 ).astype("Int64")  # fmt: skip
         ppm_x = df["ppm_x"].astype(float) + fold.astype(float).fillna(0.0) * sw.fillna(0.0)
         table = pk.make_table(
             pd.DataFrame(
                 {
-                    "sample": df["sample"],
+                    "peaklist": df["peaklist"],
                     "peak": df["peak"],
                     "label_h_raw": df["label"].fillna(""),
                     "ppm_h": df["ppm_h"],
@@ -299,11 +306,11 @@ def _link_costs(pred, pts, spread, win, rho=None, edge_cost: float = _EDGE):
     return cost, chi, shift
 
 
-def _windows(tables, samples, spectra) -> list[tuple[float, float]]:
+def _windows(tables, peaklists, spectra) -> list[tuple[float, float]]:
     """(spectral width, top) of each point's heteronucleus window, in ppm: from its peaks'
     ``sw_x`` and ``top_x``, else from its spectrum; NaN where unknown."""
     out = []
-    for t, s in zip(tables, samples, strict=True):
+    for t, s in zip(tables, peaklists, strict=True):
         w = t[["sw_x", "top_x"]].dropna()
         if len(w):
             out.append((float(w["sw_x"].iloc[0]), float(w["top_x"].iloc[0])))
@@ -619,9 +626,10 @@ def _confidence(costs: np.ndarray, chosen: int, gap: float) -> float:
 # the tracker
 
 
+@renamed_kwargs(samples="peaklists")
 def track_series(
     peaks: pd.DataFrame,
-    samples: Sequence[str],
+    peaklists: Sequence[str],
     reference: str,
     seeds: pd.DataFrame | None = None,
     progress: str | Sequence[float] = "shared",
@@ -649,13 +657,13 @@ def track_series(
 ) -> TrackResult:
     """Track peaks through a series.
 
-    - ``peaks``: picked peaks of every point (a peak table; ``sample`` names the point).
-    - ``samples``: the points in series order; ``reference``: the point the seeds belong to.
+    - ``peaks``: picked peaks of every point (a peak table; ``peaklist`` names the point).
+    - ``peaklists``: the points in series order; ``reference``: the point the seeds belong to.
     - ``seeds``: a peak table of one list at ``reference`` (an assigned list: its labels travel
       along the tracks); by default the peaks of ``reference`` in ``peaks`` (no labels).
     - ``progress``: ``"shared"`` (estimated), ``"index"`` (equal steps), or values per point
       (temperature, pH, concentration...).
-    - ``spectra``: spectra by sample, for re-picking near predictions (``repick_threshold``
+    - ``spectra``: spectra by point, for re-picking near predictions (``repick_threshold``
       x noise) and placeholder intensities. Without them, unlinked points are gaps.
     - ``resolution``: combined shift (ppm) below which peaks are taken as unresolved: tracks
       whose predictions lie this close to one peak may share it (up to ``max_cluster``). On the
@@ -663,9 +671,9 @@ def track_series(
     - ``gap``: largest normalised distance for a link (in units of the prediction spread;
       links far out are possible because the error model has a heavy tail), and the point at
       which no peak becomes as likely as a peak.
-    - ``fixed``: links to keep (columns ``track``, ``sample``, ``peak``), e.g. from hand lists.
+    - ``fixed``: links to keep (columns ``track``, ``peaklist``, ``peak``), e.g. from hand lists.
     - ``anchors`` (optional mode): expected positions of labelled tracks at some points, from
-      outside the series (columns ``label``, ``sample``, ``ppm_h``, ``ppm_x``, optionally
+      outside the series (columns ``label``, ``peaklist``, ``ppm_h``, ``ppm_x``, optionally
       ``spread`` in combined ppm, default ``anchor_spread``), e.g. from a related construct's
       titration (`anchors_from_template`). An anchor is a soft observation: at its point it is
       combined with the track's own prediction (inverse-variance), where the track is not
@@ -711,19 +719,24 @@ def track_series(
     notes on folding); the windows come from the peaks' ``sw_x`` and ``top_x``, else from
     ``spectra``.
     """
-    samples = list(samples)
-    if reference not in samples:
-        raise ValueError(f"reference {reference} is not among the samples")
-    n = len(samples)
-    r = samples.index(reference)
-    scale = pk.resolve_scale(peaks, samples, scale_x)
+    peaks = pk.peaklist_column(peaks)
+    if fixed is not None:
+        fixed = pk.peaklist_column(fixed, "fixed links table")
+    if anchors is not None:
+        anchors = pk.peaklist_column(anchors, "anchors table")
+    peaklists = list(peaklists)
+    if reference not in peaklists:
+        raise ValueError(f"reference {reference} is not among the peak lists")
+    n = len(peaklists)
+    r = peaklists.index(reference)
+    scale = pk.resolve_scale(peaks, peaklists, scale_x)
 
     # peaks of each point, in combined-shift coordinates (positions as given: a fold set in the
     # table makes ppm_x the true shift, which is one image like any other)
-    tables = [pk.sample_rows(peaks, s) for s in samples]
+    tables = [pk.peaklist_rows(peaks, s) for s in peaklists]
     tables = [t[t["ppm_h"].notna() & t["ppm_x"].notna()].reset_index(drop=True) for t in tables]
     pts = [np.c_[t["ppm_h"].to_numpy(float), t["ppm_x"].to_numpy(float) / scale] for t in tables]
-    windows = _windows(tables, samples, spectra)
+    windows = _windows(tables, peaklists, spectra)
     sw = np.array([w[0] for w in windows])
     wins = np.c_[sw, [w[1] for w in windows]] / scale  # (width, top) over the scale
     mixed = _mixed_widths(sw)
@@ -772,8 +785,8 @@ def track_series(
     if np.isfinite(sw_r) and np.isfinite(top_r) and k_n:
         ref_fold = fold_shift(np.nan_to_num(seed_pos[:, 1] * scale, nan=top_r), top_r, sw_r)[1]
 
-    fixed_links = _fixed_links(fixed, samples, tables)
-    anc = _anchor_arrays(anchors, anchor_spread, labels, samples, tables, scale, seed_pos,
+    fixed_links = _fixed_links(fixed, peaklists, tables)
+    anc = _anchor_arrays(anchors, anchor_spread, labels, peaklists, tables, scale, seed_pos,
                          wins, frame_known)  # fmt: skip
     if isinstance(fast_scale, str):
         if fast_scale != "auto":
@@ -806,7 +819,7 @@ def track_series(
     swap_conf = np.minimum(np.minimum(np.minimum(swap_conf, branch_conf), stability),
                            shared_doubt)  # fmt: skip
     links = _build_links(
-        X, link, g, step, pred_sigma, r, seed_pos, pts, tables, samples, labels, scale, gap,
+        X, link, g, step, pred_sigma, r, seed_pos, pts, tables, peaklists, labels, scale, gap,
         fixed_links, spectra, repick_threshold, windows, frame_known, ref_fold, anc, fast_scale,
         edge_cost,
     )  # fmt: skip
@@ -817,7 +830,7 @@ def track_series(
         links = _intensity_doubt(links, r, weak_fraction)
     links = _carry_doubt(links, r)
     if leftover:
-        extra, X_left = _leftover_tracks(link, pts, tables, samples, step, resolution, k_n,
+        extra, X_left = _leftover_tracks(link, pts, tables, peaklists, step, resolution, k_n,
                                          min_left, wins, r)  # fmt: skip
         if len(extra):
             links = pd.concat([links, extra], ignore_index=True)
@@ -827,8 +840,8 @@ def track_series(
             labels = list(labels) + [None] * len(X_left)
             log.info("%d leftover tracks (unclaimed peaks at %d or more points)", len(X_left),
                      min_left or max(3, (n + 1) // 2))  # fmt: skip
-    links["ridge"] = _ridge_flags(links, tables, samples)
-    tracks = _summarise(links, X, g, labels, samples)
+    links["ridge"] = _ridge_flags(links, tables, peaklists)
+    tracks = _summarise(links, X, g, labels, peaklists)
     fold = [int(f) if kn else pd.NA for f, kn in zip(ref_fold, frame_known, strict=True)]
     tracks["fold"] = pd.array(fold + [pd.NA] * (len(tracks) - k_n), dtype="Int64")
     source = ["given" if kn else ("inferred" if pd.notna(f) else "")
@@ -836,8 +849,8 @@ def track_series(
     tracks["fold_source"] = source + [""] * (len(tracks) - k_n)
     tracks = _leftover_kinds(tracks, links, scale)
     links = _nhd_doubt(links, tracks, r)
-    return TrackResult(samples, g, links, tracks, pred_sigma, scale, iterations, resolution,
-                       {s: w for s, w in zip(samples, windows, strict=True)
+    return TrackResult(peaklists, g, links, tracks, pred_sigma, scale, iterations, resolution,
+                       {s: w for s, w in zip(peaklists, windows, strict=True)
                         if np.isfinite(w[0])})  # fmt: skip
 
 
@@ -1452,7 +1465,7 @@ def _best_other_path(k, a, pos0, seq, X, link, loose, pts, g, pred_sigma, step, 
     return best
 
 
-def _leftover_tracks(link, pts, tables, samples, step, resolution, first_track, min_left,
+def _leftover_tracks(link, pts, tables, peaklists, step, resolution, first_track, min_left,
                      wins, r):  # fmt: skip
     """Runs of peaks no track claims, linked between neighbouring points, as extra tracks:
     (link rows, positions tracks x points x 2). The runs are linked by plain distance, so they
@@ -1469,8 +1482,8 @@ def _leftover_tracks(link, pts, tables, samples, step, resolution, first_track, 
         k = first_track + t
         P = sorted(chain)
         X[t, P] = _frame_positions(X[t], P, [chain[i] for i in P], pts, wins)
-        for i, s in enumerate(samples):
-            row = {"track": k, "label": None, "sample": s, "point": i, "pred_h": np.nan,
+        for i, s in enumerate(peaklists):
+            row = {"track": k, "label": None, "peaklist": s, "point": i, "pred_h": np.nan,
                    "pred_x": np.nan, "cluster": pd.NA, "confidence": np.nan,
                    "confidence_link": np.nan}  # fmt: skip
             if i in chain:
@@ -1486,7 +1499,7 @@ def _leftover_tracks(link, pts, tables, samples, step, resolution, first_track, 
     return pd.DataFrame(rows), X
 
 
-def _ridge_flags(links: pd.DataFrame, tables, samples) -> pd.Series:
+def _ridge_flags(links: pd.DataFrame, tables, peaklists) -> pd.Series:
     """Per link, the picker's possible-t1-ridge flag of its peak (False without one, or when
     the peaks were not flagged)."""
     flags = {}
@@ -1697,7 +1710,7 @@ def _intensity_doubt(links: pd.DataFrame, r: int, weak_fraction: float = 0.25,
             cache[b, i] = None if len(d) < 5 else (float(d.median()), max(min_spread, spread))
         return cache[b, i]
 
-    key = pd.Series(list(zip(links["sample"], links["peak"], strict=True)), index=links.index)
+    key = pd.Series(list(zip(links["peaklist"], links["peak"], strict=True)), index=links.index)
     members = key[has_peak].map(key[has_peak].value_counts())
     rows = {(t, p): j for j, (t, p) in enumerate(zip(track, point, strict=True))}
     for k in np.unique(track[shared]):
@@ -1885,7 +1898,7 @@ def _predictions(X, i, g, step, pred_sigma, r, seed_pos, loose=None, anchors=Non
     return pred, spread, fast
 
 
-def _anchor_arrays(anchors, default_spread, labels, samples, tables, scale, seed_pos, wins,
+def _anchor_arrays(anchors, default_spread, labels, peaklists, tables, scale, seed_pos, wins,
                    frame_known):  # fmt: skip
     """(positions, spreads): tracks x points (x 2) arrays of expected positions in combined-shift
     coordinates (NaN where none), matched to the tracks by label; None without anchors.
@@ -1893,7 +1906,7 @@ def _anchor_arrays(anchors, default_spread, labels, samples, tables, scale, seed
     anchor is taken at its image nearest the track's seed."""
     if anchors is None or not len(anchors):
         return None
-    k_n, n = len(labels), len(samples)
+    k_n, n = len(labels), len(peaklists)
     A = np.full((k_n, n, 2), np.nan)
     SA = np.full((k_n, n), np.nan)
     track_of = {lab: k for k, lab in enumerate(labels) if isinstance(lab, str)}
@@ -1903,9 +1916,11 @@ def _anchor_arrays(anchors, default_spread, labels, samples, tables, scale, seed
         if k is None:
             unmatched.add(row.label)
             continue
-        if row.sample not in samples:
-            raise ValueError(f"anchor for {row.label} at {row.sample}, which is not in the series")
-        i = samples.index(row.sample)
+        if row.peaklist not in peaklists:
+            raise ValueError(
+                f"anchor for {row.label} at {row.peaklist}, which is not in the series"
+            )
+        i = peaklists.index(row.peaklist)
         a = np.array([float(row.ppm_h), float(row.ppm_x) / scale])
         A[k, i] = a if frame_known[k] else _image(a, seed_pos[k], wins[i, 0])
         sp = getattr(row, "spread", np.nan)
@@ -1920,11 +1935,12 @@ def _track_anchor(anchors, k):
     return None if anchors is None else (anchors[0][k], anchors[1][k])
 
 
+@renamed_kwargs(sample="peaklist")
 def anchors_from_template(
     seeds: pd.DataFrame,
     template_start: pd.DataFrame,
     template_end: pd.DataFrame,
-    sample: str,
+    peaklist: str,
     factor: float = 1.0,
     spread: float = 0.03,
     mapping: Residues | None = None,
@@ -1933,7 +1949,7 @@ def anchors_from_template(
     site_factor: float = 4.0,
 ) -> pd.DataFrame:
     """Anchors from a related series (optional mode): the expected position of each seed at
-    ``sample`` is its own position plus ``factor`` times the change of the same residue between
+    ``peaklist`` is its own position plus ``factor`` times the change of the same residue between
     two lists of the template (e.g. the free and bound lists of an isolated domain, a construct
     with a flexible linker, a mutant). Only the change is used, so referencing offsets between
     the datasets cancel. ``factor`` scales the change (e.g. for a different degree of
@@ -1958,23 +1974,23 @@ def anchors_from_template(
     d = t1.loc[common, ["ppm_h", "ppm_x"]] - t0.loc[common, ["ppm_h", "ppm_x"]]
     exp = a.loc[common, ["ppm_h", "ppm_x"]] + factor * d
     out = exp.reset_index()
-    out.insert(1, "sample", sample)
+    out.insert(1, "peaklist", peaklist)
     resid = a.loc[common, "resid"].astype(int).to_numpy()
     near = site_factors(resid, sites, site_width, site_factor)
     out["spread"] = [spread * near[int(r)] for r in resid]
     return out
 
 
-def _fixed_links(fixed, samples, tables) -> dict[int, dict[int, int]]:
-    """{point: {track: peak index}} from a table of fixed links (track, sample, peak)."""
+def _fixed_links(fixed, peaklists, tables) -> dict[int, dict[int, int]]:
+    """{point: {track: peak index}} from a table of fixed links (track, peaklist, peak)."""
     out: dict[int, dict[int, int]] = {}
     if fixed is None:
         return out
     for row in fixed.itertuples(index=False):
-        i = samples.index(row.sample)
+        i = peaklists.index(row.peaklist)
         where = np.nonzero(tables[i]["peak"].to_numpy() == row.peak)[0]
         if not len(where):
-            raise KeyError(f"no peak {row.peak} in {row.sample}")
+            raise KeyError(f"no peak {row.peak} in {row.peaklist}")
         out.setdefault(i, {})[int(row.track)] = int(where[0])
     return out
 
@@ -1994,7 +2010,7 @@ def _fixed_positions(pos: np.ndarray, ctx, i: int, pred, X) -> np.ndarray:
     return out
 
 
-def _build_links(X, link, g, step, pred_sigma, r, seed_pos, pts, tables, samples, labels,
+def _build_links(X, link, g, step, pred_sigma, r, seed_pos, pts, tables, peaklists, labels,
                  scale, gap, fixed_links, spectra, repick_threshold, windows, frame_known,
                  ref_fold, anchors=None, fast_scale=None,
                  edge_cost=_EDGE) -> pd.DataFrame:  # fmt: skip
@@ -2008,11 +2024,11 @@ def _build_links(X, link, g, step, pred_sigma, r, seed_pos, pts, tables, samples
     sw_r = windows[r][0]
     noise = {}
     if spectra:
-        for s in samples:
+        for s in peaklists:
             if s in spectra:
                 noise[s] = estimate_noise(spectra[s])
     rows = []
-    for i, s in enumerate(samples):
+    for i, s in enumerate(peaklists):
         sw, top = windows[i]
         obs = observed_x(tables[i]).to_numpy(float)
         pred, spread, fast = _predictions(X, i, g, step, pred_sigma, r, seed_pos,
@@ -2035,7 +2051,7 @@ def _build_links(X, link, g, step, pred_sigma, r, seed_pos, pts, tables, samples
         same_width = np.isfinite(sw) and np.isfinite(sw_r) and abs(sw - sw_r) <= 1e-3 * sw_r
         for k in range(k_n):
             j = int(link[k, i])
-            row = {"track": k, "label": labels[k], "sample": s, "point": i,
+            row = {"track": k, "label": labels[k], "peaklist": s, "point": i,
                    "pred_h": pred[k, 0], "pred_x": px_seen[k]}  # fmt: skip
             frame_fold = pd.NA  # the fold in the track's frame
             if j >= 0:
@@ -2092,7 +2108,9 @@ def _fill_gap(pred, spread, costs, s, spectra, noise, scale, threshold, gap, tab
     return out
 
 
-def _summarise(links: pd.DataFrame, X: np.ndarray, g: np.ndarray, labels, samples) -> pd.DataFrame:
+def _summarise(
+    links: pd.DataFrame, X: np.ndarray, g: np.ndarray, labels, peaklists
+) -> pd.DataFrame:
     rows = []
     for k, grp in links.groupby("track", sort=True):
         counts = grp["source"].value_counts()

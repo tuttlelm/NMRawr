@@ -32,7 +32,7 @@ scripts in PyMOL 3 (`$NMRTOOLS_PYMOL`) and skips when it is absent.
 
 - Every `.py` file starts with `# SPDX-License-Identifier: GPL-3.0-or-later`.
 - Peak tables follow the columns in `src/nmrtools/peaks.py`; match peaks between lists by the
-  normalised `label`, and refer to peaks by sample and peak number, never by row position.
+  normalised `label`, and refer to peaks by peak list and peak number, never by row position.
 - No global state; behaviour is set by explicit parameters.
 - Use `logging`, never `print`. Plot functions return figures and never call `show()`.
 - The analysis library has no GUI imports.

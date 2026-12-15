@@ -9,7 +9,7 @@ Phase 0 modules:
 - `io`: NMRViewJ ``.xpk`` and Sparky ``.list`` reading and writing.
 - `checks`: peak-list checks (labels used by more than one peak, with probable causes).
 - `compare`: assigned chemical shift perturbations (CSP) and assignment-free chemical shift
-  distances (CSD, from optimal peak pairing), with the sample-by-sample score matrices.
+  distances (CSD, from optimal peak pairing), with the list-by-list score matrices.
 - `tcoeff`: amide proton temperature coefficients.
 - `export`: per-residue values for PyMOL.
 - `plots`: matplotlib figures (each function returns a figure and never calls ``show()``).

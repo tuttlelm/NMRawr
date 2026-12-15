@@ -19,6 +19,7 @@ from pathlib import Path
 import pandas as pd
 
 from nmrtools import peaks as pk
+from nmrtools._deprecation import renamed_kwargs
 
 # residue name, number, optional minor-state letter (lower case), atom (starting upper case)
 _ATOM = re.compile(r"^([A-Za-z]*?)(-?\d+)([a-z]?)([A-Z][A-Za-z0-9']*)$")
@@ -62,9 +63,10 @@ def _proton_label(assignment: str, h_index: int) -> str:
     return ""
 
 
+@renamed_kwargs(sample="peaklist")
 def read_sparky(
     path: str | Path,
-    sample: str | None = None,
+    peaklist: str | None = None,
     h_column: str = "w2",
     x_column: str = "w1",
     nucleus_x: str = "15N",
@@ -99,7 +101,7 @@ def read_sparky(
         values = dict(zip(header, fields, strict=False))
         assignment = values["Assignment"]
         rec = {
-            "sample": sample if sample is not None else path.stem,
+            "peaklist": peaklist if peaklist is not None else path.stem,
             "peak": n,
             "ppm_h": float(values[h_column]),
             "ppm_x": float(values[x_column]),
@@ -128,13 +130,14 @@ def sparky_assignment(
 
 
 def write_sparky(table: pd.DataFrame, path: str | Path, intensity: bool = False) -> None:
-    """Write one sample's peak table as a Sparky list (w1 = heteronucleus, w2 = proton).
+    """Write one peak list's table as a Sparky list (w1 = heteronucleus, w2 = proton).
 
     Assignments come from the normalised labels. With ``intensity`` a ``Data Height`` column is
     added.
     """
-    if table["sample"].nunique() > 1:
-        raise ValueError("write_sparky writes one sample; select its rows first")
+    table = pk.peaklist_column(table)
+    if table["peaklist"].nunique() > 1:
+        raise ValueError("write_sparky writes one peak list; select its rows first")
     head = f"{'Assignment':>17}{'w1':>11}{'w2':>11}"
     if intensity:
         head += f"{'Data Height':>15}"

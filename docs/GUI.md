@@ -30,7 +30,7 @@ desktop.
   in Hz.
 - Tracker (`tracking.track_series`): links with source, cluster, confidence (carried and per
   link), predictions, folds, ridge and NHD flags; tracks with shift, curvature, departure from
-  the shared progress; fixed links (`fixed`: track, sample, peak) kept and given confidence 1;
+  the shared progress; fixed links (`fixed`: track, peaklist, peak) kept and given confidence 1;
   `TrackResult.peak_table` for `.xpk` output with placeholders marked.
 - Static views: `plots.plot_track_overlay`, `plots.plot_track_region`, `plots.contour_levels`
   (5 x noise up by 1.2 to each peak's top), `plots.series_colors`.
@@ -378,19 +378,16 @@ Proposal:
   (for a deposition, the writer lists what is missing), so labelling the data costs nothing.
 - **Conditions** are separate, as in NMR-STAR: the FimH WT + mannose temperature series is one
   sample under nine conditions, with nine datasets and nine lists.
-- The peak table column now called `sample` holds the peak list's name, not a sample label
-  (they were the same in the notebooks, one list per sample, but not in a series). It becomes
-  `peaklist`, not `list` (a Python built-in name), matching `io.read_peaklist`. A table with
-  the old `sample` column is still accepted (renamed, with a deprecation warning), so existing
-  scripts keep running. A peak table can carry the sample label and conditions as extra columns
-  when they are known.
+- The peak table column that was called `sample` holds the peak list's name, not a sample
+  label (they were the same in the notebooks, one list per sample, but not in a series). It is
+  now `peaklist`, not `list` (a Python built-in name), matching `io.read_peaklist`. A peak table
+  can carry the sample label and conditions as extra columns when they are known.
 
-Cost of the rename: about 200 uses in 16 source files and about 90 in the tests, including
-public names (`peaks.samples`, `peaks.sample_rows`, `peaks.sample_nucleus`, the `sample`
-argument of `io.read_peaklist`, `TrackResult.samples`, the `samples` argument of
-`track_series`); the notebook reference code (31 uses, not edited, so the regression tests map
-the name); the owner's analysis scripts (about 120 uses in 12 files), covered by the
-deprecation path. Cheapest now, before the GUI and the sample records are built on the name.
+Done (Dec 2026, PLAN.md "Decisions"): the column and the functions, arguments and attributes
+named after it are renamed; the old names still work with a deprecation warning. The notebook
+reference code is not edited (the regression tests map the name). The owner's analysis scripts
+mostly read `["sample"]` from tables nmrtools returns; those lines need `"peaklist"` (a
+KeyError otherwise, so nothing goes wrong silently).
 
 ## Editing tracks
 
@@ -458,8 +455,8 @@ says when one differs from its default.
 - **Project file** (TOML, as hxex): datasets and series order with series values, lists per
   point, picking settings, reference and seeds, tracker options. Paths relative to the project
   file where inside its folder.
-- **Decisions table** (CSV): one row per decision: track identity (label, or seed sample and
-  peak), sample, action, peak number and position (so a decision can be matched again by
+- **Decisions table** (CSV): one row per decision: track identity (label, or seed peak list and
+  peak), peak list, action, peak number and position (so a decision can be matched again by
   position after re-picking), and when it was made. The library reads it and passes it to
   `track_series`.
 - **Session file** (TOML): datasets and lists open, windows, views, zooms, contour settings,
@@ -556,8 +553,8 @@ hxex, and `pytest-qt` goes into `dev` for tests. All the licences are compatible
 
 ## Order of work
 
-Proposal: no separate speed test; the first prototype checks the speed. Before it, the peak
-table column `sample` is renamed to `peaklist` ("Names").
+No separate speed test; the first prototype checks the speed (owner, 14 Dec 2026). Before it,
+the peak table column `sample` was renamed to `peaklist` ("Names").
 
 1. **Prototype:** the start of the real viewer, in the package. Open datasets, separate
    spectrum windows, contour levels, crosshairs, the keys, a 3D plane stepped through. It logs

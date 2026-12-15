@@ -23,6 +23,7 @@ import numpy as np
 import pandas as pd
 
 from nmrtools import peaks as pk
+from nmrtools._deprecation import renamed_kwargs, warn_deprecated
 from nmrtools.nomenclature import ONE_LETTER
 
 log = logging.getLogger(__name__)
@@ -84,7 +85,7 @@ class NumberingError(ValueError):
 
 @dataclass
 class NumberingCheck:
-    """How one sample's labels fit a sequence at its current numbering.
+    """How one peak list's labels fit a sequence at its current numbering.
 
     Conflicts are amide (``HN``) labels on a proline, which has no amide proton; indole
     (``HE1``) labels on a residue other than tryptophan (both for 15N lists only); and residue
@@ -97,7 +98,7 @@ class NumberingCheck:
     are compared. ``n_best`` counts all offsets with that many conflicts.
     """
 
-    sample: str
+    peaklist: str
     n_labels: int
     hn_on_pro: list[int] = field(default_factory=list)
     he1_off_trp: list[int] = field(default_factory=list)
@@ -106,6 +107,12 @@ class NumberingCheck:
     best_offsets: list[int] = field(default_factory=list)
     best_conflicts: int = 0
     n_best: int = 0
+
+    @property
+    def sample(self) -> str:
+        """Former name of `peaklist`."""
+        warn_deprecated("NumberingCheck.sample is now NumberingCheck.peaklist")
+        return self.peaklist
 
     @property
     def conflicts(self) -> int:
@@ -135,7 +142,7 @@ class NumberingCheck:
             )
         if self.all_outside:
             parts.append(f"all {self.n_labels} labelled residues outside the sequence")
-        text = f"{self.sample}: " + ("; ".join(parts) if parts else "no conflicts")
+        text = f"{self.peaklist}: " + ("; ".join(parts) if parts else "no conflicts")
         if not self.ok:
             more = (
                 f" (and {self.n_best - len(self.best_offsets)} more)"
@@ -154,7 +161,7 @@ def _short(items: list, n: int = 5) -> str:
     return ", ".join(str(x) for x in items[:n]) + (" ..." if len(items) > n else "")
 
 
-def _check_sample(rows: pd.DataFrame, sample: str, sequence: Sequence) -> NumberingCheck:
+def _check_peaklist(rows: pd.DataFrame, peaklist: str, sequence: Sequence) -> NumberingCheck:
     rows = rows.drop_duplicates("label")
     resid = rows["resid"].to_numpy(dtype=np.int64)
     atom = rows["atom"].to_numpy(dtype=object)
@@ -163,7 +170,7 @@ def _check_sample(rows: pd.DataFrame, sample: str, sequence: Sequence) -> Number
     named = [pk.split_label(x).resname for x in rows["label_h_raw"]]
     label_res = np.array([x or "" for x in named], dtype=object)
     seq = np.array(list(sequence.residues), dtype=object)
-    check = NumberingCheck(sample=sample, n_labels=len(rows))
+    check = NumberingCheck(peaklist=peaklist, n_labels=len(rows))
     if not len(rows) or not len(seq):
         return check
 
@@ -214,27 +221,30 @@ def _check_sample(rows: pd.DataFrame, sample: str, sequence: Sequence) -> Number
     return check
 
 
+@renamed_kwargs(samples="peaklists")
 def check_numbering(
-    table: pd.DataFrame, sequence: Sequence, samples: Iterable[str] | None = None
+    table: pd.DataFrame, sequence: Sequence, peaklists: Iterable[str] | None = None
 ) -> dict[str, NumberingCheck]:
-    """Check each sample's residue numbering against ``sequence`` (see `NumberingCheck`)."""
-    names = pk.samples(table) if samples is None else list(samples)
+    """Check each peak list's residue numbering against ``sequence`` (see `NumberingCheck`)."""
+    table = pk.peaklist_column(table)
+    names = pk.peaklists(table) if peaklists is None else list(peaklists)
     labelled = table[table["resid"].notna() & table["label"].notna()]
-    return {s: _check_sample(labelled[labelled["sample"] == s], s, sequence) for s in names}
+    return {s: _check_peaklist(labelled[labelled["peaklist"] == s], s, sequence) for s in names}
 
 
+@renamed_kwargs(samples="peaklists")
 def apply_sequence(
     table: pd.DataFrame,
     sequence: Sequence,
-    samples: Iterable[str] | None = None,
+    peaklists: Iterable[str] | None = None,
     nomenclature: str | None = None,
     prefer_sequence: bool = False,
     force: bool = False,
 ) -> pd.DataFrame:
     """Set residue types from ``sequence`` and renormalise atom names.
 
-    Applies to all samples, or only to ``samples``. Each sample's numbering is checked first
-    (`check_numbering`); if another offset fits a sample better, `NumberingError` is raised with
+    Applies to all peak lists, or only to ``peaklists``. Each list's numbering is checked
+    first (`check_numbering`); if another offset fits a list better, `NumberingError` is raised with
     the suggested offset, unless ``force``. Conflicts at a numbering that fits best (probably
     labelling errors) are logged as warnings.
 
@@ -242,7 +252,8 @@ def apply_sequence(
     kept and reported; with ``prefer_sequence`` the sequence's type is used. Labelled peaks
     outside the sequence keep the type from their label, if any, with a warning.
     """
-    names = pk.samples(table) if samples is None else list(samples)
+    table = pk.peaklist_column(table)
+    names = pk.peaklists(table) if peaklists is None else list(peaklists)
     checks = check_numbering(table, sequence, names)
     bad = [c for c in checks.values() if not c.ok]
     if bad and not force:
@@ -258,7 +269,7 @@ def apply_sequence(
         if c.outside:
             log.warning(
                 "%s: %d labelled residues outside the sequence (%d to %d): %s",
-                c.sample,
+                c.peaklist,
                 len(c.outside),
                 sequence.start,
                 sequence.end,
@@ -266,7 +277,7 @@ def apply_sequence(
             )
 
     out = table.copy()
-    rows = out["resid"].notna() & out["sample"].isin(set(names))
+    rows = out["resid"].notna() & out["peaklist"].isin(set(names))
     for i in out.index[rows]:
         seq_res = sequence.resname(int(out.at[i, "resid"]))
         label_res = pk.split_label(out.at[i, "label_h_raw"]).resname

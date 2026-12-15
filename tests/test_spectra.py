@@ -302,7 +302,7 @@ def test_noise_estimate(synthetic):
 def test_pick_positive(synthetic):
     t = pick_peaks(synthetic, threshold=15)
     assert list(t["peak"]) == [1, 2, 3]
-    assert set(t["sample"]) == {"syn"} and set(t["nucleus_x"]) == {"15N"}
+    assert set(t["peaklist"]) == {"syn"} and set(t["nucleus_x"]) == {"15N"}
     h, x = synthetic.axes[1], synthetic.axes[0]
     for (c0, c1, height), r in zip(PEAKS[:3], t.itertuples(), strict=True):
         assert h.index(r.ppm_h) == pytest.approx(c1, abs=0.4)  # noise-limited at SNR 30

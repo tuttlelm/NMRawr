@@ -16,8 +16,8 @@ places in the lists (`nmrtools.folding.check_windows`).
   the other list, without one-to-one pairing; a small value means the peak overlaps some peak
   there.
 
-Score matrices are DataFrames with one row per reference sample and one column per compared
-sample: ``score.loc[ref, sample]``.
+Score matrices are DataFrames with one row per reference list and one column per compared
+list: ``score.loc[ref, peaklist]``.
 """
 
 from __future__ import annotations
@@ -32,6 +32,7 @@ from scipy.optimize import linear_sum_assignment
 from scipy.spatial.distance import cdist
 
 from nmrtools import peaks as pk
+from nmrtools._deprecation import renamed_kwargs, warn_deprecated
 from nmrtools.folding import check_windows
 
 log = logging.getLogger(__name__)
@@ -42,12 +43,12 @@ def combined_shift(d_h, d_x, scale: float = 5.0):
     return np.sqrt(np.square(d_h) + np.square(np.asarray(d_x) / scale))
 
 
-def _sample_list(table: pd.DataFrame, samples: Sequence[str] | None) -> list[str]:
-    names = pk.samples(table) if samples is None else list(samples)
-    known = set(table["sample"])
+def _peaklist_names(table: pd.DataFrame, peaklists: Sequence[str] | None) -> list[str]:
+    names = pk.peaklists(table) if peaklists is None else list(peaklists)
+    known = set(table["peaklist"])
     missing = [s for s in names if s not in known]
     if missing:
-        raise KeyError(f"unknown samples {missing}; samples are {pk.samples(table)}")
+        raise KeyError(f"unknown peak lists {missing}; peak lists are {pk.peaklists(table)}")
     return names
 
 
@@ -55,30 +56,32 @@ def _sample_list(table: pd.DataFrame, samples: Sequence[str] | None) -> list[str
 # Assigned CSP
 
 
+@renamed_kwargs(samples="peaklists")
 def assigned_csp(
     table: pd.DataFrame,
     reference: str,
-    samples: Sequence[str] | None = None,
+    peaklists: Sequence[str] | None = None,
     scale_x: pk.ScaleX = None,
     duplicates: str = "skip",
     warn: bool = True,
 ) -> pd.DataFrame:
-    """Per-label CSPs of each sample against a reference.
+    """Per-label CSPs of each peak list against a reference.
 
-    Returns a long table with one row per (sample, reference label): ``reference``, ``sample``,
+    Returns a long table with one row per (list, reference label): ``reference``, ``peaklist``,
     ``label``, ``resid``, ``state``, ``atom``, ``nucleus_x``, ``ppm_h_ref``, ``ppm_x_ref``,
-    ``ppm_h``, ``ppm_x``, ``d_h``, ``d_x`` and ``csp``. Labels absent from a sample have NaN
-    shifts and CSP. Rows are sorted by sample (in the given order), then residue number, then
+    ``ppm_h``, ``ppm_x``, ``d_h``, ``d_x`` and ``csp``. Labels absent from a list have NaN
+    shifts and CSP. Rows are sorted by list (in the given order), then residue number, then
     label (descending, so ``HN`` comes before ``HE1``), as in the notebooks. The reference
-    itself is left out of ``samples``.
+    itself is left out of ``peaklists``.
 
     A label used by more than one peak in a list is left out with a warning by default;
     ``duplicates`` (``"skip"`` or ``"error"``) and ``warn`` are passed to
     `nmrtools.peaks.label_shifts`.
     """
-    names = [s for s in _sample_list(table, samples) if s != reference]
+    table = pk.peaklist_column(table)
+    names = [s for s in _peaklist_names(table, peaklists) if s != reference]
     scale = pk.resolve_scale(table, [reference, *names], scale_x)
-    nucleus = pk.sample_nucleus(table, reference)
+    nucleus = pk.peaklist_nucleus(table, reference)
     ref = pk.label_shifts(table, reference, duplicates, warn)
     ref = ref.reset_index().sort_values(["resid", "label"], ascending=[True, False])
     parts = []
@@ -87,7 +90,7 @@ def assigned_csp(
         part = pd.DataFrame(
             {
                 "reference": reference,
-                "sample": s,
+                "peaklist": s,
                 "label": ref["label"].to_numpy(),
                 "resid": ref["resid"].to_numpy(),
                 "state": ref["state"].to_numpy(),
@@ -107,7 +110,7 @@ def assigned_csp(
         return pd.DataFrame(
             columns=[
                 "reference",
-                "sample",
+                "peaklist",
                 "label",
                 "resid",
                 "state",
@@ -127,14 +130,15 @@ def assigned_csp(
     return out
 
 
+@renamed_kwargs(samples="peaklists")
 def csp_matrix(
     table: pd.DataFrame,
-    samples: Sequence[str] | None = None,
+    peaklists: Sequence[str] | None = None,
     scale_x: pk.ScaleX = None,
     penalty: float = 0.0,
     duplicates: str = "skip",
 ) -> pd.DataFrame:
-    """Average assigned CSP for every (reference, sample) pair.
+    """Average assigned CSP for every (reference, peak list) pair.
 
     With ``penalty`` 0 the score is the mean CSP over labels found in both lists. Otherwise each
     label found in only one of the two lists counts as a CSP of ``penalty`` ppm:
@@ -142,7 +146,8 @@ def csp_matrix(
     two lists share no labels. The diagonal is 0. Labels on more than one peak in a list are
     handled as ``duplicates`` says (see `assigned_csp`), with one warning per list.
     """
-    names = _sample_list(table, samples)
+    table = pk.peaklist_column(table)
+    names = _peaklist_names(table, peaklists)
     scale = pk.resolve_scale(table, names, scale_x)
     labels = {s: set(pk.label_shifts(table, s, duplicates).index) for s in names}
     score = pd.DataFrame(np.nan, index=pd.Index(names, name="reference"), columns=names)
@@ -152,7 +157,7 @@ def csp_matrix(
             score.loc[ref, :] = np.nan
             continue
         long = assigned_csp(table, ref, names, scale, duplicates, warn=False)
-        for s, grp in long.groupby("sample", sort=False):
+        for s, grp in long.groupby("peaklist", sort=False):
             vals = grp["csp"].dropna()
             if vals.empty:
                 continue
@@ -174,16 +179,28 @@ class Pairing:
 
     ``pairs`` has one row per pair: ``peak_ref``, ``peak``, ``distance``, sorted by
     ``peak_ref``. ``unpaired_ref`` and ``unpaired`` are the peak numbers left over in the larger
-    list.
+    list. ``n_ref`` and ``n_peaklist`` count the peaks of ``reference`` and ``peaklist``.
     """
 
     reference: str
-    sample: str
+    peaklist: str
     pairs: pd.DataFrame
     unpaired_ref: np.ndarray
     unpaired: np.ndarray
     n_ref: int
-    n_sample: int
+    n_peaklist: int
+
+    @property
+    def sample(self) -> str:
+        """Former name of `peaklist`."""
+        warn_deprecated("Pairing.sample is now Pairing.peaklist")
+        return self.peaklist
+
+    @property
+    def n_sample(self) -> int:
+        """Former name of `n_peaklist`."""
+        warn_deprecated("Pairing.n_sample is now Pairing.n_peaklist")
+        return self.n_peaklist
 
     @property
     def mean_distance(self) -> float:
@@ -194,7 +211,7 @@ class Pairing:
         ``mean * n_min / n_max + penalty * (n_max - n_min) / n_max``."""
         if not penalty:
             return self.mean_distance
-        lo, hi = sorted((self.n_ref, self.n_sample))
+        lo, hi = sorted((self.n_ref, self.n_peaklist))
         return self.mean_distance * lo / hi + penalty * (hi - lo) / hi
 
     def swapped(self) -> Pairing:
@@ -202,28 +219,30 @@ class Pairing:
         pairs = self.pairs.rename(columns={"peak_ref": "peak", "peak": "peak_ref"})
         pairs = pairs[["peak_ref", "peak", "distance"]].sort_values("peak_ref", ignore_index=True)
         return Pairing(
-            self.sample,
+            self.peaklist,
             self.reference,
             pairs,
             self.unpaired,
             self.unpaired_ref,
-            self.n_sample,
+            self.n_peaklist,
             self.n_ref,
         )
 
 
+@renamed_kwargs(sample="peaklist")
 def pair_peaks(
-    table: pd.DataFrame, reference: str, sample: str, scale_x: pk.ScaleX = None
+    table: pd.DataFrame, reference: str, peaklist: str, scale_x: pk.ScaleX = None
 ) -> Pairing:
     """Pair the peaks of two lists one-to-one, minimising the summed combined-shift distance."""
-    scale = pk.resolve_scale(table, [reference, sample], scale_x)
-    check_windows(table, [reference, sample])
-    return _pair(table, reference, sample, scale)
+    table = pk.peaklist_column(table)
+    scale = pk.resolve_scale(table, [reference, peaklist], scale_x)
+    check_windows(table, [reference, peaklist])
+    return _pair(table, reference, peaklist, scale)
 
 
-def _pair(table: pd.DataFrame, reference: str, sample: str, scale: float) -> Pairing:
+def _pair(table: pd.DataFrame, reference: str, peaklist: str, scale: float) -> Pairing:
     a, peaks_a = pk.coordinates(table, reference, scale)
-    b, peaks_b = pk.coordinates(table, sample, scale)
+    b, peaks_b = pk.coordinates(table, peaklist, scale)
     dist = cdist(a, b, metric="euclidean")
     rows, cols = linear_sum_assignment(dist)
     pairs = pd.DataFrame(
@@ -231,43 +250,51 @@ def _pair(table: pd.DataFrame, reference: str, sample: str, scale: float) -> Pai
     ).sort_values("peak_ref", ignore_index=True)
     return Pairing(
         reference=reference,
-        sample=sample,
+        peaklist=peaklist,
         pairs=pairs,
         unpaired_ref=np.setdiff1d(peaks_a, peaks_a[rows]),
         unpaired=np.setdiff1d(peaks_b, peaks_b[cols]),
         n_ref=len(peaks_a),
-        n_sample=len(peaks_b),
+        n_peaklist=len(peaks_b),
     )
 
 
 @dataclass
 class CsdResult:
-    """CSD for every pair of samples.
+    """CSD for every pair of peak lists.
 
-    ``score.loc[ref, sample]`` is the (penalised) mean paired distance, ``missing.loc[ref,
-    sample]`` is ``n_ref - n_sample`` (peak counts), and ``pairings[(ref, sample)]`` holds the
-    pairing.
+    ``score.loc[ref, peaklist]`` is the (penalised) mean paired distance,
+    ``missing.loc[ref, peaklist]`` is ``n_ref - n_peaklist`` (peak counts), and
+    ``pairings[(ref, peaklist)]`` holds the pairing.
     """
 
-    samples: list[str]
+    peaklists: list[str]
     score: pd.DataFrame
     missing: pd.DataFrame
     pairings: dict[tuple[str, str], Pairing]
     scale_x: float  # the divisor used
     penalty: float
 
+    @property
+    def samples(self) -> list[str]:
+        """Former name of `peaklists`."""
+        warn_deprecated("CsdResult.samples is now CsdResult.peaklists")
+        return self.peaklists
 
+
+@renamed_kwargs(samples="peaklists")
 def csd_matrix(
     table: pd.DataFrame,
-    samples: Sequence[str] | None = None,
+    peaklists: Sequence[str] | None = None,
     scale_x: pk.ScaleX = None,
     penalty: float = 0.0,
 ) -> CsdResult:
-    """CSD scores for every pair of samples (all peaks, labelled or not).
+    """CSD scores for every pair of peak lists (all peaks, labelled or not).
 
-    The optimal pairing is the same in both directions, so each pair of samples is solved once.
+    The optimal pairing is the same in both directions, so each pair of lists is solved once.
     """
-    names = _sample_list(table, samples)
+    table = pk.peaklist_column(table)
+    names = _peaklist_names(table, peaklists)
     scale = pk.resolve_scale(table, names, scale_x)
     check_windows(table, names)
     idx = pd.Index(names, name="reference")
@@ -280,8 +307,8 @@ def csd_matrix(
             pairings[(ref, s)] = p
             pairings[(s, ref)] = p.swapped()
             score.loc[ref, s] = score.loc[s, ref] = p.score(penalty)
-            missing.loc[ref, s] = p.n_ref - p.n_sample
-            missing.loc[s, ref] = p.n_sample - p.n_ref
+            missing.loc[ref, s] = p.n_ref - p.n_peaklist
+            missing.loc[s, ref] = p.n_peaklist - p.n_ref
     return CsdResult(names, score, missing, pairings, scale, penalty)
 
 
@@ -289,26 +316,28 @@ def csd_matrix(
 # Per-peak distances
 
 
+@renamed_kwargs(sample="peaklist")
 def peak_distances(
     table: pd.DataFrame,
     reference: str,
-    sample: str,
+    peaklist: str,
     scale_x: pk.ScaleX = None,
     pairing: Pairing | None = None,
 ) -> pd.DataFrame:
-    """For each reference peak, its nearest peak in ``sample`` and its CSD partner.
+    """For each reference peak, its nearest peak in ``peaklist`` and its CSD partner.
 
     Returns one row per reference peak (in list order): ``peak``, ``label``, ``resid``,
-    ``nearest`` (distance to the closest sample peak: minCSD), ``nearest_peak``, ``paired``
+    ``nearest`` (distance to the closest peak of ``peaklist``: minCSD), ``nearest_peak``, ``paired``
     (distance to its partner in the optimal pairing, NaN if unpaired) and ``paired_peak``.
     The pairing is computed when not given.
     """
-    scale = pk.resolve_scale(table, [reference, sample], scale_x)
-    check_windows(table, [reference, sample])
-    rows = pk.sample_rows(table, reference)
+    table = pk.peaklist_column(table)
+    scale = pk.resolve_scale(table, [reference, peaklist], scale_x)
+    check_windows(table, [reference, peaklist])
+    rows = pk.peaklist_rows(table, reference)
     rows = rows[rows["ppm_h"].notna() & rows["ppm_x"].notna()]
     a, _ = pk.coordinates(table, reference, scale)
-    b, peaks_b = pk.coordinates(table, sample, scale)
+    b, peaks_b = pk.coordinates(table, peaklist, scale)
     dist = cdist(a, b, metric="euclidean")
     nearest = dist.argmin(axis=1)
     out = pd.DataFrame(
@@ -321,7 +350,7 @@ def peak_distances(
         }
     )
     if pairing is None:
-        pairing = _pair(table, reference, sample, scale)
+        pairing = _pair(table, reference, peaklist, scale)
     partner = pairing.pairs.set_index("peak_ref")
     out["paired"] = out["peak"].map(partner["distance"]).astype(float)
     out["paired_peak"] = out["peak"].map(partner["peak"]).astype("Int64")

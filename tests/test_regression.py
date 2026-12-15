@@ -10,6 +10,8 @@ written with an N atom (``98.n``, a typo for ``98.hn`` in three FimH lists) is r
 as nmrtools does. Peaks entered twice at one position (overlapped residues) make the optimal
 pairing ambiguous, so pairings and paired distances are compared by peak position.
 
+The reference names each list in its column ``sample``; nmrtools calls that column ``peaklist``.
+
 The reference was checked once to give the same pairings (by peak number) and scores under the
 notebooks' pandas 1.5.3 as under the pandas used here (docs/PLAN.md, "Phase 0").
 """
@@ -74,19 +76,19 @@ def _peak_ids(xpks, sample):
 
 
 def _positions(table, sample):
-    """Peak number -> (ppm_h, ppm_x) for one sample."""
-    rows = table[table["sample"] == sample]
+    """Peak number -> (ppm_h, ppm_x) for one peak list of an nmrtools table."""
+    rows = table[table["peaklist"] == sample]
     return dict(zip(rows["peak"], zip(rows["ppm_h"], rows["ppm_x"], strict=True), strict=True))
 
 
 def test_same_samples_and_peaks(case):
     _, ref, table = case
-    assert list(dict.fromkeys(table["sample"])) == ref["samples"]
+    assert list(dict.fromkeys(table["peaklist"])) == ref["samples"]
     for s in ref["samples"]:
         r = ref["xpks"][ref["xpks"]["sample"] == s].copy()
         r["pk"] = r["pk"].astype(int)
         r = r.set_index("pk").sort_index()
-        m = table[table["sample"] == s].set_index("peak").sort_index()
+        m = table[table["peaklist"] == s].set_index("peak").sort_index()
         assert m.index.tolist() == r.index.tolist()
         np.testing.assert_allclose(m["ppm_h"], r["HN.P"].astype(float))
         np.testing.assert_allclose(m["ppm_x"], r["15N.P"].astype(float))
@@ -159,7 +161,7 @@ def test_per_label_csp(case):
             if i == 0:
                 continue
             exp = dict(zip(rc["residue"], rc[f"ddHNavg_{i}"].astype(float), strict=True))
-            got = mine[mine["sample"] == s].set_index("label")["csp"]
+            got = mine[mine["peaklist"] == s].set_index("label")["csp"]
             assert sorted(got.index) == sorted(exp)
             np.testing.assert_allclose(
                 got.to_numpy(), [exp[k] for k in got.index], rtol=1e-12, equal_nan=True

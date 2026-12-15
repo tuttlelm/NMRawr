@@ -42,7 +42,7 @@ def test_read_xpk(xpk_path):
     assert f.header.dims == ["HN", "15N"]
     assert f.header.dataset == "283K.nv"
     assert f.header.sf == [600.132995605, 60.8180007935]
-    assert t["sample"].unique().tolist() == ["test_283K"]
+    assert t["peaklist"].unique().tolist() == ["test_283K"]
     assert t["peak"].tolist() == [0, 1, 5]
     assert t["label"].tolist() == ["119.HN", None, "140.HN"]
     np.testing.assert_allclose(t["ppm_x"], [135.50484, 134.80594, 123.97549])
@@ -54,11 +54,11 @@ def test_read_xpk(xpk_path):
 def test_read_xpk_condition_header(tmp_path):
     p = tmp_path / "c.xpk"
     p.write_text(XPK_CONDITION)
-    f = io.read_xpk_file(p, sample="s1")
+    f = io.read_xpk_file(p, peaklist="s1")
     assert f.header.condition == "sample condition text"
     assert f.table["label"].tolist() == ["7.HN"]
     assert f.table["ppm_h"].tolist() == [8.1]
-    assert f.table["sample"].tolist() == ["s1"]
+    assert f.table["peaklist"].tolist() == ["s1"]
 
 
 def test_read_xpk_bad_line(tmp_path):
@@ -72,7 +72,7 @@ def test_xpk_round_trip(xpk_path, tmp_path):
     f = io.read_xpk_file(xpk_path)
     out = tmp_path / "out.xpk"
     io.write_xpk(f.table, out, f.header)
-    g = io.read_xpk_file(out, sample="test_283K")
+    g = io.read_xpk_file(out, peaklist="test_283K")
     cols = [
         "peak",
         "label",
@@ -120,11 +120,11 @@ def test_load_peaklists(xpk_path, tmp_path):
     other = tmp_path / "other.xpk"
     other.write_text(XPK)
     t = io.load_peaklists([xpk_path, other])
-    assert t["sample"].unique().tolist() == ["test_283K", "other"]
-    t = io.load_peaklists([xpk_path, other], samples=["a", "b"])
-    assert t["sample"].unique().tolist() == ["a", "b"]
+    assert t["peaklist"].unique().tolist() == ["test_283K", "other"]
+    t = io.load_peaklists([xpk_path, other], peaklists=["a", "b"])
+    assert t["peaklist"].unique().tolist() == ["a", "b"]
     with pytest.raises(ValueError, match="not unique"):
-        io.load_peaklists([xpk_path, other], samples=["a", "a"])
+        io.load_peaklists([xpk_path, other], peaklists=["a", "a"])
 
 
 def test_write_labels_for_side_chains(tmp_path):

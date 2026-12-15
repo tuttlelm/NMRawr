@@ -3,9 +3,9 @@
 
 Assigned chemical shifts become 15N HSQC-type peak tables: one peak for each proton whose bonded
 nitrogen also has a shift (backbone amides, Trp indole, Asn/Gln NH2, Arg NE-H, His imidazole,
-Lys NZ when given). Each shift list is one sample. Peak lists of 2D spectra with a 1H and a
+Lys NZ when given). Each shift list is one peak list. Peak lists of 2D spectra with a 1H and a
 heteronucleus dimension are read as peak tables too (NMR-STAR spectral peak lists, including
-NMRViewJ project saves, and NEF peak lists), one sample per list, named after the list.
+NMRViewJ project saves, and NEF peak lists), one peak list each, named after the list.
 Sequences come with them, ready for `nmrtools.sequence.apply_sequence`.
 
 Version 3 files and NEF are read with pynmrstar; files without the ``data_`` line that STAR
@@ -30,6 +30,7 @@ import pandas as pd
 import pynmrstar
 
 from nmrtools import peaks as pk
+from nmrtools._deprecation import renamed_kwargs
 from nmrtools.io import star21
 from nmrtools.nomenclature import THREE_TO_ONE, bonded_x_atom, normalize_atom
 from nmrtools.sequence import Sequence
@@ -41,8 +42,8 @@ _MISSING = {".", "?", ""}
 
 @dataclass
 class StarData:
-    """What was read from a STAR file: a peak table (one sample per shift or peak list) and the
-    sequence of each entity (NMR-STAR) or chain (NEF), keyed by its ID or chain code."""
+    """What was read from a STAR file: a peak table (one ``peaklist`` per shift or peak list)
+    and the sequence of each entity (NMR-STAR) or chain (NEF), keyed by its ID or chain code."""
 
     table: pd.DataFrame
     sequences: dict[str, Sequence] = field(default_factory=dict)
@@ -75,7 +76,8 @@ def _int(text: object) -> int | None:
         return None
 
 
-def hsqc_from_shifts(shifts: pd.DataFrame, sample: str) -> pd.DataFrame:
+@renamed_kwargs(sample="peaklist")
+def hsqc_from_shifts(shifts: pd.DataFrame, peaklist: str) -> pd.DataFrame:
     """A 15N HSQC-type peak table from assigned shifts.
 
     ``shifts`` has ``resid`` (int), ``resname`` (three-letter), ``atom`` (as written) and
@@ -95,7 +97,7 @@ def hsqc_from_shifts(shifts: pd.DataFrame, sample: str) -> pd.DataFrame:
             prefix = f"{res1 or ''}{int(resid)}"
             rows.append(
                 {
-                    "sample": sample,
+                    "peaklist": peaklist,
                     "ppm_h": float(ppm_h),
                     "ppm_x": float(values[n_atom]),
                     "nucleus_x": "15N",
@@ -202,14 +204,14 @@ def _from_entry(entry: pynmrstar.Entry, name: str, numbering: str, entity: str |
             sub = df[(df["Assigned_chem_shift_list_ID"] == lst) & (df["Entity_ID"] == ent)]
             if sub.empty:
                 continue
-            sample = name
+            peaklist = name
             if len(lists) > 1:
-                sample += f"_list{lst}"
+                peaklist += f"_list{lst}"
             if len(entities) > 1:
-                sample += f"_entity{ent}"
-            table = hsqc_from_shifts(sub, sample)
+                peaklist += f"_entity{ent}"
+            table = hsqc_from_shifts(sub, peaklist)
             if table.empty:
-                log.warning("%s: no proton-nitrogen pairs among the shifts", sample)
+                log.warning("%s: no proton-nitrogen pairs among the shifts", peaklist)
             tables.append(table)
     seqs = _entity_sequences(entry, offsets, numbering == "author")
     if entity is not None:
@@ -303,7 +305,7 @@ def _peaklists_v3(entry: pynmrstar.Entry, numbering: str) -> list[pd.DataFrame]:
             px, wx = pos.get((pid, x), (float("nan"),) * 2)
             records.append(
                 {
-                    "sample": list_name,
+                    "peaklist": list_name,
                     "peak": _int(pid),
                     "ppm_h": ph,
                     "ppm_x": px,
@@ -329,7 +331,7 @@ def _from_star21(text: str, name: str) -> StarData:
         for i, (_, df) in enumerate(shift_loops)
     ]
     for list_name, df in star21.peaklists_21(frames):
-        df = df.assign(sample=list_name, nucleus_x=df["nucleus_x"].map(pk.normalize_nucleus))
+        df = df.assign(peaklist=list_name, nucleus_x=df["nucleus_x"].map(pk.normalize_nucleus))
         tables.append(pk.make_table(df))
     seqs = {
         fname or str(i + 1): _sequence(items, f"{name} {fname}")
@@ -340,17 +342,18 @@ def _from_star21(text: str, name: str) -> StarData:
     return StarData(pk.concat(tables), seqs)
 
 
+@renamed_kwargs(sample="peaklist")
 def read_nmrstar(
-    path: str | Path, sample: str | None = None, numbering: str = "author", entity=None
+    path: str | Path, peaklist: str | None = None, numbering: str = "author", entity=None
 ) -> StarData:
     """Read an NMR-STAR file, version 3 or 2.1 (see the module description).
 
-    Shift-list samples are named after ``sample`` (default: the file name), with ``_list<n>``
-    and ``_entity<n>`` added when the file has several shift lists or entities; peak-list
-    samples are named after their lists. ``entity`` reads one entity only (version 3).
+    Shift lists are named after ``peaklist`` (default: the file name), with ``_list<n>``
+    and ``_entity<n>`` added when the file has several shift lists or entities; peak lists are
+    named after their own names in the file. ``entity`` reads one entity only (version 3).
     """
     path = Path(path)
-    name = sample or path.stem
+    name = peaklist or path.stem
     text = path.read_text(errors="replace")
     if not _V3_TAG.search(text):
         return _from_star21(text, name)
@@ -385,12 +388,13 @@ def _nef_atom(atom: object) -> str:
     return a
 
 
-def read_nef(path: str | Path, sample: str | None = None) -> StarData:
+@renamed_kwargs(sample="peaklist")
+def read_nef(path: str | Path, peaklist: str | None = None) -> StarData:
     """Read a NEF file: the sequence (per chain), chemical shift lists (as HSQC-type peak tables)
     and the peak lists of 2D spectra with a 1H and a heteronucleus axis. Samples are named
-    ``<sample>_<saveframe name>``. NEF ``HD2x``/``HD2y`` names become ``HD21``/``HD22``."""
+    ``<peaklist>_<saveframe name>``. NEF ``HD2x``/``HD2y`` names become ``HD21``/``HD22``."""
     path = Path(path)
-    prefix = sample or path.stem
+    prefix = peaklist or path.stem
     entry = _entry_from_text(path.read_text(errors="replace"), prefix)
     seqs: dict[str, Sequence] = {}
     for loop in entry.get_loops_by_category("nef_sequence"):
@@ -448,7 +452,7 @@ def read_nef(path: str | Path, sample: str | None = None) -> StarData:
             atom_x = _nef_atom(r.get(f"atom_name_{x}", "."))
             records.append(
                 {
-                    "sample": f"{prefix}_{name}",
+                    "peaklist": f"{prefix}_{name}",
                     "peak": _int(r.get("peak_id")),
                     "ppm_h": float(r[f"position_{h}"]),
                     "ppm_x": float(r[f"position_{x}"]),

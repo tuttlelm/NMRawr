@@ -26,7 +26,7 @@ def _lists(n=40, offset=(0.0, 0.0), noise=0.003, seed=0, drop=()):
     rng = np.random.default_rng(seed)
     h = rng.uniform(7.0, 10.0, n)
     x = rng.uniform(105.0, 130.0, n)
-    src = pk.make_table([{"sample": "src", "peak": i + 1, "label_h_raw": f"{i + 1}.hn",
+    src = pk.make_table([{"peaklist": "src", "peak": i + 1, "label_h_raw": f"{i + 1}.hn",
                           "label_x_raw": f"{i + 1}.n", "ppm_h": h[i], "ppm_x": x[i],
                           "nucleus_x": "15N"} for i in range(n)])  # fmt: skip
     keep = [i for i in range(n) if i + 1 not in drop]
@@ -35,7 +35,7 @@ def _lists(n=40, offset=(0.0, 0.0), noise=0.003, seed=0, drop=()):
     rows = []
     for p, i in enumerate(order, start=1):
         truth[f"{i + 1}.HN"] = p
-        rows.append({"sample": "tgt", "peak": p, "nucleus_x": "15N",
+        rows.append({"peaklist": "tgt", "peak": p, "nucleus_x": "15N",
                      "ppm_h": h[i] + offset[0] + rng.normal(scale=noise),
                      "ppm_x": x[i] + offset[1] + rng.normal(scale=5 * noise)})  # fmt: skip
     return src, pk.make_table(rows), truth
@@ -93,8 +93,8 @@ def test_spread_scale_and_errors():
     res = transfer_assignments(src, tgt, spread=0.01, spread_scale={"3.HN": 4.0})
     a = res.assignments.set_index("label")
     assert a.loc["3.HN", "spread"] == pytest.approx(0.04)
-    with pytest.raises(ValueError, match="one sample"):
-        transfer_assignments(src, pk.concat([tgt, tgt.assign(sample="other")]))
+    with pytest.raises(ValueError, match="one peak list"):
+        transfer_assignments(src, pk.concat([tgt, tgt.assign(peaklist="other")]))
     with pytest.raises(ValueError, match="auto"):
         transfer_assignments(src, tgt, spread="fit")
 
@@ -146,8 +146,8 @@ def test_sites_loosen_and_cap_nearby_transfers():
 
 def test_anchors_from_template_with_mapping_and_sites():
     seeds, _, _ = _lists(n=12)
-    t0 = map_residues(seeds, lambda r: r + 100).assign(sample="t0")  # the template numbered +100
-    t1 = t0.assign(sample="t1", ppm_h=t0["ppm_h"] + 0.1)
+    t0 = map_residues(seeds, lambda r: r + 100).assign(peaklist="t0")  # the template numbered +100
+    t1 = t0.assign(peaklist="t1", ppm_h=t0["ppm_h"] + 0.1)
     a = anchors_from_template(seeds, t0, t1, "end", mapping=lambda r: r - 100, sites=[6],
                               site_width=1, site_factor=5.0)  # fmt: skip
     a = a.set_index("label")
@@ -164,8 +164,8 @@ CNAD, NAD = DATA / "cnAD_ABD1", DATA / "nAD_ABD1"
 CAD_2009, MINI = DATA / "titrations/cAD_ABD1", DATA / "titrations/mnAD_ABD2"
 
 
-def _hand(path, sample):
-    h = io.read_xpk(path, sample)
+def _hand(path, peaklist):
+    h = io.read_xpk(path, peaklist)
     return h[h["resid"].notna() & ~h["label"].duplicated(keep=False)].reset_index(drop=True)
 
 

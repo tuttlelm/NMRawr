@@ -30,13 +30,13 @@ table = io.load_peaklists(sorted(glob.glob("peaklists/*.xpk")))   # or .list, .s
 # checked first; a list that fits better at another offset is refused with that offset,
 # e.g. "construct_b: 5 HN labels on Pro (...); offset -20 gives 0". Renumber it and apply again.
 seq = Sequence.read("protein.fasta", start=-2)
-table = peaks.renumber(table, offset=-20, samples=["construct_b"])
+table = peaks.renumber(table, offset=-20, peaklists=["construct_b"])
 table = apply_sequence(table, seq)
-csd = compare.csd_matrix(table)                 # assignment-free, every pair of samples
-csp = compare.csp_matrix(table)                 # assigned, every pair of samples
+csd = compare.csd_matrix(table)                 # assignment-free, every pair of lists
+csp = compare.csp_matrix(table)                 # assigned, every pair of lists
 plots.plot_score_matrix(csd.score, csd.missing).savefig("csd.pdf")
 
-ref, other = csd.samples[:2]
+ref, other = csd.peaklists[:2]
 per_residue = compare.assigned_csp(table, ref, [other])
 nearest = compare.peak_distances(table, ref, other, pairing=csd.pairings[(ref, other)])
 plots.plot_residue_bars(per_residue, nearest, other, csd.pairings[(ref, other)]).savefig("bars.pdf")

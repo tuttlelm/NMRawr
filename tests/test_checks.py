@@ -31,7 +31,7 @@ def table():
 
 def test_causes(table):
     found = checks.check_duplicate_labels(table).set_index("label")
-    assert set(found["sample"]) == {"odd"}
+    assert set(found["peaklist"]) == {"odd"}
     assert found.loc["5.HN", "cause"] == "trp_indole"
     assert found.loc["5.HN", "note"] == "peak 1 matches 5.HE1 in other lists; peak 0 matches 5.HN"
     assert found.loc["7.HN", "cause"] == "doubling"
