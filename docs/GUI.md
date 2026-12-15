@@ -116,12 +116,16 @@ from nmrtools' own rules:
   - all tracks as a sortable table (curvature, departure from progress, shift).
 - **Spectrum windows** (owner: any number, separate): each is a top-level window with its
   own datasets, contour settings per dataset, colours and zoom. A dataset can be in several
-  windows with different views. A window can also be split or docked into another, but
-  separate windows are the default. Selecting a flagged link centres the windows that show its
+  windows with different views. A window can also hold a grid of panels (in the owner's
+  screenshot of 14 Dec 2026: the whole spectrum and three zooms of a nine-temperature overlay
+  in a 2 x 2 grid), each with its own datasets, zoom and levels, and the crosshair readout in
+  the window's status line. Separate windows and panel grids can be mixed. Selecting a flagged link centres the windows that show its
   spectra on it (optional per window).
-- **Contour settings** per dataset per window: lowest level, climb, number of levels, positive
-  and negative on or off, line weight, colour. The same settings can be set for all datasets of
-  a window at once. Series colours: blue cold to red hot, neighbours contrasting, or set per
+- **Contour settings** per dataset per window, in a table with one row per dataset (as in the
+  owner's screenshot): shown, positive on and its colour and line weight, negative on and its
+  colour and line weight, lowest level, number of levels, climb; a slider for the selected
+  column, and buttons for automatic levels (from the noise), higher and lower. The same
+  settings can be set for all datasets of a window at once. Series colours: blue cold to red hot, neighbours contrasting, or set per
   dataset.
 
 ### Axes across windows (owner)
@@ -357,11 +361,36 @@ dependency), and NEF. The helper lists what a deposition still needs (authors, c
 spectrometer and software details), and checks the file with pynmrstar's validation before
 upload.
 
-**Name clash to settle first.** In the peak table, the column `sample` is the name of a peak
-list (`peaks.py`). A physical sample is a different thing. Proposal: rename that column to
-`list` (nmrtools is early enough that only its own code and tests use it), so that "sample"
-means the physical sample everywhere, as in NMR-STAR. The other option is to keep the column
-and call the physical sample something else.
+**Names: dataset, peak list, sample, conditions** (agreed with the owner, 14 Dec 2026). The
+word "sample" means different things in different places:
+- a **dataset** is a spectrum file (`fimH_WTMann_temp_3.nv`);
+- a **peak list** is a file too, with a descriptor the user gives;
+- to a user, the **sample** is the general label for the data ("FimH WT + mannose"), shared by
+  its datasets and lists;
+- NMR-STAR's **sample** is the full description (every component with its labelling and
+  concentration, the buffer, the solvent). NMR-STAR keeps temperature, pH and pressure apart,
+  in **sample conditions**, and each experiment names both.
+
+Proposal:
+- Each dataset and each peak list has its file and a display name (the file name until the
+  user gives a descriptor), and refers to a sample and a set of conditions.
+- A **sample** starts as just its label. The details NMR-STAR needs are filled in when wanted
+  (for a deposition, the writer lists what is missing), so labelling the data costs nothing.
+- **Conditions** are separate, as in NMR-STAR: the FimH WT + mannose temperature series is one
+  sample under nine conditions, with nine datasets and nine lists.
+- The peak table column now called `sample` holds the peak list's name, not a sample label
+  (they were the same in the notebooks, one list per sample, but not in a series). It becomes
+  `peaklist`, not `list` (a Python built-in name), matching `io.read_peaklist`. A table with
+  the old `sample` column is still accepted (renamed, with a deprecation warning), so existing
+  scripts keep running. A peak table can carry the sample label and conditions as extra columns
+  when they are known.
+
+Cost of the rename: about 200 uses in 16 source files and about 90 in the tests, including
+public names (`peaks.samples`, `peaks.sample_rows`, `peaks.sample_nucleus`, the `sample`
+argument of `io.read_peaklist`, `TrackResult.samples`, the `samples` argument of
+`track_series`); the notebook reference code (31 uses, not edited, so the regression tests map
+the name); the owner's analysis scripts (about 120 uses in 12 files), covered by the
+deprecation path. Cheapest now, before the GUI and the sample records are built on the name.
 
 ## Editing tracks
 
@@ -527,7 +556,8 @@ hxex, and `pytest-qt` goes into `dev` for tests. All the licences are compatible
 
 ## Order of work
 
-Proposal: no separate speed test; the first prototype checks the speed.
+Proposal: no separate speed test; the first prototype checks the speed. Before it, the peak
+table column `sample` is renamed to `peaklist` ("Names").
 
 1. **Prototype:** the start of the real viewer, in the package. Open datasets, separate
    spectrum windows, contour levels, crosshairs, the keys, a 3D plane stepped through. It logs
@@ -545,8 +575,7 @@ Proposal: no separate speed test; the first prototype checks the speed.
    peak tables, the peak inspector, and saving and opening sessions (library items 8-12).
    Useful alone; none of it needs the tracker.
 3. **Samples and conditions:** the model and sample records, the "Samples" panel, shift lists
-   per sample + conditions, the titration table (library items 13, 14 and 16). After the name
-   clash is settled.
+   per sample + conditions, the titration table (library items 13, 14 and 16).
 4. **Track review, read only:** run the tracker or load a result; tracks on the overlay,
    flagged list, track view, the "Track" panel and advanced settings.
 5. **Editing tracks:** library items 1-7, decisions, undo, recalculate, the tracker project
@@ -567,14 +596,11 @@ Test series: FimH temperature (clean, assigned at all 7 points) first, then ABD1
 
 1. **Start:** prototype first, without a separate speed test? And when to begin. It adds
    PySide6 and pyqtgraph (optional `gui` extra) and pytest-qt (`dev`).
-2. **Peak lists, peak tables, peak inspector:** are the proposals under those headings what
-   you want? In particular: saving an edited list under a new name by default, and what the
-   inspector should show.
-3. **Peak table column `sample`:** rename it to `list`, so "sample" means the physical sample
-   (as in NMR-STAR)? Or keep it and give the physical sample another name?
-4. **Samples and conditions:** are the fields in the model the ones you record, and is anything
-   missing (for example tube type, sample volume, date made)?
 
 Settled 14 Dec 2026 (owner): Option/Alt + left click for the red crosshair; the split between
 the "Track" panel and the advanced settings, to start with; the key map with "Set 1" as
-default, toolbar buttons, and scrolling as under "Mouse and keys".
+default, toolbar buttons, and scrolling as under "Mouse and keys"; the proposals for peak
+lists, peak tables, the peak inspector, and the sample and conditions fields, as a place to
+start; the names ("Samples and conditions", "Names"): sample as a label first with details
+filled later, conditions separate, and the peak table column `sample` renamed to `peaklist`,
+before the prototype.
