@@ -42,6 +42,11 @@ asked for, and one found finds the others moved with it. File > Open peak lists 
 Sparky, NMR-STAR and NEF lists (3D lists whole); the Peaks tab of the settings shows them in a
 window (cross or box marks, labels, which dimensions on x, y and z, the peaks in the planes
 shown), and Table opens a list's peaks, sortable and filtered, with the selection shared.
+Peaks are picked into the list ticked "edit" (or a new one): P picks the peak at the mouse,
+Pick view and Pick box every peak above a threshold; A adds one at the black crosshair. In
+selection mode (M) a click, a box or Ctrl selects peaks, Shift + drag moves them, R re-centres
+them, Del deletes them; labels and comments are edited in the table; Ctrl+Z undoes. Save...
+writes `.xpk` (a new file by default), keeping unchanged fields as read.
 
 ## Example
 

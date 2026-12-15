@@ -84,10 +84,12 @@ class EntryState:
 
 @dataclass
 class PeakListState:
-    """One peak list in one window: its index in `Session.peaklists` and how it is shown."""
+    """One peak list in one window: its index in `Session.peaklists`, how it is shown, and
+    whether it is the list the window edits."""
 
     peaklist: int
     view: PeakListView = field(default_factory=PeakListView)
+    edit: bool = False
 
 
 @dataclass

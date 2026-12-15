@@ -426,6 +426,56 @@ where their shifts are; it does not move them.
 Not yet (step A): attaching a list to a dataset, labels drawn with a halo for reading over
 contours, NMR-STAR and NEF lists with more than two dimensions.
 
+**Built (step B, 16 Dec 2026):** picking and editing (`nmrtools.gui.peak_edit`).
+- **The list edited:** one per window, ticked in the Peaks tab's "edit" column (kept in
+  sessions); picked and added peaks go there. With none ticked, a list "<dataset> picked" is
+  made, with the dataset's dimensions (direct first), and ticked (owner, 15 Dec 2026). The
+  dataset picked in, and whose heights are read, is the only one shown, else the one named
+  as the list, else the only one ticked "selected" in the Contours tab.
+- **Two ways to pick** (owner, 15 Dec 2026):
+  - one peak (P at the mouse, else at the black crosshair; Pick one): the nearest maximum
+    within 6 points, above 4 x noise, of the sign of the spectrum there, with its position,
+    height and widths (`picking.peak_at`). It is added even where the list has a peak: the
+    owner picks a well-shaped peak, often one already assigned, and drags the new peak onto
+    one too weak or overlapped to pick, so it carries a good shape there. At 2 x noise a
+    maximum of the noise was found almost anywhere, hence 4 x;
+  - a region (Pick view, Pick box: the box between the crosshairs): every maximum above the
+    threshold (10 x noise by default), positive, negative or both, with a 1H range left out
+    (the water line, typed as "4.6-4.9"). A maximum within a linewidth of a peak of the list is
+    skipped and counted ("2 skipped"), so picking again does not double the list. On FimH 283K:
+    220 peaks in 0.08 s, 152 of the 154 of the hand list among them.
+  - Picking is in 2D 1H-X spectra; 3D picking comes later (owner), and a list with a third
+    dimension takes no picks yet (it says so).
+- **Adding** (A): a peak at the black crosshair, with the spectrum's height there and no
+  widths; in a 3D list, at the middle of the planes shown.
+- **Selecting** (selection mode, M): a click selects the nearest peak within 8 pixels (Ctrl:
+  adds or removes it), a drag selects the peaks in a box (Ctrl: adds them), a click on nothing
+  clears. The middle button still places the red crosshair.
+- **Moving:** Shift + drag moves the selected peaks (owner: only with a key held, so none is
+  moved by accident), drawn moving while dragged. A moved peak keeps its widths (the shape it
+  was picked with) and takes the spectrum's height at its new place (owner, 15 Dec 2026).
+- **Re-centring** (R): the selected peaks to the nearest maximum within 4 points above 5 x
+  noise (`picking.recentre`), never two onto one: the peak nearest the maximum moves, the
+  others stay and the log says why, as does a peak with no maximum near (a placeholder is not
+  moved onto the noise). On the FimH 283K hand list: 140 of 154 moved (median 0.001 ppm), 11
+  left on a maximum another peak took, 3 with none near. 2D lists only for now.
+- **Deleting** (Del, Backspace), and **labels and comments** edited in the peak table
+  (double click or F2 on the cell).
+- **Undo** (Ctrl+Z, in a Spectra window or a table, or the Undo button): every change, the
+  latest first, whichever list it changed (200 kept).
+- **Saving** (Save... in the Peaks tab or under the main window's list): `.xpk`, by default a
+  new file beside the one read (`<name>_edited.xpk`); choosing an existing file asks, and a
+  copy of it is kept (`<name>.xpk.bak`, numbered when one exists). The list refers to the file
+  saved from then on. Lists changed since read or saved are marked * (main window, Peaks tab,
+  table title); closing one or quitting with changes asks first, and saving a session says
+  which lists have changes it does not hold.
+- Library: `PeakList.add`, `delete`, `update` (numbers kept; a new peak takes the next after
+  the highest), `to_table` (equal to the reader's table for every list under `nmrdata` tried),
+  `io.write_xpk_peaklist` (item 10).
+
+Not yet (step B): marking peaks fixed (so re-centring a whole list leaves them; the to-do in
+PLAN.md); 3D picking and re-centring; Sparky, NMR-STAR and NEF writing of edited lists.
+
 **Editing** (selection mode; each change can be undone):
 - pick in the zoomed region or the crosshair box (threshold in x noise), into a list;
 - add a peak at a crosshair; delete; move by dragging or re-centre on the nearest maximum;
@@ -691,7 +741,10 @@ None of this needs Qt. Each piece can be built and tested before the window.
    notebooks. `plot_track_overlay` already does most of this for 2D overlays.
 10. **`.xpk` round trip:** writing an edited list keeps each unchanged peak's fields as read
     (`read_xpk_file` keeps them; `write_xpk` writes `.B`, `.E`, `.J`, `.U` and flags with
-    defaults now).
+    defaults). Built 16 Dec 2026: `io.write_xpk_peaklist` writes a `PeakList` of any number of
+    dimensions, each field as read where its value is unchanged (in its original text) and
+    edited values new; every readable `.xpk` among the first 400 under `nmrdata` is written
+    back field for field as read.
 11. **Lists with more than two dimensions** kept whole (3D peak lists for strips and 3D
     peaks); `read_xpk` chooses two dimensions (`choose_dims`). Built 15 Dec 2026:
     `nmrtools.peaklists.PeakList` keeps every dimension (name, nucleus, frequency; per peak a

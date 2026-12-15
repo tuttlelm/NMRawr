@@ -18,6 +18,7 @@ import pandas as pd
 import pyqtgraph as pg
 from PySide6 import QtCore, QtGui, QtWidgets
 
+from nmrtools.gui.keys import ACTIONS
 from nmrtools.gui.peakview import COLOR_BY, LABELS, MARKS, PeakListView, paler
 from nmrtools.peaklists import PeakList
 
@@ -59,6 +60,7 @@ class PeakItem(pg.GraphicsObject):
         self.text: list[str] = []
         self.selected = np.zeros(0, bool)
         self.group = np.zeros(0, int)
+        self.offset = (np.zeros(0), np.zeros(0))
         self.tinted = np.zeros(0, bool)  # drawn in a paler tint of the group's colour
         self.colors: list[str] = ["#000000"]
         self.mark = "cross"
@@ -73,10 +75,21 @@ class PeakItem(pg.GraphicsObject):
         self.x, self.y = np.asarray(x, float), np.asarray(y, float)
         self.wx, self.wy = np.asarray(wx, float), np.asarray(wy, float)
         self.text, self.selected = text, np.asarray(selected, bool)
+        self.offset = (np.zeros(len(self.x)), np.zeros(len(self.x)))
         self.group = np.zeros(len(self.x), int) if group is None else np.asarray(group, int)
         self.tinted = np.zeros(len(self.x), bool) if tinted is None \
             else np.asarray(tinted, bool)  # fmt: skip
         self.prepareGeometryChange()
+        self.update()
+
+    def set_offset(self, mask: np.ndarray | None, dx: float, dy: float) -> None:
+        """Draw the peaks in ``mask`` moved by (``dx``, ``dy``) ppm (a drag in progress);
+        None or zero: where they are."""
+        n = len(self.x)
+        ox, oy = np.zeros(n), np.zeros(n)
+        if mask is not None and len(mask) == n:
+            ox[mask], oy[mask] = dx, dy
+        self.offset = (ox, oy)
         self.update()
 
     def set_style(self, colors: list[str], mark: str, size: int) -> None:
@@ -99,7 +112,8 @@ class PeakItem(pg.GraphicsObject):
             return
         t = painter.transform()
         sx, sy, dx, dy = t.m11(), t.m22(), t.dx(), t.dy()
-        px, py = sx * self.x + dx, sy * self.y + dy
+        ox, oy = self.offset if len(self.offset[0]) == len(self.x) else (0.0, 0.0)
+        px, py = sx * (self.x + ox) + dx, sy * (self.y + oy) + dy
         view = self.boundingRect()
         xs = sorted((sx * view.left() + dx, sx * view.right() + dx))
         ys = sorted((sy * view.top() + dy, sy * view.bottom() + dy))
@@ -155,12 +169,13 @@ def dim_text(pl: PeakList, dim: int) -> str:
 
 class PeaksTab(QtWidgets.QWidget):
     """The Peaks tab of a Spectra window's settings: one row per peak list shown in the window,
-    with what its peaks are coloured by and each group's box and colour (as + and - for
-    contours), mark, size, labels, which of its dimensions go on x, y and z, and how many
-    planes off-plane peaks reach."""
+    with whether it is the list edited (picked and added peaks go there), what its peaks are
+    coloured by and each group's box and colour (as + and - for contours), mark, size, labels,
+    which of its dimensions go on x, y and z, and how many planes off-plane peaks reach; above
+    them, picking and editing (docs/GUI.md, "Peak lists", step B)."""
 
-    COLUMNS = ("shown", "list", "peaks", "colour by", "groups", "mark", "size", "labels",
-               "x", "y", "z", "planes ±")
+    COLUMNS = ("shown", "edit", "list", "peaks", "colour by", "groups", "mark", "size",
+               "labels", "x", "y", "z", "planes ±")
 
     @classmethod
     def col(cls, name: str) -> int:
@@ -178,12 +193,64 @@ class PeaksTab(QtWidgets.QWidget):
         self.add_menu.aboutToShow.connect(self._fill_add_menu)
         self.add_button.setMenu(self.add_menu)
         buttons.addWidget(self.add_button)
-        for text, slot in (("Remove", self._remove), ("Table", self._table)):
+        for text, slot in (("Remove", self._remove), ("Table", self._table),
+                           ("Save...", self._save)):  # fmt: skip
             b = QtWidgets.QPushButton(text)
             b.clicked.connect(slot)
             buttons.addWidget(b)
         buttons.addStretch(1)
         lay.addLayout(buttons)
+
+        ed = window.editor
+        pick = QtWidgets.QHBoxLayout()
+        self.pick_buttons = {}
+        for text, tip, slot in (
+            ("Pick view", "pick every maximum above the threshold in the view",
+             lambda: ed.pick_region(box=False)),
+            ("Pick box", "pick every maximum above the threshold between the crosshairs",
+             lambda: ed.pick_region(box=True)),
+        ):  # fmt: skip
+            b = QtWidgets.QPushButton(text)
+            b.setToolTip(tip)
+            b.clicked.connect(slot)
+            pick.addWidget(b)
+            self.pick_buttons[text] = b
+        pick.addWidget(QtWidgets.QLabel("threshold"))
+        self.threshold = QtWidgets.QDoubleSpinBox()
+        self.threshold.setRange(1.0, 1000.0)
+        self.threshold.setDecimals(1)
+        self.threshold.setSuffix(" × noise")
+        self.threshold.setValue(ed.pick.threshold)
+        self.threshold.valueChanged.connect(lambda v: setattr(ed.pick, "threshold", float(v)))
+        pick.addWidget(self.threshold)
+        self.sign = QtWidgets.QComboBox()
+        self.sign.addItems(["positive", "negative", "both"])
+        self.sign.setCurrentText(ed.pick.sign)
+        self.sign.currentTextChanged.connect(lambda s: setattr(ed.pick, "sign", s))
+        pick.addWidget(self.sign)
+        pick.addWidget(QtWidgets.QLabel("leave out 1H"))
+        self.exclude = QtWidgets.QLineEdit()
+        self.exclude.setPlaceholderText("e.g. 4.6-4.9")
+        self.exclude.setToolTip("a 1H range not picked (the water line), in ppm: low-high; "
+                                "empty: none")  # fmt: skip
+        self.exclude.setMaximumWidth(110)
+        self.exclude.editingFinished.connect(self._set_exclude)
+        pick.addWidget(self.exclude)
+        pick.addStretch(1)
+        lay.addLayout(pick)
+
+        edit = QtWidgets.QHBoxLayout()
+        for name, text in (("pick_peak", "Pick one"), ("add_peak", "Add at crosshair"),
+                           ("delete_peaks", "Delete"), ("recentre_peaks", "Re-centre"),
+                           ("undo", "Undo")):  # fmt: skip
+            b = QtWidgets.QPushButton(text)
+            b.clicked.connect(lambda checked=False, n=name: window.do(n))
+            self.pick_buttons[name] = b
+            edit.addWidget(b)
+        edit.addWidget(QtWidgets.QLabel("selection mode (M): click, box or Ctrl to select; "
+                                        "Shift + drag moves"))  # fmt: skip
+        edit.addStretch(1)
+        lay.addLayout(edit)
         self._group_boxes: list[dict[str, QtWidgets.QCheckBox]] = []
         self.grid = QtWidgets.QTableWidget(0, len(self.COLUMNS))
         self.grid.setHorizontalHeaderLabels(list(self.COLUMNS))
@@ -214,6 +281,48 @@ class PeaksTab(QtWidgets.QWidget):
         for pl in self.window_.hub.open_peaklists(paths, self):
             self.window_.add_peaklist(pl)
 
+    def _set_exclude(self) -> None:
+        text = self.exclude.text().strip()
+        ed = self.window_.editor
+        if not text:
+            ed.pick.exclude_h = None
+            return
+        try:
+            lo, hi = (float(v) for v in text.replace(" ", "").split("-", 1))
+        except ValueError:
+            self.exclude.setStyleSheet("QLineEdit { color: #b00000; }")
+            self.window_.statusBar().showMessage("leave out 1H: low-high in ppm, e.g. 4.6-4.9",
+                                                 5000)  # fmt: skip
+            return
+        self.exclude.setStyleSheet("")
+        ed.pick.exclude_h = (min(lo, hi), max(lo, hi))
+
+    def show_tips(self) -> None:
+        """The keys of each button, in its tooltip."""
+        keymap = self.window_.hub.keymap
+        for name, b in self.pick_buttons.items():
+            if name in ACTIONS:
+                keys = ", ".join(keymap.get(name, ()))
+                b.setToolTip(f"{ACTIONS[name]} ({keys})" if keys else ACTIONS[name])
+
+    def show_target(self) -> None:
+        """Tick the list edited (its row's box), untick the others."""
+        target = self.window_.editor.target
+        for row, e in enumerate(self.window_.peak_entries):
+            box = self.grid.cellWidget(row, self.col("edit"))
+            if box is not None:
+                box.blockSignals(True)
+                box.setChecked(e.peaklist is target)
+                box.blockSignals(False)
+
+    def _set_target(self, e: PeakEntry, on: bool) -> None:
+        self.window_.editor.set_target(e.peaklist if on else None)
+
+    def _save(self) -> None:
+        e = self.current() or self.window_.editor.target_entry()
+        if e is not None:
+            save_dialog(self, self.window_.hub, e.peaklist)
+
     def current(self):
         row = self.grid.currentRow()
         entries = self.window_.peak_entries
@@ -233,6 +342,14 @@ class PeaksTab(QtWidgets.QWidget):
 
     def rebuild(self) -> None:
         w = self.window_
+        # the old cell widgets are deleted by Qt later; hidden now, so none is drawn under the
+        # new ones meanwhile
+        for r in range(self.grid.rowCount()):
+            for c in range(self.grid.columnCount()):
+                cell = self.grid.cellWidget(r, c)
+                if cell is not None:
+                    cell.hide()
+        self.grid.clearContents()
         self.grid.setRowCount(len(w.peak_entries))
         self._group_boxes = []
         for row, e in enumerate(w.peak_entries):
@@ -241,9 +358,18 @@ class PeaksTab(QtWidgets.QWidget):
             box.setChecked(v.shown)
             box.toggled.connect(lambda on, e=e: self._set(e, "shown", on))
             self.grid.setCellWidget(row, self.col("shown"), box)
-            item = QtWidgets.QTableWidgetItem(pl.name)
+            target = QtWidgets.QCheckBox()
+            target.setChecked(pl is w.editor.target)
+            target.setToolTip("the list edited: picked and added peaks go here (one per window; "
+                              "none: a new list for the dataset picked)")  # fmt: skip
+            target.toggled.connect(lambda on, e=e: self._set_target(e, on))
+            self.grid.setCellWidget(row, self.col("edit"), target)
+            name = pl.name + (" *" if w.hub.is_modified(pl) else "")
+            item = QtWidgets.QTableWidgetItem(name)
             item.setFlags(item.flags() & ~QtCore.Qt.ItemFlag.ItemIsEditable)
-            item.setToolTip(f"{pl.describe()}\n{pl.path}")
+            item.setToolTip(f"{pl.describe()}\n{pl.path or 'not saved yet'}"
+                            + ("\n* changed since read or saved" if w.hub.is_modified(pl)
+                               else ""))  # fmt: skip
             self.grid.setItem(row, self.col("list"), item)
             by = QtWidgets.QComboBox()
             by.addItems(COLOR_BY)
@@ -378,6 +504,9 @@ class PeaksTab(QtWidgets.QWidget):
         w = self.window_
         hidden = []
         for row, e in enumerate(w.peak_entries):
+            name = self.grid.item(row, self.col("list"))
+            if name is not None:
+                name.setText(e.peaklist.name + (" *" if w.hub.is_modified(e.peaklist) else ""))
             item = self.grid.item(row, self.col("peaks"))
             if item is None:
                 continue
@@ -414,17 +543,50 @@ class PeaksTab(QtWidgets.QWidget):
             self.rebuild()
 
 
+def save_dialog(parent: QtWidgets.QWidget, hub: Hub, pl: PeakList) -> str | None:
+    """Ask where to save ``pl`` (as ``.xpk``): by default a new file beside the one read,
+    ``<name>_edited.xpk``; choosing the file it was read from asks first, and a copy of the old
+    one is kept. Returns the path saved, or None."""
+    from pathlib import Path
+
+    if pl.path:
+        old = Path(pl.path)
+        start = old.with_name(f"{old.stem}_edited.xpk")
+    else:
+        start = Path(f"{pl.name.replace(' ', '_')}.xpk")
+    chosen, _ = QtWidgets.QFileDialog.getSaveFileName(
+        parent, f"Save {pl.name}", str(start), "NMRViewJ peak lists (*.xpk)")  # fmt: skip
+    if not chosen:
+        return None
+    target = Path(chosen).with_suffix(".xpk")
+    if target.exists():
+        answer = QtWidgets.QMessageBox.question(
+            parent, "Save peak list",
+            f"{target} exists. Overwrite it? A copy is kept as {target.name}.bak.",
+            QtWidgets.QMessageBox.StandardButton.Ok | QtWidgets.QMessageBox.StandardButton.Cancel)
+        if answer != QtWidgets.QMessageBox.StandardButton.Ok:
+            return None
+    try:
+        return str(hub.save_peaklist(pl, target))
+    except OSError as exc:
+        QtWidgets.QMessageBox.warning(parent, "Save peak list", f"{target}\n\n{exc}")
+        return None
+
+
 PEAKLIST_FILTER = ("Peak lists (*.xpk *.list *.str *.nef);;NMRViewJ (*.xpk);;Sparky (*.list);;"
                    "NMR-STAR (*.str);;NEF (*.nef);;All files (*)")  # fmt: skip
 
 
 class PeakTableModel(QtCore.QAbstractTableModel):
     """The peaks of one list: number, per dimension its label, shift and width, then
-    intensity, volume and comment. Sorting uses the values, not their text."""
+    intensity, volume and comment. Sorting uses the values, not their text. Labels and comments
+    can be edited in place (through ``hub``, so they can be undone)."""
 
-    def __init__(self, pl: PeakList) -> None:
+    EDITABLE = ("label_", "comment")
+
+    def __init__(self, pl: PeakList, hub: Hub | None = None) -> None:
         super().__init__()
-        self.pl = pl
+        self.pl, self.hub = pl, hub
         self.columns: list[tuple[str, str]] = [("peak", "peak")]
         for i, d in enumerate(pl.dims):
             for part in ("label", "ppm", "width"):
@@ -467,18 +629,44 @@ class PeakTableModel(QtCore.QAbstractTableModel):
     def peak_number(self, row: int) -> int:
         return int(self.pl.peaks["peak"].iat[row])
 
+    def flags(self, index):
+        f = super().flags(index)
+        if index.isValid() and self.hub is not None \
+                and self.columns[index.column()][0].startswith(self.EDITABLE):  # fmt: skip
+            f |= QtCore.Qt.ItemFlag.ItemIsEditable
+        return f
+
+    def setData(self, index, value, role=QtCore.Qt.ItemDataRole.EditRole) -> bool:  # noqa: N802
+        if role != QtCore.Qt.ItemDataRole.EditRole or not index.isValid() or self.hub is None:
+            return False
+        col, title = self.columns[index.column()]
+        if not col.startswith(self.EDITABLE):
+            return False
+        n, text = self.peak_number(index.row()), str(value).strip()
+        if self.pl.peaks[col].iat[index.row()] == text:
+            return False
+        self.hub.edit(self.pl, f"peak {n}: {title} {text!r}",
+                      lambda: self.pl.update(n, **{col: text}))  # fmt: skip
+        return True
+
+    def reload(self) -> None:
+        """After the list changed: everything again."""
+        self.beginResetModel()
+        self.endResetModel()
+
 
 class PeakTableWindow(QtWidgets.QMainWindow):
     """All peaks of one list, in a window of its own (owner, 15 Dec 2026): sortable and
     filtered by text; selecting rows selects those peaks in every Spectra window, and a
-    double click centres the windows showing the list on the peak."""
+    double click centres the windows showing the list on the peak. Labels and comments can be
+    edited in place (double click or F2 on the cell); Ctrl+Z undoes."""
 
     def __init__(self, hub: Hub, pl: PeakList) -> None:
         super().__init__()
         self.hub, self.pl = hub, pl
         self.setWindowTitle(f"Peaks: {pl.name}")
         self.resize(760, 480)
-        self.model = PeakTableModel(pl)
+        self.model = PeakTableModel(pl, hub)
         self.proxy = QtCore.QSortFilterProxyModel(self)
         self.proxy.setSourceModel(self.model)
         self.proxy.setSortRole(QtCore.Qt.ItemDataRole.UserRole)
@@ -491,6 +679,8 @@ class PeakTableWindow(QtWidgets.QMainWindow):
         self.view.setSelectionBehavior(QtWidgets.QAbstractItemView.SelectionBehavior.SelectRows)
         self.view.verticalHeader().hide()
         self.view.doubleClicked.connect(self._centre)
+        undo = QtGui.QShortcut(QtGui.QKeySequence.StandardKey.Undo, self)
+        undo.activated.connect(self.hub.undo)
         self.view.selectionModel().selectionChanged.connect(self._selected)
         self.filter = QtWidgets.QLineEdit()
         self.filter.setPlaceholderText("filter: any text in a row (a label, a number...)")
@@ -512,6 +702,15 @@ class PeakTableWindow(QtWidgets.QMainWindow):
         self.view.resizeColumnsToContents()
         self._syncing = False
         hub.peaks_selected.connect(self.show_selection)
+        hub.peaklist_edited.connect(self._edited)
+        self._show_count()
+        self.show_selection()
+
+    def _edited(self, pl: PeakList) -> None:
+        if pl is not self.pl:
+            return
+        self.model.reload()
+        self.setWindowTitle(f"Peaks: {pl.name}" + (" *" if self.hub.is_modified(pl) else ""))
         self._show_count()
         self.show_selection()
 

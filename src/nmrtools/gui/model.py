@@ -294,6 +294,21 @@ class DatasetView:
         values = ndimage.map_coordinates(data, coords, order=1)
         return float(values[np.argmax(np.abs(values))])
 
+    def value_at_point(self, dataset: Dataset, x_ppm: float, y_ppm: float,
+                       z_ppm: float | None = None) -> float:  # fmt: skip
+        """The value at one point (bilinear between points; NaN outside): at ``z_ppm`` along
+        the plane axis of a 3D (the first plane shown when None)."""
+        data = dataset.spectrum.data
+        coords = np.zeros((data.ndim, 1))
+        coords[self.x] = float(self.x_axis(dataset).index(x_ppm))
+        coords[self.y] = float(self.y_axis(dataset).index(y_ppm))
+        if self.plane_axis is not None:
+            ax = self.plane_axis_obj(dataset)
+            coords[self.plane_axis] = self.planes[0] if z_ppm is None else float(ax.index(z_ppm))
+        if any(not 0 <= coords[i, 0] <= data.shape[i] - 1 for i in range(data.ndim)):
+            return float("nan")
+        return float(ndimage.map_coordinates(data, coords, order=1)[0])
+
 
 AUTO_LEVEL = 5.0  # the automatic level, x the dataset's noise
 AUTO_CLIMB = 1.2  # Auto contours' climb, when it reaches the top in MAX_LINES

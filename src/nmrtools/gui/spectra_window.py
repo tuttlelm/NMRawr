@@ -13,14 +13,18 @@ from __future__ import annotations
 import copy
 import logging
 import re
+import shutil
 import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
+from pathlib import Path
 
 import numpy as np
+import pandas as pd
 import pyqtgraph as pg
 from PySide6 import QtCore, QtGui, QtWidgets
 
+from nmrtools import io
 from nmrtools.gui import icons
 from nmrtools.gui.contours import (
     EMPTY,
@@ -49,6 +53,7 @@ from nmrtools.gui.model import (
     power_of_ten,
     readout_text,
 )
+from nmrtools.gui.peak_edit import PeakEditor
 from nmrtools.gui.peaks import PeakEntry, PeakItem, PeaksTab, PeakTableWindow, peak_text
 from nmrtools.gui.peakview import (
     LIST_COLORS,
@@ -59,7 +64,7 @@ from nmrtools.gui.peakview import (
 )
 from nmrtools.gui.session import DatasetRef, EntryState, PeakListState, Session, WindowState
 from nmrtools.gui.timing import RedrawLog
-from nmrtools.peaklists import PeakList
+from nmrtools.peaklists import ListDim, PeakList
 from nmrtools.plots import PALETTES, palette_colors
 
 log = logging.getLogger(__name__)
@@ -82,14 +87,19 @@ PAN_STEP = 0.1  # of the view, per key press or wheel notch
 
 class Hub(QtCore.QObject):
     """What the windows share: the workspace (datasets, peak lists, crosshairs), the contour
-    cache, the key map, the windows and peak tables open, and the peaks selected (a set of
-    peak numbers per list name)."""
+    cache, the key map, the windows and peak tables open, the peaks selected (a set of peak
+    numbers per list name), and peak-list edits: each made through `edit`, so it can be undone
+    (`undo`, the latest first, whichever list it changed), and each list changed since it was
+    read or saved marked (`modified`)."""
 
     crosshairs_changed = QtCore.Signal()
     keymap_changed = QtCore.Signal()
     windows_changed = QtCore.Signal()
     peaklists_changed = QtCore.Signal()
     peaks_selected = QtCore.Signal()
+    peaklist_edited = QtCore.Signal(object)  # the PeakList changed
+
+    UNDO_DEPTH = 200
 
     def __init__(self, workspace: Workspace | None = None, keys: str = "Set 1") -> None:
         super().__init__()
@@ -100,6 +110,8 @@ class Hub(QtCore.QObject):
         self.windows: list[SpectraWindow] = []
         self.tables: list[PeakTableWindow] = []
         self.selection: dict[str, set[int]] = {}
+        self.undo_stack: list[tuple[PeakList, pd.DataFrame, str]] = []
+        self.modified: set[int] = set()  # ids of the peak lists changed since read or saved
         self._count = 0
 
     def set_keys(self, name: str) -> None:
@@ -145,6 +157,75 @@ class Hub(QtCore.QObject):
         self.peaklists_changed.emit()
         return out
 
+    # ---------------------------------------------------------------- peak-list edits
+
+    def edit(self, pl: PeakList, what: str, change: Callable[[], object]) -> object:
+        """Make a change to ``pl`` (``change`` edits it in place) that can be undone; ``what``
+        says what it was (for the log and Undo). Returns what ``change`` returns."""
+        before = pl.peaks.copy()
+        result = change()
+        if pl.peaks.equals(before):
+            return result
+        self.undo_stack.append((pl, before, what))
+        del self.undo_stack[:-self.UNDO_DEPTH]
+        self.modified.add(id(pl))
+        known = set(pl.peaks["peak"].dropna().astype(int))
+        if pl.name in self.selection:  # peaks deleted are no longer selected
+            self.selection[pl.name] &= known
+            if not self.selection[pl.name]:
+                del self.selection[pl.name]
+        log.info("%s: %s", pl.name, what)
+        self.peaklist_edited.emit(pl)
+        return result
+
+    def undo(self) -> str | None:
+        """Undo the latest peak-list edit; returns what it was (None: nothing to undo)."""
+        if not self.undo_stack:
+            return None
+        pl, before, what = self.undo_stack.pop()
+        pl.peaks = before
+        pl.refresh_table()
+        self.modified.add(id(pl))
+        log.info("%s: undone: %s", pl.name, what)
+        self.peaklist_edited.emit(pl)
+        return f"{pl.name}: {what}"
+
+    def is_modified(self, pl: PeakList) -> bool:
+        return id(pl) in self.modified
+
+    def save_peaklist(self, pl: PeakList, path: str | Path) -> Path:
+        """Write ``pl`` as ``.xpk`` to ``path``; the list refers to that file from then on.
+        Overwriting a file keeps a copy of it first (``<name>.xpk.bak``, numbered when one
+        exists)."""
+        path = Path(path)
+        if path.suffix.lower() != ".xpk":
+            path = path.with_suffix(".xpk")
+        if path.exists():
+            backup = path.with_name(path.name + ".bak")
+            n = 1
+            while backup.exists():
+                n += 1
+                backup = path.with_name(f"{path.name}.bak{n}")
+            shutil.copy2(path, backup)
+            log.info("%s: kept a copy as %s", path.name, backup.name)
+        io.write_xpk_peaklist(pl, path)
+        pl.path = str(path)
+        self.modified.discard(id(pl))
+        self.peaklists_changed.emit()
+        self.peaklist_edited.emit(pl)
+        return path
+
+    def new_peaklist(self, dataset: Dataset) -> PeakList:
+        """An empty list for peaks picked in ``dataset``, named "<dataset> picked", with the
+        dataset's dimensions (the direct one first, as ``.xpk`` lists them)."""
+        axes = dataset.spectrum.axes
+        dims = tuple(ListDim(ax.label, ax.nucleus, ax.sf, ax.sw) for ax in reversed(axes))
+        pl = PeakList(f"{dataset.name} picked", dims, pd.DataFrame())
+        self.workspace.add_peaklist(pl)
+        self.modified.add(id(pl))
+        self.peaklists_changed.emit()
+        return pl
+
     def close_peaklist(self, pl: PeakList) -> None:
         """Take ``pl`` out of every window, close its table and forget it."""
         for w in self.windows:
@@ -154,6 +235,13 @@ class Hub(QtCore.QObject):
         self.selection.pop(pl.name, None)
         self.workspace.close_peaklist(pl)
         self.peaklists_changed.emit()
+
+    def set_selection(self, selection: dict[str, set[int]]) -> None:
+        """Replace the whole selection (peak numbers per list name)."""
+        selection = {k: {int(n) for n in v} for k, v in selection.items() if v}
+        if selection != self.selection:
+            self.selection = selection
+            self.peaks_selected.emit()
 
     def select_peaks(self, pl: PeakList, numbers) -> None:
         """Select the peaks ``numbers`` of ``pl`` (replacing its selection) in every window and
@@ -321,7 +409,16 @@ class SpectrumViewBox(pg.ViewBox):
         super().__init__(invertX=True, invertY=True, enableMenu=False)
         self._window = window
         self._drag_color: str | None = None
+        self._drag_peaks: str | None = None  # "box" or "move", in selection mode
+        self._drag_start: QtCore.QPointF | None = None
         self._notches = {"levels": 0, "planes": 0}
+        self.band = QtWidgets.QGraphicsRectItem()
+        pen = QtGui.QPen(QtGui.QColor("#404040"), 1, QtCore.Qt.PenStyle.DashLine)
+        pen.setCosmetic(True)
+        self.band.setPen(pen)
+        self.band.setZValue(1100)
+        self.band.hide()
+        self.addItem(self.band, ignoreBounds=True)
 
     def _color(self, button, modifiers) -> str | None:
         if button == QtCore.Qt.MouseButton.MiddleButton:
@@ -331,23 +428,66 @@ class SpectrumViewBox(pg.ViewBox):
             return "red" if alt else "black"
         return None
 
+    def _select_mode_left(self, ev) -> bool:
+        return self._window.mode == "select" and ev.button() == QtCore.Qt.MouseButton.LeftButton
+
     def mouseClickEvent(self, ev) -> None:  # noqa: N802
+        """Cursor mode: crosshairs. Selection mode: a left click selects the nearest peak
+        (Ctrl: adds or removes it); the middle button still places the red crosshair."""
+        if self._select_mode_left(ev):
+            ev.accept()
+            p = self.mapSceneToView(ev.scenePos())
+            ctrl = bool(ev.modifiers() & QtCore.Qt.KeyboardModifier.ControlModifier)
+            self._window.editor.select_at(p.x(), p.y(), toggle=ctrl)
+            return
         color = self._color(ev.button(), ev.modifiers())
-        if color is None or self._window.mode != "cursor":
+        if color is None or (self._window.mode != "cursor"
+                             and ev.button() != QtCore.Qt.MouseButton.MiddleButton):  # fmt: skip
             ev.ignore()
             return
         ev.accept()
         self._window.place_crosshair(color, self.mapSceneToView(ev.scenePos()))
 
     def mouseDragEvent(self, ev, axis=None) -> None:  # noqa: N802
+        """Cursor mode: drag a crosshair. Selection mode: a box selects the peaks in it (Ctrl:
+        adds them); Shift + drag moves the selected peaks."""
         if ev.isStart():
             self._drag_color = self._color(ev.button(), ev.modifiers())
+            self._drag_peaks = None
+            if self._select_mode_left(ev):
+                shift = ev.modifiers() & QtCore.Qt.KeyboardModifier.ShiftModifier
+                self._drag_peaks = "move" if shift else "box"
+                self._drag_start = self.mapSceneToView(ev.buttonDownScenePos())
         ev.accept()
-        if self._drag_color is None or self._window.mode != "cursor":
+        if self._drag_peaks is not None:
+            self._drag_in_selection_mode(ev)
+            return
+        if self._drag_color is None or (self._window.mode != "cursor"
+                                        and ev.button() != QtCore.Qt.MouseButton.MiddleButton):
             return
         self._window.place_crosshair(self._drag_color, self.mapSceneToView(ev.scenePos()))
         if ev.isFinish():
             self._drag_color = None
+
+    def _drag_in_selection_mode(self, ev) -> None:
+        w, start = self._window, self._drag_start
+        here = self.mapSceneToView(ev.scenePos())
+        dx, dy = here.x() - start.x(), here.y() - start.y()
+        if self._drag_peaks == "move":
+            w.preview_move(dx, dy)
+            if ev.isFinish():
+                w.preview_move(0.0, 0.0)
+                self._drag_peaks = None
+                w.editor.move_selected(dx, dy)
+            return
+        rect = QtCore.QRectF(start, here).normalized()
+        self.band.setRect(rect)
+        self.band.show()
+        if ev.isFinish():
+            self.band.hide()
+            self._drag_peaks = None
+            add = bool(ev.modifiers() & QtCore.Qt.KeyboardModifier.ControlModifier)
+            w.editor.select_box(start.x(), here.x(), start.y(), here.y(), add=add)
 
     def _whole_notches(self, what: str, delta: int) -> int:
         """Whole wheel notches (120 each) turned for ``what``, keeping the rest for the next
@@ -521,6 +661,8 @@ class SpectraWindow(QtWidgets.QMainWindow):
         self.view_tab = ViewTab(self)
         self.tabs = QtWidgets.QTabWidget()
         self.peak_entries: list[PeakEntry] = []
+        self.editor = PeakEditor(self)
+        self.mouse: QtCore.QPointF | None = None  # the mouse in ppm, while over the spectrum
         self.peaks_tab = PeaksTab(self)
         self.tabs.addTab(self.table, "Contours")
         self.tabs.addTab(self.view_tab, "View")
@@ -565,6 +707,8 @@ class SpectraWindow(QtWidgets.QMainWindow):
 
         hub.crosshairs_changed.connect(self.update_crosshairs)
         hub.peaks_selected.connect(lambda: self.update_peaks())
+        hub.peaklist_edited.connect(self._peaklist_edited)
+        self.plot.scene().sigMouseMoved.connect(self._mouse_moved)
         hub.keymap_changed.connect(self._update_tooltips)
         self.vb.sigRangeChanged.connect(lambda *_: self.view_tab.show_ranges())
         self._update_tooltips()
@@ -628,6 +772,8 @@ class SpectraWindow(QtWidgets.QMainWindow):
         for name, act in self.actions_.items():
             keys = ", ".join(self.hub.keymap.get(name, ()))
             act.setToolTip(f"{ACTIONS[name]} ({keys})" if keys else ACTIONS[name])
+        if hasattr(self, "peaks_tab"):
+            self.peaks_tab.show_tips()
 
     def handle_key(self, ev: QtGui.QKeyEvent) -> bool:
         if ev.key() == QtCore.Qt.Key.Key_Escape and self._queue:
@@ -687,6 +833,29 @@ class SpectraWindow(QtWidgets.QMainWindow):
             self.table.refresh()
         elif action == "mode":
             self.set_mode("select" if self.mode == "cursor" else "cursor")
+        elif action == "pick_peak":
+            at = self.mouse
+            if at is None:
+                x, y = self.crosshair("black")
+                if x is None or y is None:
+                    self.statusBar().showMessage("point at a peak, or place the black "
+                                                 "crosshair", 4000)  # fmt: skip
+                    return
+                at = QtCore.QPointF(x, y)
+            self.editor.pick_one(at.x(), at.y())
+        elif action == "add_peak":
+            x, y = self.crosshair("black")
+            if x is None or y is None:
+                self.statusBar().showMessage("place the black crosshair first", 4000)
+                return
+            self.editor.add_at(x, y)
+        elif action == "delete_peaks":
+            self.editor.delete_selected()
+        elif action == "recentre_peaks":
+            self.editor.recentre_selected()
+        elif action == "undo":
+            what = self.hub.undo()
+            self.statusBar().showMessage(f"undone: {what}" if what else "nothing to undo", 4000)
 
     def set_mode(self, mode: str) -> None:
         self.mode = mode
@@ -1215,6 +1384,8 @@ class SpectraWindow(QtWidgets.QMainWindow):
         for e in [e for e in self.peak_entries if e.peaklist is pl]:
             self.vb.removeItem(e.item)
             self.peak_entries.remove(e)
+        if self.editor.target is pl:
+            self.editor.target = None
         self.peaks_tab.rebuild()
 
     def set_peak_dims(self, e: PeakEntry, dims: tuple[int, int, int | None]) -> None:
@@ -1231,6 +1402,22 @@ class SpectraWindow(QtWidgets.QMainWindow):
         if ref is None:
             return (self.axes.z_range if self.axes is not None else None), 0.0
         return ref.view.z_ppm(ref.dataset), abs(ref.view.plane_axis_obj(ref.dataset).ppm_per_point)
+
+    def preview_move(self, dx: float, dy: float) -> None:
+        """Draw the selected peaks moved by (``dx``, ``dy``) ppm while they are dragged."""
+        for e in self.peak_entries:
+            chosen = self.hub.selection.get(e.peaklist.name, set())
+            mask = np.isin(e.numbers, list(chosen)) if chosen else None
+            e.item.set_offset(mask, dx, dy)
+
+    def _peaklist_edited(self, pl: PeakList) -> None:
+        entries = [e for e in self.peak_entries if e.peaklist is pl]
+        if entries:
+            self.update_peaks(entries)
+
+    def _mouse_moved(self, scene_pos) -> None:
+        inside = self.vb.sceneBoundingRect().contains(scene_pos)
+        self.mouse = self.vb.mapSceneToView(scene_pos) if inside else None
 
     def update_peaks(self, entries: list[PeakEntry] | None = None) -> None:
         """Bring the drawn peaks up to date with the window's axes, planes, the lists' display
@@ -1316,7 +1503,8 @@ class SpectraWindow(QtWidgets.QMainWindow):
             settings_tab=self.tabs.tabText(self.tabs.currentIndex()),
             entries=[EntryState(index[id(e.dataset)], e.dims, copy.deepcopy(e.settings))
                      for e in self.entries],  # fmt: skip
-            peaklists=[PeakListState(list_index[id(e.peaklist)], copy.deepcopy(e.view))
+            peaklists=[PeakListState(list_index[id(e.peaklist)], copy.deepcopy(e.view),
+                                     e.peaklist is self.editor.target)
                        for e in self.peak_entries
                        if list_index is not None and id(e.peaklist) in list_index],  # fmt: skip
         )
@@ -1362,6 +1550,8 @@ class SpectraWindow(QtWidgets.QMainWindow):
             pl = peaklists[ps.peaklist] if ps.peaklist < len(peaklists) else None
             if pl is not None:
                 self.add_peaklist(pl, copy.deepcopy(ps.view))
+                if ps.edit is True:
+                    self.editor.set_target(pl)
         if st.view is not None and self.entries:
             self.vb.setRange(xRange=st.view[0], yRange=st.view[1], padding=0)
         else:

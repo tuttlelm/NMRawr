@@ -35,6 +35,11 @@ ACTIONS: dict[str, str] = {
     "levels_up": "contour levels up (towards the peak tops)",
     "levels_down": "contour levels down (into the noise)",
     "mode": "switch between cursor and selection mode",
+    "pick_peak": "pick the peak nearest the mouse (else the black crosshair)",
+    "add_peak": "add a peak at the black crosshair",
+    "delete_peaks": "delete the selected peaks",
+    "recentre_peaks": "re-centre the selected peaks on their maxima",
+    "undo": "undo the last peak edit",
 }
 
 PLANE_ACTIONS = frozenset({"plane_next", "plane_prev", "plane_next_10", "plane_prev_10"})
@@ -49,6 +54,11 @@ _COMMON: dict[str, tuple[str, ...]] = {
     "levels_up": ("Ctrl+Up",),
     "levels_down": ("Ctrl+Down",),
     "mode": ("M",),
+    "pick_peak": ("P",),
+    "add_peak": ("A",),
+    "delete_peaks": ("Del", "Backspace"),
+    "recentre_peaks": ("R",),
+    "undo": ("Ctrl+Z",),
     "plane_next_10": ("Shift+PgUp",),
     "plane_prev_10": ("Shift+PgDown",),
 }

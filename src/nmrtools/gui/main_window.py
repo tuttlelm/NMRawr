@@ -13,7 +13,7 @@ from PySide6 import QtCore, QtGui, QtWidgets
 from nmrtools.gui import session as sessions
 from nmrtools.gui.keys import KEY_SETS, describe
 from nmrtools.gui.model import Dataset
-from nmrtools.gui.peaks import PEAKLIST_FILTER
+from nmrtools.gui.peaks import PEAKLIST_FILTER, save_dialog
 from nmrtools.gui.session import DatasetRef, Session
 from nmrtools.gui.spectra_window import Hub, SpectraWindow
 
@@ -98,7 +98,8 @@ class MainWindow(QtWidgets.QMainWindow):
         list_buttons = QtWidgets.QHBoxLayout()
         for text, slot in (("Open...", self.open_peaklists_dialog),
                            ("Add to window", self.add_lists_to_window),
-                           ("Table", self.show_tables), ("Close", self.close_peaklists)):
+                           ("Table", self.show_tables), ("Save...", self.save_peaklists),
+                           ("Close", self.close_peaklists)):
             b = QtWidgets.QPushButton(text)
             b.clicked.connect(slot)
             list_buttons.addWidget(b)
@@ -123,6 +124,7 @@ class MainWindow(QtWidgets.QMainWindow):
         self._make_menus()
         hub.windows_changed.connect(self._list_windows)
         hub.peaklists_changed.connect(self._list_peaklists)
+        hub.peaklist_edited.connect(lambda pl: self._list_peaklists())
 
     def _make_menus(self) -> None:
         m = self.menuBar().addMenu("&File")
@@ -215,7 +217,9 @@ class MainWindow(QtWidgets.QMainWindow):
         self.peaklists.clear()
         for pl in self.hub.workspace.peaklists:
             dims = " x ".join(f"{d.name} ({d.nucleus or '?'})" for d in pl.dims)
-            item = QtWidgets.QTreeWidgetItem([pl.name, dims, str(len(pl.peaks)), pl.path])
+            name = pl.name + (" *" if self.hub.is_modified(pl) else "")
+            item = QtWidgets.QTreeWidgetItem([name, dims, str(len(pl.peaks)),
+                                              pl.path or "not saved yet"])  # fmt: skip
             item.setData(0, QtCore.Qt.ItemDataRole.UserRole, pl.name)
             if pl.table is None:
                 item.setToolTip(0, "no 1H and heteronucleus pair: shown, but not for the "
@@ -254,9 +258,28 @@ class MainWindow(QtWidgets.QMainWindow):
         for pl in self.selected_lists():
             self.hub.show_table(pl)
 
+    def save_peaklists(self) -> None:
+        """Save each list selected (as ``.xpk``, by default under a new name)."""
+        chosen = self.selected_lists()
+        if not chosen:
+            self.statusBar().showMessage("select peak lists first", 3000)
+        for pl in chosen:
+            save_dialog(self, self.hub, pl)
+
     def close_peaklists(self) -> None:
         for pl in self.selected_lists():
+            if self.hub.is_modified(pl) and not self._discard([pl], "Close"):
+                continue
             self.hub.close_peaklist(pl)
+
+    def _discard(self, lists, verb: str) -> bool:
+        """Whether to go on and lose the unsaved changes of ``lists`` (asks)."""
+        names = ", ".join(pl.name for pl in lists)
+        answer = QtWidgets.QMessageBox.question(
+            self, verb, f"Unsaved changes in: {names}. {verb} anyway and lose them?",
+            QtWidgets.QMessageBox.StandardButton.Discard
+            | QtWidgets.QMessageBox.StandardButton.Cancel)  # fmt: skip
+        return answer == QtWidgets.QMessageBox.StandardButton.Discard
 
     # ------------------------------------------------------------------ sessions
 
@@ -269,8 +292,16 @@ class MainWindow(QtWidgets.QMainWindow):
         try:
             session = self.hub.session()
         except ValueError as exc:
-            QtWidgets.QMessageBox.warning(self, "Save session", str(exc))
+            QtWidgets.QMessageBox.warning(self, "Save session", f"{exc}\n\nSave them first "
+                                          "(Peak lists, Save...).")  # fmt: skip
             return None
+        shown = {id(e.peaklist) for w in self.hub.windows for e in w.peak_entries}
+        unsaved = [pl.name for pl in self.hub.workspace.peaklists
+                   if id(pl) in shown and self.hub.is_modified(pl)]  # fmt: skip
+        if unsaved:
+            self.statusBar().showMessage(
+                "the session refers to the lists' files as last saved; unsaved changes in "
+                + ", ".join(unsaved), 8000)  # fmt: skip
         path = self.session_path
         if ask or path is None:
             start = str(path) if path else ""
@@ -411,11 +442,18 @@ class MainWindow(QtWidgets.QMainWindow):
                     "(away from you: out of the noise), Shift + scroll pans, Ctrl + scroll "
                     "zooms, Alt/Option + scroll steps planes. The Settings button shows the "
                     "contour and view settings (axes, ranges, planes or a stack of "
-                    "them).")  # fmt: skip
+                    "them) and the peak lists. Selection mode (M): click, box or Ctrl to "
+                    "select peaks, Shift + drag to move them; P picks a peak, A adds one at "
+                    "the black crosshair, R re-centres, Del deletes, Ctrl+Z undoes.")  # fmt: skip
         box.setDetailedText(text)
         box.exec()
 
     def closeEvent(self, ev) -> None:  # noqa: N802
+        unsaved = [pl for pl in self.hub.workspace.peaklists if self.hub.is_modified(pl)
+                   and len(pl.peaks)]  # fmt: skip
+        if unsaved and not self._discard(unsaved, "Quit"):
+            ev.ignore()
+            return
         for w in list(self.hub.windows) + list(self.hub.tables):
             w.close()
         self.log_pane.detach()
