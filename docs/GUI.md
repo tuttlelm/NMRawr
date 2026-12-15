@@ -12,7 +12,7 @@ The first use is the tracker's review: you see a series overlaid, see the tracks
 through the links the tracker doubts, fix them by clicking, re-run the tracker with the fixes
 held, and write `.xpk` lists. The viewer under it must also serve the owner's usual way of
 looking at data (owner):
-- any number of separate spectrum windows, each with its own datasets (the same dataset can be
+- any number of separate Spectra windows, each with its own datasets (the same dataset can be
   in several windows) and its own view;
 - 3D data as projections, chosen planes, or strips driven by a peak list.
 
@@ -92,7 +92,7 @@ from nmrtools' own rules:
 ## Windows
 
 ```
- Main window                                   Spectrum windows (any number, separate)
+ Main window                                   Spectra windows (any number, separate)
 +--------------------------------------------+  +-----------------------------+
 | Datasets      | Flagged links              |  | FimH series, whole          |
 |  283K.nv      |  0.12  74.HN   308K  path  |  |  overlay of 7, tracks       |
@@ -114,7 +114,7 @@ from nmrtools' own rules:
     two small plots, shift against progress and height against progress (a wrong link usually
     shows as a kink);
   - all tracks as a sortable table (curvature, departure from progress, shift).
-- **Spectrum windows** (owner: any number, separate): each is a top-level window with its
+- **Spectra windows** (owner: any number, separate): each is a top-level window with its
   own datasets, contour settings per dataset, colours and zoom. A dataset can be in several
   windows with different views. A window can also hold a grid of panels (in the owner's
   screenshot of 14 Dec 2026: the whole spectrum and three zooms of a nine-temperature overlay
@@ -174,14 +174,14 @@ so they zoom and pan together. Crosshair positions are shared through the nuclei
 be typed, per nucleus (for example 1H 6.0-10.5 ppm, 15N 100-135 ppm), as well as set by zoom
 and pan. Ranges belong to one window (linked axes, above, are the way to share them).
 
-Each spectrum window has one settings panel with tabs (owner, 14 Dec 2026): Contours first,
+Each Spectra window has one settings panel with tabs (owner, 14 Dec 2026): Contours first,
 then view, plot, peaks and others as they are built. The tabs come with the view
 tab (viewer step 2, built 14 Dec 2026); the toolbar button "Settings" shows and hides the
 panel.
 - **plot:** settings for figure export: fonts and their sizes, padding, axis line widths and
   the like.
 - **analysis** is not a tab (owner, 15 Dec 2026): it is a flyout panel at the right of each
-  spectrum window, one per window, working on that window's datasets and lists; it can be
+  Spectra window, one per window, working on that window's datasets and lists; it can be
   moved, floated as its own window and docked again. Its contents (how the window works with
   titration and other series data) are to be settled; the peak inspector and the series
   table are candidates.
@@ -198,7 +198,7 @@ model for the **view tab**:
 
 ### 3D views (owner)
 
-A spectrum window shows a 2D view of each of its datasets. For a 3D dataset the view is one
+A Spectra window shows a 2D view of each of its datasets. For a 3D dataset the view is one
 of:
 - **a plane:** the dimension across the plane is chosen, and the plane is stepped through
   (keys or slider, position shown in ppm). Contours are computed per plane on demand and kept.
@@ -234,7 +234,7 @@ Names in the window (key layouts, modes, menus) do not refer to other programs (
 - **Two modes:** cursor mode, where clicks place crosshairs, and selection
   mode, where left click acts on peaks (select, re-link a track to a peak, open a peak's
   menu). A key and a toolbar button switch between them.
-- **Keys in a spectrum window:**
+- **Keys in a Spectra window:**
 
   | key | action |
   |---|---|
@@ -253,7 +253,7 @@ Names in the window (key layouts, modes, menus) do not refer to other programs (
     "Set 1" (above: up / down step planes in a 3D plane view) and "Set 2" (arrow keys always
     pan; Page Up / Page Down step planes). Set 1 is the default; the owner's muscle memory is
     the reason, and the owner is the main user.
-  - **Buttons** on each spectrum window's toolbar do the same: zoom in and out, full, expand to
+  - **Buttons** on each Spectra window's toolbar do the same: zoom in and out, full, expand to
     the crosshair box, previous and next plane, contour levels up and down.
   - **Mouse and trackpad:** scrolling moves the lowest contour level into or out of the noise
     (away from you: up, out of the noise), one level step per wheel notch; Shift + scroll (two
@@ -312,7 +312,7 @@ last opened or saved) and Save session as; a session file given on the command l
 a session. Module `nmrtools.gui.session` (no Qt).
 
 - **What it keeps:** the datasets by file (each read once on opening, however many windows
-  show it), and per spectrum window its title, place and size on the screen, axes (nuclei, z
+  show it), and per Spectra window its title, place and size on the screen, axes (nuclei, z
   range, linked boxes), shown ranges, the window's power of ten for levels, palette, cursor or
   selection mode, the crosshair positions of unlinked axes, whether the settings panel is open
   and which tab, and per dataset its dimension choices and contour settings (shown, selected,
@@ -330,7 +330,7 @@ a session. Module `nmrtools.gui.session` (no Qt).
   finds the others moved the same way (the folders that differ between its old and new path
   replaced in theirs). Datasets left out are named in the status bar and the log; their
   windows open with the rest.
-- Opening a session closes the spectrum windows open (after asking). Datasets made in memory
+- Opening a session closes the Spectra windows open (after asking). Datasets made in memory
   (not read from a file) cannot go in a session, and saving says so.
 - A window off every screen (a session from another display) is put on the main screen at
   its saved size.
@@ -447,9 +447,9 @@ Proposal (14 Dec 2026).
   comment, flags (fold, ridge, placeholder, fixed), and for tracker output the track, source
   and confidence;
 - sortable, filterable (text, label range, flags), and label and comment editable in place;
-- selection is shared with the spectrum windows: selecting rows marks those peaks, and
+- selection is shared with the Spectra windows: selecting rows marks those peaks, and
   double-clicking one centres the windows showing that list on it; selecting a peak in a
-  spectrum window (selection mode) selects its row;
+  Spectra window (selection mode) selects its row;
 - copy rows to the clipboard (tab separated, for a spreadsheet), and save the table as CSV.
 
 **Series table:** for a series or several lists, one row per label and a column per list
@@ -755,7 +755,7 @@ No separate speed test; the first prototype checks the speed (owner, 14 Dec 2026
 the peak table column `sample` was renamed to `peaklist` ("Names").
 
 1. **Prototype:** the start of the real viewer, in the package. Open datasets, separate
-   spectrum windows, contour levels, crosshairs, the keys, a 3D plane stepped through. It logs
+   Spectra windows, contour levels, crosshairs, the keys, a 3D plane stepped through. It logs
    redraw times while panning, zooming and stepping. Tested on the FimH overlay (7 spectra)
    and a 3D here, and by the owner on macOS, Windows and a remote desktop (only the Linux
    workstation can be tested here). If drawing is too slow somewhere, there are fixes within
@@ -767,7 +767,7 @@ the peak table column `sample` was renamed to `peaklist` ("Names").
 
    **Status (14 Dec 2026).** Built in `nmrtools.gui`, as described in its module notes:
    - open datasets (each read once);
-   - separate spectrum windows, with series colours;
+   - separate Spectra windows, with series colours;
    - per-dataset contour settings in a table (the Contours tab of the settings panel, which
      the toolbar's Settings button shows and hides);
    - two crosshairs, placed and dragged with the mouse and shared by nucleus, with a status
@@ -820,7 +820,7 @@ the peak table column `sample` was renamed to `peaklist` ("Names").
    | contour levels one step down (cached) | 72 ms | 1.7 ms |
    | plane step, first visit / again | | 16 ms / 1.4 ms |
 
-   On the owner's display, moving the mouse between the terminal and the spectrum window redrew
+   On the owner's display, moving the mouse between the terminal and the Spectra window redrew
    the whole overlay each time (38 ms): the view passed the window's activation to pyqtgraph's
    graphics widgets, which repaint everything on it (reproduced offscreen by switching the
    active window). The view no longer passes it on, so switching windows does not repaint the
@@ -839,7 +839,7 @@ the peak table column `sample` was renamed to `peaklist` ("Names").
    in series, and contourpy's own threaded algorithm gained 10 %. Lines are therefore cached per
    level. To do: the owner's runs of `--bench` and of the window on macOS, Windows and a remote
    desktop; a real display here (the numbers above are offscreen).
-2. **Viewer:** the rest of it: open datasets, separate spectrum windows, linked axes, ranges
+2. **Viewer:** the rest of it: open datasets, separate Spectra windows, linked axes, ranges
    per nucleus, contour controls, crosshairs with the readout window, cursor and selection
    modes, the keys above, figure export, 3D planes, projections, stacks and strips, peak lists (read, show, edit, write),
    peak tables, the peak inspector, and saving and opening sessions (built; "Sessions")

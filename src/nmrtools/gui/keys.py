@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Keys of the spectrum windows, without Qt (docs/GUI.md, "Mouse and keys").
+"""Keys of the Spectra windows, without Qt (docs/GUI.md, "Mouse and keys").
 
 A key map binds each action to keys, written as Qt writes key sequences (``"Ctrl+Up"``,
 ``"Shift+PgDown"``, ``"Num+8"`` for the numeric keypad). Two layouts come with it: "Set 1"

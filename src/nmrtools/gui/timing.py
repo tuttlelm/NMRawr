@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Redraw times of the spectrum windows, without Qt.
+"""Redraw times of the Spectra windows, without Qt.
 
 The prototype's job is to show whether drawing is fast enough to pan live on each machine
 (docs/GUI.md, "Order of work"). Each repaint of a window is recorded with what caused it (pan,

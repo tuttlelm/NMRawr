@@ -22,7 +22,7 @@ from nmrtools.gui.peakview import COLOR_BY, LABELS, MARKS, PeakListView, paler
 from nmrtools.peaklists import PeakList
 
 if TYPE_CHECKING:
-    from nmrtools.gui.spectrum_window import Hub, SpectrumWindow
+    from nmrtools.gui.spectra_window import Hub, SpectraWindow
 
 log = logging.getLogger(__name__)
 
@@ -166,7 +166,7 @@ class PeaksTab(QtWidgets.QWidget):
     def col(cls, name: str) -> int:
         return cls.COLUMNS.index(name)
 
-    def __init__(self, window: SpectrumWindow) -> None:
+    def __init__(self, window: SpectraWindow) -> None:
         super().__init__()
         self.window_ = window
         lay = QtWidgets.QVBoxLayout(self)

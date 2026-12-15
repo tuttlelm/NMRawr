@@ -153,7 +153,7 @@ def _3d_list(tmp_path, hub):
 
 
 def test_window_shows_a_3d_list_by_plane(qtbot, qt_env, tmp_path):
-    from nmrtools.gui.spectrum_window import Hub
+    from nmrtools.gui.spectra_window import Hub
     from tests.test_gui_model import three_d
 
     hub = Hub()
@@ -209,7 +209,7 @@ def test_window_shows_a_3d_list_by_plane(qtbot, qt_env, tmp_path):
 
 def test_colour_by_groups(qtbot, qt_env, tmp_path):
     from nmrtools.gui.peakview import peak_groups
-    from nmrtools.gui.spectrum_window import Hub
+    from nmrtools.gui.spectra_window import Hub
     from tests.test_gui_model import hsqc
     from tests.test_io import XPK
 
@@ -251,7 +251,7 @@ def test_colour_by_groups(qtbot, qt_env, tmp_path):
 
 
 def test_centre_on_peak_and_selection(qtbot, qt_env, tmp_path):
-    from nmrtools.gui.spectrum_window import Hub
+    from nmrtools.gui.spectra_window import Hub
     from tests.test_gui_model import three_d
 
     hub = Hub()
@@ -281,7 +281,7 @@ def test_centre_on_peak_and_selection(qtbot, qt_env, tmp_path):
 
 
 def test_peaks_tab_dimensions_and_removal(qtbot, qt_env, tmp_path):
-    from nmrtools.gui.spectrum_window import Hub
+    from nmrtools.gui.spectra_window import Hub
     from tests.test_gui_model import hsqc
 
     hub = Hub()
@@ -314,7 +314,7 @@ def test_peaks_tab_dimensions_and_removal(qtbot, qt_env, tmp_path):
 def test_list_colours(qtbot, qt_env, tmp_path):
     from nmrtools.gui.model import Dataset
     from nmrtools.gui.peakview import LIST_COLORS
-    from nmrtools.gui.spectrum_window import Hub
+    from nmrtools.gui.spectra_window import Hub
     from tests.test_gui_model import hsqc
     from tests.test_io import XPK
 
@@ -339,7 +339,7 @@ def test_list_colours(qtbot, qt_env, tmp_path):
 def test_peak_table_window(qtbot, qt_env, tmp_path):
     from PySide6 import QtCore
 
-    from nmrtools.gui.spectrum_window import Hub
+    from nmrtools.gui.spectra_window import Hub
     from tests.test_gui_model import three_d
 
     hub = Hub()
@@ -383,7 +383,7 @@ def test_main_window_peak_lists_and_sessions(qtbot, qt_env, tmp_path, monkeypatc
 
     from nmrtools.gui import session as sessions
     from nmrtools.gui.main_window import MainWindow
-    from nmrtools.gui.spectrum_window import Hub
+    from nmrtools.gui.spectra_window import Hub
     from tests.test_gui_model import three_d
 
     monkeypatch.setattr("nmrtools.gui.model.io.read_spectrum", lambda path: three_d())

@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Contour lines for the spectrum windows, without Qt.
+"""Contour lines for the Spectra windows, without Qt.
 
 Lines are computed with contourpy (the levels a plane needs in one call) as one array of points
 per coordinate, with NaN between separate lines, so that a window draws each dataset as one path

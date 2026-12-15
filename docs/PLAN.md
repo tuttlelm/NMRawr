@@ -115,7 +115,7 @@ in the middle of a series and come back.
    can set a zoom area (in this or another panel). Rendering must stay fast with 8+ overlaid
    spectra at 40-60 levels each (whole-spectrum matplotlib overlay of 7 spectra: about 0.8 s,
    too slow for live panning); toolkit: PySide6 + pyqtgraph (owner, Dec 2026).
-   Design, decisions and open questions: `docs/GUI.md` (separate spectrum windows, 3D planes,
+   Design, decisions and open questions: `docs/GUI.md` (separate Spectra windows, 3D planes,
    projections and strips, peak lists and tables, a peak inspector, sessions, and samples with
    their conditions and shift lists, towards an NMR-STAR writer for BMRB deposition).
    Status (Dec 2026): the prototype is in `nmrtools.gui` (`nmrtools-gui`; GUI.md, "Order of

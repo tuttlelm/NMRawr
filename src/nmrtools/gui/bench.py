@@ -22,14 +22,14 @@ import numpy as np
 import pyqtgraph as pg
 from PySide6 import QtCore, QtWidgets
 
-from nmrtools.gui.spectrum_window import Hub, SpectrumWindow
+from nmrtools.gui.spectra_window import Hub, SpectraWindow
 
 log = logging.getLogger(__name__)
 
 SIZE = (1000, 750)
 
 
-def _timed(window: SpectrumWindow, step: Callable[[], None], n: int, cause: str) -> np.ndarray:
+def _timed(window: SpectraWindow, step: Callable[[], None], n: int, cause: str) -> np.ndarray:
     """Times (ms) of ``n`` rounds of ``step`` followed by an immediate repaint of the plot (the
     viewport: a QGraphicsView draws its scene there, not on itself)."""
     app = QtWidgets.QApplication.instance()
@@ -46,7 +46,7 @@ def _timed(window: SpectrumWindow, step: Callable[[], None], n: int, cause: str)
     return np.asarray(out)
 
 
-def bench_window(window: SpectrumWindow, n: int = 20) -> list[tuple[str, np.ndarray]]:
+def bench_window(window: SpectraWindow, n: int = 20) -> list[tuple[str, np.ndarray]]:
     """Time the standard steps on one window; returns (step, times in ms)."""
     vb = window.vb
     results = []

@@ -17,7 +17,7 @@ from PySide6 import QtCore, QtGui, QtWidgets  # noqa: E402
 from nmrtools.gui.bench import bench_window  # noqa: E402
 from nmrtools.gui.main_window import MainWindow  # noqa: E402
 from nmrtools.gui.model import Dataset  # noqa: E402
-from nmrtools.gui.spectrum_window import Hub, SpectrumWindow  # noqa: E402
+from nmrtools.gui.spectra_window import Hub, SpectraWindow  # noqa: E402
 from tests.test_gui_model import N, hsqc, three_d  # noqa: E402
 
 Qt = QtCore.Qt
@@ -31,7 +31,7 @@ def hub():
     return Hub()
 
 
-def _window(qtbot, hub, *spectra) -> SpectrumWindow:
+def _window(qtbot, hub, *spectra) -> SpectraWindow:
     datasets = [hub.workspace.add(Dataset.from_spectrum(s)) for s in spectra]
     w = hub.new_window(datasets)
     qtbot.addWidget(w)
@@ -432,7 +432,7 @@ def test_a_dataset_without_the_window_nuclei_is_not_shown(qtbot, hub):
 
 
 def test_contours_in_the_background_with_progress_stop_and_a_cap(qtbot, hub, monkeypatch):
-    from nmrtools.gui import spectrum_window as swm
+    from nmrtools.gui import spectra_window as swm
 
     monkeypatch.setattr(swm, "INLINE_MS", 0)  # one plane at once, the rest in the background
     monkeypatch.setattr(swm, "TICK_MS", 0)  # one plane per slice

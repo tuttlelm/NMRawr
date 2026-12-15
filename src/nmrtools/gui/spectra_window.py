@@ -97,7 +97,7 @@ class Hub(QtCore.QObject):
         self.cache = ContourCache()
         self.keys = keys
         self.keymap = dict(KEY_SETS[keys])
-        self.windows: list[SpectrumWindow] = []
+        self.windows: list[SpectraWindow] = []
         self.tables: list[PeakTableWindow] = []
         self.selection: dict[str, set[int]] = {}
         self._count = 0
@@ -111,9 +111,9 @@ class Hub(QtCore.QObject):
         self.workspace.crosshairs.place(color, shifts)
         self.crosshairs_changed.emit()
 
-    def new_window(self, datasets: list[Dataset] = ()) -> SpectrumWindow:
+    def new_window(self, datasets: list[Dataset] = ()) -> SpectraWindow:
         self._count += 1
-        w = SpectrumWindow(self, self._count)
+        w = SpectraWindow(self, self._count)
         if datasets:
             w.level_exponent = level_exponent(datasets)
         for d in datasets:
@@ -123,7 +123,7 @@ class Hub(QtCore.QObject):
         self.windows_changed.emit()
         return w
 
-    def forget(self, window: SpectrumWindow) -> None:
+    def forget(self, window: SpectraWindow) -> None:
         if window in self.windows:
             self.windows.remove(window)
             self.windows_changed.emit()
@@ -210,7 +210,7 @@ class Hub(QtCore.QObject):
             peaklists=[DatasetRef(pl.name, pl.path) for pl in lists],
         )
 
-    def restore(self, session: Session) -> list[SpectrumWindow]:
+    def restore(self, session: Session) -> list[SpectraWindow]:
         """Open the windows of ``session``: its datasets read (or taken from those open), each
         window as saved. Datasets whose files are missing (``path`` None) or cannot be read
         are left out, and said so."""
@@ -256,7 +256,7 @@ class Hub(QtCore.QObject):
             else:
                 self._count += 1
                 number, name = self._count, st.title.strip()
-            w = SpectrumWindow(self, number, name)
+            w = SpectraWindow(self, number, name)
             self.windows.append(w)
             w.apply_state(st, datasets, lists)
             opened.append(w)
@@ -317,7 +317,7 @@ class SpectrumViewBox(pg.ViewBox):
     Shift + scroll pans, Ctrl + scroll zooms about the mouse and Alt (Option) + scroll steps
     planes."""
 
-    def __init__(self, window: SpectrumWindow) -> None:
+    def __init__(self, window: SpectraWindow) -> None:
         super().__init__(invertX=True, invertY=True, enableMenu=False)
         self._window = window
         self._drag_color: str | None = None
@@ -399,7 +399,7 @@ class TimedPlotWidget(pg.PlotWidget):
 
     painted = QtCore.Signal(float)
 
-    def __init__(self, window: SpectrumWindow, view_box: SpectrumViewBox) -> None:
+    def __init__(self, window: SpectraWindow, view_box: SpectrumViewBox) -> None:
         super().__init__(viewBox=view_box)
         self._window = window
         self.setFocusPolicy(QtCore.Qt.FocusPolicy.StrongFocus)
@@ -468,7 +468,7 @@ def _tint(color: str, amount: float = 0.55) -> str:
     return QtGui.QColor(r, g, b).name()
 
 
-class SpectrumWindow(QtWidgets.QMainWindow):
+class SpectraWindow(QtWidgets.QMainWindow):
     """A Spectra window: a separate top-level window with its own datasets, contour settings
     and view. It is "Spectra N" (``number``) until renamed (``name``)."""
 
@@ -1460,7 +1460,7 @@ class ContourTable(QtWidgets.QWidget):
     def col(cls, name: str) -> int:
         return cls.COLUMNS.index(name)
 
-    def __init__(self, window: SpectrumWindow) -> None:
+    def __init__(self, window: SpectraWindow) -> None:
         super().__init__()
         self.window_ = window
         self.grid = QtWidgets.QTableWidget(0, len(self.COLUMNS))
@@ -1688,7 +1688,7 @@ class ViewTab(QtWidgets.QWidget):
     QUICK = ("full", "first half", "last half")
     QUICK_Z = ("first plane", "centre plane", "last plane")
 
-    def __init__(self, window: SpectrumWindow) -> None:
+    def __init__(self, window: SpectraWindow) -> None:
         super().__init__()
         self.window_ = window
         grid = QtWidgets.QGridLayout()
@@ -1919,7 +1919,7 @@ class Overview(QtWidgets.QWidget):
     """The whole spectrum (x and y) with the part shown marked; a click or drag centres the
     view there."""
 
-    def __init__(self, window: SpectrumWindow) -> None:
+    def __init__(self, window: SpectraWindow) -> None:
         super().__init__()
         self.window_ = window
         self.setMinimumSize(160, 110)
@@ -1977,7 +1977,7 @@ class ZBar(QtWidgets.QWidget):
     """The z axis of the 3D data (ppm right to left), a tick per plane of the 3D the window
     steps by, and the planes shown; a click or drag moves them there."""
 
-    def __init__(self, window: SpectrumWindow) -> None:
+    def __init__(self, window: SpectraWindow) -> None:
         super().__init__()
         self.window_ = window
         self.setFixedHeight(22)

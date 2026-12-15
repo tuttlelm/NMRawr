@@ -15,7 +15,7 @@ from nmrtools.gui.keys import KEY_SETS, describe
 from nmrtools.gui.model import Dataset
 from nmrtools.gui.peaks import PEAKLIST_FILTER
 from nmrtools.gui.session import DatasetRef, Session
-from nmrtools.gui.spectrum_window import Hub, SpectrumWindow
+from nmrtools.gui.spectra_window import Hub, SpectraWindow
 
 log = logging.getLogger(__name__)
 
@@ -181,7 +181,7 @@ class MainWindow(QtWidgets.QMainWindow):
         names = [i.data(0, QtCore.Qt.ItemDataRole.UserRole) for i in self.datasets.selectedItems()]
         return [self.hub.workspace.by_name(n) for n in names]
 
-    def new_window(self) -> SpectrumWindow | None:
+    def new_window(self) -> SpectraWindow | None:
         chosen = self.selected()
         if not chosen:
             self.statusBar().showMessage("select datasets first", 3000)
@@ -229,7 +229,7 @@ class MainWindow(QtWidgets.QMainWindow):
                  for i in self.peaklists.selectedItems()]  # fmt: skip
         return [self.hub.workspace.peaklist(n) for n in names]
 
-    def choose_window(self, title: str) -> SpectrumWindow | None:
+    def choose_window(self, title: str) -> SpectraWindow | None:
         """The only Spectra window, or one chosen from those open; None if none is."""
         if len(self.hub.windows) == 1:
             return self.hub.windows[0]
@@ -296,8 +296,8 @@ class MainWindow(QtWidgets.QMainWindow):
         if path:
             self.open_session(path)
 
-    def open_session(self, path: str | Path) -> list[SpectrumWindow]:
-        """Open the session in ``path``, closing the spectrum windows open now (after asking).
+    def open_session(self, path: str | Path) -> list[SpectraWindow]:
+        """Open the session in ``path``, closing the Spectra windows open now (after asking).
         Datasets whose files are not found can be located; one located moves the others the
         same way where they are found there."""
         path = Path(path)
@@ -379,7 +379,7 @@ class MainWindow(QtWidgets.QMainWindow):
         menu.addAction("Rename...", lambda: self.rename_window(w))
         menu.exec(self.windows.mapToGlobal(pos))
 
-    def rename_window(self, window: SpectrumWindow | None = None) -> None:
+    def rename_window(self, window: SpectraWindow | None = None) -> None:
         """Ask for a new name for ``window`` (default: the one selected in the list, or the
         only one open)."""
         if window is None:

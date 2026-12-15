@@ -27,7 +27,7 @@ uv pip install --python .venv/bin/python -e ".[gui]"
 .venv/bin/nmrtools-gui work.nmrsession                     # reopen a saved session
 ```
 
-The spectra given open overlaid in one spectrum window. In a spectrum window: left click
+The spectra given open overlaid in one Spectra window. In a Spectra window: left click
 places the black crosshair, middle click (or Alt/Option + left click) the red one, and holding
 the button drags it; scrolling moves the lowest contour level (away from you: up, out of the
 noise), Shift + scroll pans, Ctrl + scroll zooms about the mouse, Alt (Option) + scroll steps

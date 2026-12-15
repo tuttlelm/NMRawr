@@ -13,7 +13,7 @@ from PySide6 import QtWidgets
 from nmrtools.gui.icons import main_icon
 from nmrtools.gui.main_window import MainWindow
 from nmrtools.gui.session import SUFFIX
-from nmrtools.gui.spectrum_window import Hub
+from nmrtools.gui.spectra_window import Hub
 
 log = logging.getLogger(__name__)
 
