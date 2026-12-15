@@ -552,7 +552,7 @@ def test_contours_panel_comes_back_after_closing(qtbot, hub):
     w = _window(qtbot, hub, hsqc())
     dock = w.settings_dock
     assert dock.isVisible()
-    assert [w.tabs.tabText(i) for i in range(w.tabs.count())] == ["Contours", "View"]
+    assert [w.tabs.tabText(i) for i in range(w.tabs.count())] == ["Contours", "View", "Peaks"]
     dock.close()
     assert not dock.isVisible()
     show = next(a for a in w.toolbar.actions() if a.text() == "Settings")

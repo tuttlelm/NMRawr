@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""The main window of the viewer: the datasets open, the spectrum windows, sessions, the key
-layout and the log (docs/GUI.md, "Windows", "Sessions"). Tracker review panels come later
-(step 4)."""
+"""The main window of the viewer: the datasets and peak lists open, the Spectra windows,
+sessions, the key layout and the log (docs/GUI.md, "Windows", "Sessions", "Peak lists").
+Tracker review panels come later (step 4)."""
 
 from __future__ import annotations
 
@@ -13,6 +13,7 @@ from PySide6 import QtCore, QtGui, QtWidgets
 from nmrtools.gui import session as sessions
 from nmrtools.gui.keys import KEY_SETS, describe
 from nmrtools.gui.model import Dataset
+from nmrtools.gui.peaks import PEAKLIST_FILTER
 from nmrtools.gui.session import DatasetRef, Session
 from nmrtools.gui.spectrum_window import Hub, SpectrumWindow
 
@@ -76,14 +77,42 @@ class MainWindow(QtWidgets.QMainWindow):
         buttons.addStretch(1)
         self.windows = QtWidgets.QListWidget()
         self.windows.itemDoubleClicked.connect(self._raise_window)
+        self.windows.setToolTip("Double-click: bring the window to the front; F2 or right "
+                                "click: rename it")  # fmt: skip
+        self.windows.setContextMenuPolicy(QtCore.Qt.ContextMenuPolicy.CustomContextMenu)
+        self.windows.customContextMenuRequested.connect(self._window_menu)
+        rename = QtGui.QAction("Rename...", self.windows)
+        rename.setShortcut(QtGui.QKeySequence(QtCore.Qt.Key.Key_F2))
+        rename.setShortcutContext(QtCore.Qt.ShortcutContext.WidgetShortcut)
+        rename.triggered.connect(lambda: self.rename_window())
+        self.windows.addAction(rename)
         self.log_pane = LogPane()
+
+        self.peaklists = QtWidgets.QTreeWidget()
+        self.peaklists.setHeaderLabels(["peak list", "dimensions", "peaks", "file"])
+        self.peaklists.setSelectionMode(
+            QtWidgets.QAbstractItemView.SelectionMode.ExtendedSelection)  # fmt: skip
+        self.peaklists.setRootIsDecorated(False)
+        self.peaklists.setToolTip("Double-click: the list's peak table")
+        self.peaklists.itemDoubleClicked.connect(lambda *_: self.show_tables())
+        list_buttons = QtWidgets.QHBoxLayout()
+        for text, slot in (("Open...", self.open_peaklists_dialog),
+                           ("Add to window", self.add_lists_to_window),
+                           ("Table", self.show_tables), ("Close", self.close_peaklists)):
+            b = QtWidgets.QPushButton(text)
+            b.clicked.connect(slot)
+            list_buttons.addWidget(b)
+        list_buttons.addStretch(1)
 
         left = QtWidgets.QWidget()
         lay = QtWidgets.QVBoxLayout(left)
         lay.addWidget(QtWidgets.QLabel("Datasets"))
         lay.addWidget(self.datasets, 3)
         lay.addLayout(buttons)
-        lay.addWidget(QtWidgets.QLabel("Spectrum windows"))
+        lay.addWidget(QtWidgets.QLabel("Peak lists"))
+        lay.addWidget(self.peaklists, 2)
+        lay.addLayout(list_buttons)
+        lay.addWidget(QtWidgets.QLabel("Spectra windows"))
         lay.addWidget(self.windows, 1)
         split = QtWidgets.QSplitter(QtCore.Qt.Orientation.Vertical)
         split.addWidget(left)
@@ -93,12 +122,14 @@ class MainWindow(QtWidgets.QMainWindow):
 
         self._make_menus()
         hub.windows_changed.connect(self._list_windows)
+        hub.peaklists_changed.connect(self._list_peaklists)
 
     def _make_menus(self) -> None:
         m = self.menuBar().addMenu("&File")
         act = m.addAction("&Open spectra...")
         act.setShortcut(QtGui.QKeySequence.StandardKey.Open)
         act.triggered.connect(self.open_dialog)
+        m.addAction("Open &peak lists...", self.open_peaklists_dialog)
         m.addSeparator()
         m.addAction("Open &session...", self.open_session_dialog)
         act = m.addAction("Save s&ession")
@@ -108,7 +139,8 @@ class MainWindow(QtWidgets.QMainWindow):
         m.addSeparator()
         m.addAction("&Quit", QtGui.QKeySequence.StandardKey.Quit, self.close)
         w = self.menuBar().addMenu("&Window")
-        w.addAction("&New spectrum window", self.new_window)
+        w.addAction("&New Spectra window", self.new_window)
+        w.addAction("&Rename Spectra window...", lambda: self.rename_window())
         keys = self.menuBar().addMenu("&Keys")
         group = QtGui.QActionGroup(self)
         for name in KEY_SETS:
@@ -171,13 +203,68 @@ class MainWindow(QtWidgets.QMainWindow):
                 w.add_dataset(d)
             w.raise_()
 
+    # ------------------------------------------------------------------ peak lists
+
+    def open_peaklists_dialog(self) -> None:
+        paths, _ = QtWidgets.QFileDialog.getOpenFileNames(
+            self, "Open peak lists", "", PEAKLIST_FILTER)  # fmt: skip
+        if paths:
+            self.hub.open_peaklists(paths, self)
+
+    def _list_peaklists(self) -> None:
+        self.peaklists.clear()
+        for pl in self.hub.workspace.peaklists:
+            dims = " x ".join(f"{d.name} ({d.nucleus or '?'})" for d in pl.dims)
+            item = QtWidgets.QTreeWidgetItem([pl.name, dims, str(len(pl.peaks)), pl.path])
+            item.setData(0, QtCore.Qt.ItemDataRole.UserRole, pl.name)
+            if pl.table is None:
+                item.setToolTip(0, "no 1H and heteronucleus pair: shown, but not for the "
+                                   "comparisons")  # fmt: skip
+            self.peaklists.addTopLevelItem(item)
+        for i in range(4):
+            self.peaklists.resizeColumnToContents(i)
+
+    def selected_lists(self):
+        names = [i.data(0, QtCore.Qt.ItemDataRole.UserRole)
+                 for i in self.peaklists.selectedItems()]  # fmt: skip
+        return [self.hub.workspace.peaklist(n) for n in names]
+
+    def choose_window(self, title: str) -> SpectrumWindow | None:
+        """The only Spectra window, or one chosen from those open; None if none is."""
+        if len(self.hub.windows) == 1:
+            return self.hub.windows[0]
+        if not self.hub.windows:
+            return None
+        names = [w.title for w in self.hub.windows]
+        name, ok = QtWidgets.QInputDialog.getItem(self, title, "window", names, 0, False)
+        return self.hub.windows[names.index(name)] if ok else None
+
+    def add_lists_to_window(self) -> None:
+        chosen = self.selected_lists()
+        if not chosen or not self.hub.windows:
+            self.statusBar().showMessage("select peak lists and open a window first", 3000)
+            return
+        w = self.choose_window("Add peak lists to window")
+        if w is not None:
+            for pl in chosen:
+                w.add_peaklist(pl)
+            w.raise_()
+
+    def show_tables(self) -> None:
+        for pl in self.selected_lists():
+            self.hub.show_table(pl)
+
+    def close_peaklists(self) -> None:
+        for pl in self.selected_lists():
+            self.hub.close_peaklist(pl)
+
     # ------------------------------------------------------------------ sessions
 
     def save_session(self, ask: bool = False) -> Path | None:
         """Save the open windows as a session: to the session last opened or saved, else (or
         with ``ask``) to a file chosen."""
         if not self.hub.windows:
-            self.statusBar().showMessage("no spectrum windows to save", 3000)
+            self.statusBar().showMessage("no Spectra windows to save", 3000)
             return None
         try:
             session = self.hub.session()
@@ -228,8 +315,9 @@ class MainWindow(QtWidgets.QMainWindow):
         windows = self.hub.restore(session)
         self.session_path = path
         self._list_datasets()
+        self._list_peaklists()
         self._show_session()
-        left = [session.datasets[i].name for i in session.missing]
+        left = [session.files[i].name for i in session.missing]
         if left:
             msg = f"not found, left out: {', '.join(left)}"
             log.warning("session %s: %s", path.name, msg)
@@ -242,7 +330,7 @@ class MainWindow(QtWidgets.QMainWindow):
         n = len(self.hub.windows)
         answer = QtWidgets.QMessageBox.question(
             self, "Open session",
-            f"Opening a session closes the {n} spectrum window{'s' if n > 1 else ''} open now.",
+            f"Opening a session closes the {n} Spectra window{'s' if n > 1 else ''} open now.",
             QtWidgets.QMessageBox.StandardButton.Ok | QtWidgets.QMessageBox.StandardButton.Cancel,
         )  # fmt: skip
         return answer == QtWidgets.QMessageBox.StandardButton.Ok
@@ -256,18 +344,18 @@ class MainWindow(QtWidgets.QMainWindow):
                 return
             i = todo[0]
             asked.add(i)
-            chosen = self.ask_locate(session.datasets[i], path.parent)
+            chosen = self.ask_locate(session.files[i], path.parent)
             if chosen:
                 found = sessions.relocate(session, i, chosen)
                 for j in found:
-                    log.info("session: %s found at %s", session.datasets[j].name,
-                             session.datasets[j].path)  # fmt: skip
+                    log.info("session: %s found at %s", session.files[j].name,
+                             session.files[j].path)  # fmt: skip
 
     def ask_locate(self, ref: DatasetRef, folder: Path) -> str | None:
-        """The file chosen for a dataset not found, or None to leave it out."""
+        """The file chosen for a dataset or peak list not found, or None to leave it out."""
         chosen, _ = QtWidgets.QFileDialog.getOpenFileName(
             self, f"Locate {ref.name} (was {ref.absolute or ref.stored}); Cancel leaves it out",
-            str(folder), _FILTER)  # fmt: skip
+            str(folder), "All files (*)")  # fmt: skip
         return chosen or None
 
     def _show_session(self) -> None:
@@ -275,9 +363,38 @@ class MainWindow(QtWidgets.QMainWindow):
         self.setWindowTitle(f"nmrtools: {name}" if name else "nmrtools")
 
     def _list_windows(self) -> None:
+        row = self.windows.currentRow()
         self.windows.clear()
         for w in self.hub.windows:
-            self.windows.addItem(w.windowTitle())
+            self.windows.addItem(QtWidgets.QListWidgetItem(w.windowIcon(), w.windowTitle()))
+        if 0 <= row < self.windows.count():
+            self.windows.setCurrentRow(row)
+
+    def _window_menu(self, pos: QtCore.QPoint) -> None:
+        item = self.windows.itemAt(pos)
+        if item is None:
+            return
+        w = self.hub.windows[self.windows.row(item)]
+        menu = QtWidgets.QMenu(self)
+        menu.addAction("Rename...", lambda: self.rename_window(w))
+        menu.exec(self.windows.mapToGlobal(pos))
+
+    def rename_window(self, window: SpectrumWindow | None = None) -> None:
+        """Ask for a new name for ``window`` (default: the one selected in the list, or the
+        only one open)."""
+        if window is None:
+            row = self.windows.currentRow()
+            if 0 <= row < len(self.hub.windows):
+                window = self.hub.windows[row]
+            elif len(self.hub.windows) == 1:
+                window = self.hub.windows[0]
+            else:
+                self.statusBar().showMessage("select a Spectra window in the list first", 3000)
+                return
+        name, ok = QtWidgets.QInputDialog.getText(
+            self, "Rename", f"Name (empty: Spectra {window.number})", text=window.name)
+        if ok:
+            window.rename(name)
 
     def _raise_window(self, item) -> None:
         w = self.hub.windows[self.windows.row(item)]
@@ -289,7 +406,7 @@ class MainWindow(QtWidgets.QMainWindow):
         text = "\n".join(f"{keys:28s} {what}" for keys, what in describe(self.hub.keymap))
         box = QtWidgets.QMessageBox(self)
         box.setWindowTitle(f"Keys ({self.hub.keys})")
-        box.setText("Spectrum window keys. Mouse: left click black crosshair, middle click "
+        box.setText("Spectra window keys. Mouse: left click black crosshair, middle click "
                     "(or Alt/Option + left) red; scroll moves the lowest contour level "
                     "(away from you: out of the noise), Shift + scroll pans, Ctrl + scroll "
                     "zooms, Alt/Option + scroll steps planes. The Settings button shows the "
@@ -299,7 +416,7 @@ class MainWindow(QtWidgets.QMainWindow):
         box.exec()
 
     def closeEvent(self, ev) -> None:  # noqa: N802
-        for w in list(self.hub.windows):
+        for w in list(self.hub.windows) + list(self.hub.tables):
             w.close()
         self.log_pane.detach()
         super().closeEvent(ev)

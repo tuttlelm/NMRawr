@@ -10,6 +10,7 @@ from pathlib import Path
 
 from PySide6 import QtWidgets
 
+from nmrtools.gui.icons import main_icon
 from nmrtools.gui.main_window import MainWindow
 from nmrtools.gui.session import SUFFIX
 from nmrtools.gui.spectrum_window import Hub
@@ -18,11 +19,19 @@ log = logging.getLogger(__name__)
 
 
 def launch(paths: Sequence[str] = (), keys: str = "Set 1", bench: bool = False) -> int:
-    """Open the viewer with ``paths`` in one spectrum window (a session file among them is
+    """Open the viewer with ``paths`` in one Spectra window (a session file among them is
     opened as a session); returns when it is closed. With ``bench``, time a fixed sequence of
     redraws instead (`nmrtools.gui.bench`) and quit."""
     app = QtWidgets.QApplication.instance() or QtWidgets.QApplication(sys.argv[:1])
     app.setApplicationName("nmrtools")
+    if sys.platform == "win32":  # a taskbar group of its own, not Python's (untested)
+        try:
+            import ctypes
+
+            ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("nmrtools")
+        except (AttributeError, OSError) as exc:
+            log.debug("taskbar app id not set: %s", exc)
+    app.setWindowIcon(main_icon())
     hub = Hub(keys=keys)
     if bench:
         from nmrtools.gui.bench import run_bench

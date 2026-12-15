@@ -16,6 +16,7 @@ import numpy as np
 from scipy import ndimage
 
 from nmrtools import io
+from nmrtools.peaklists import PeakList
 from nmrtools.picking import estimate_noise
 from nmrtools.plots import contour_levels
 from nmrtools.spectrum import Axis, Spectrum
@@ -446,12 +447,44 @@ def readout_text(
 
 
 class Workspace:
-    """The datasets open in the viewer, each read once (docs/GUI.md, "Principles" 7), and the
-    shared crosshairs."""
+    """The datasets and peak lists open in the viewer, each read once (docs/GUI.md,
+    "Principles" 7), and the shared crosshairs."""
 
     def __init__(self) -> None:
         self.datasets: list[Dataset] = []
+        self.peaklists: list[PeakList] = []
         self.crosshairs = Crosshairs()
+
+    def open_peaklists(self, path: str | Path) -> list[PeakList]:
+        """The peak lists of ``path`` (one, or several from an NMR-STAR or NEF file), read now
+        unless they are open already."""
+        key = os.path.realpath(path)
+        known = [pl for pl in self.peaklists if pl.path and os.path.realpath(pl.path) == key]
+        if known:
+            return known
+        return [self.add_peaklist(pl) for pl in io.read_peaklists_nd(path)]
+
+    def add_peaklist(self, pl: PeakList) -> PeakList:
+        """Add ``pl`` with a name no other open list has (peaks are referred to by list name
+        and peak number)."""
+        names = {x.name for x in self.peaklists}
+        base, n = pl.name, 2
+        while pl.name in names:
+            pl.name = f"{base} ({n})"
+            n += 1
+        self.peaklists.append(pl)
+        log.info("opened peak list %s: %s", pl.name, pl.describe())
+        return pl
+
+    def close_peaklist(self, pl: PeakList) -> None:
+        if pl in self.peaklists:
+            self.peaklists.remove(pl)
+
+    def peaklist(self, name: str) -> PeakList:
+        for pl in self.peaklists:
+            if pl.name == name:
+                return pl
+        raise KeyError(name)
 
     def open(self, path: str | Path) -> Dataset:
         """The dataset of ``path``, read now unless it is open already."""

@@ -2,15 +2,16 @@
 """Sessions: what is open in the viewer and how it is shown, saved to a file and opened again
 (docs/GUI.md, "Sessions"). Without Qt, so it is tested without a display.
 
-A session holds only the view (docs/GUI.md, "Principles" 3): the datasets by file, and per
-spectrum window its place on the screen, axes, ranges, planes, each dataset's dimensions and
-contour settings, the palette, the crosshairs and whether the settings panel is open. It holds
+A session holds only the view (docs/GUI.md, "Principles" 3): the datasets and peak lists by
+file, and per Spectra window its place on the screen, axes, ranges, planes, each dataset's
+dimensions and contour settings, each peak list's display settings, the palette, the
+crosshairs and whether the settings panel is open. It holds
 no data, no settings of the viewer (the key layout) and no decisions; edited peak lists are
 saved as files of their own.
 
 The file is JSON with a version number. Reading is tolerant, so a session keeps opening as the
 viewer grows: keys it does not know are logged and skipped, and missing ones take their
-defaults. Dataset paths are stored relative to the session file when the dataset lies in the
+defaults. File paths are stored relative to the session file when the dataset lies in the
 session file's folder or below it (a folder copied to another machine still opens), and always
 also as absolute paths (a session file moved on its own still finds its data).
 """
@@ -25,6 +26,7 @@ from dataclasses import dataclass, field
 from pathlib import Path, PurePath
 
 from nmrtools.gui.model import ContourSettings, WindowAxes
+from nmrtools.gui.peakview import PeakListView
 
 log = logging.getLogger(__name__)
 
@@ -33,6 +35,7 @@ __all__ = [
     "SUFFIX",
     "DatasetRef",
     "EntryState",
+    "PeakListState",
     "Session",
     "WindowState",
     "build",
@@ -80,10 +83,18 @@ class EntryState:
 
 
 @dataclass
+class PeakListState:
+    """One peak list in one window: its index in `Session.peaklists` and how it is shown."""
+
+    peaklist: int
+    view: PeakListView = field(default_factory=PeakListView)
+
+
+@dataclass
 class WindowState:
-    """One spectrum window. ``geometry``: x, y, width and height on the screen; ``view``: the
-    x and y ranges in ppm; ``local_crosshairs``: positions of the axes not linked to the other
-    windows."""
+    """One Spectra window. ``title``: its name ("Spectra N" unless renamed); ``geometry``: x,
+    y, width and height on the screen; ``view``: the x and y ranges in ppm;
+    ``local_crosshairs``: positions of the axes not linked to the other windows."""
 
     title: str = ""
     geometry: tuple[int, int, int, int] | None = None
@@ -96,19 +107,28 @@ class WindowState:
     settings_shown: bool = True
     settings_tab: str = "Contours"
     entries: list[EntryState] = field(default_factory=list)
+    peaklists: list[PeakListState] = field(default_factory=list)
 
 
 @dataclass
 class Session:
+    """``peaklists``: the peak lists shown, by file and name (a file may hold several)."""
+
     datasets: list[DatasetRef] = field(default_factory=list)
     windows: list[WindowState] = field(default_factory=list)
     crosshairs: dict[str, dict[str, float]] = field(default_factory=dict)
     version: int = SESSION_VERSION
+    peaklists: list[DatasetRef] = field(default_factory=list)
+
+    @property
+    def files(self) -> list[DatasetRef]:
+        """Every file the session refers to: the datasets, then the peak lists."""
+        return self.datasets + self.peaklists
 
     @property
     def missing(self) -> list[int]:
-        """Indices of the datasets whose files were not found."""
-        return [i for i, d in enumerate(self.datasets) if d.path is None]
+        """Indices in `files` of those not found."""
+        return [i for i, d in enumerate(self.files) if d.path is None]
 
 
 # ---------------------------------------------------------------------- writing
@@ -124,13 +144,20 @@ def _stored_path(path: str, folder: Path) -> str:
         return p.as_posix()
 
 
-def to_dict(session: Session, folder: Path) -> dict:
-    out = {"format": "nmrtools session", "version": SESSION_VERSION, "datasets": []}
-    for d in session.datasets:
+def _refs(refs: list[DatasetRef], what: str, folder: Path) -> list[dict]:
+    out = []
+    for d in refs:
         if not d.path:
-            raise ValueError(f"dataset {d.name!r} has no file; a session can only refer to files")
-        out["datasets"].append({"name": d.name, "path": _stored_path(d.path, folder),
-                                "absolute": Path(os.path.abspath(d.path)).as_posix()})  # fmt: skip
+            raise ValueError(f"{what} {d.name!r} has no file; a session can only refer to files")
+        out.append({"name": d.name, "path": _stored_path(d.path, folder),
+                    "absolute": Path(os.path.abspath(d.path)).as_posix()})  # fmt: skip
+    return out
+
+
+def to_dict(session: Session, folder: Path) -> dict:
+    out = {"format": "nmrtools session", "version": SESSION_VERSION,
+           "datasets": _refs(session.datasets, "dataset", folder),
+           "peaklists": _refs(session.peaklists, "peak list", folder)}  # fmt: skip
     out["crosshairs"] = session.crosshairs
     out["windows"] = [dataclasses.asdict(w) for w in session.windows]
     return out
@@ -169,7 +196,7 @@ def _pair(value, n: int):
     return tuple(tuple(v) if isinstance(v, list) else v for v in value)
 
 
-def _window(data: dict, n_datasets: int) -> WindowState | None:
+def _window(data: dict, n_datasets: int, n_peaklists: int = 0) -> WindowState | None:
     w = build(WindowState, data, "window")
     if w is None:
         return None
@@ -194,6 +221,23 @@ def _window(data: dict, n_datasets: int) -> WindowState | None:
         entry.contours = contours if contours is not None else ContourSettings()
         entries.append(entry)
     w.entries = entries
+    lists = []
+    for e in w.peaklists if isinstance(w.peaklists, list) else []:
+        entry = build(PeakListState, e, "window peak list")
+        if entry is None or not isinstance(entry.peaklist, int) \
+                or not 0 <= entry.peaklist < n_peaklists:  # fmt: skip
+            log.warning("session: a peak list entry of window %r refers to no list; skipped",
+                        w.title)  # fmt: skip
+            continue
+        view = build(PeakListView, entry.view, "peak list display")
+        entry.view = view if view is not None else PeakListView()
+        entry.view.dims = _pair(entry.view.dims, 3)
+        if not isinstance(entry.view.group_colors, dict):
+            entry.view.group_colors = {}
+        if not isinstance(entry.view.hidden, list):
+            entry.view.hidden = []
+        lists.append(entry)
+    w.peaklists = lists
     return w
 
 
@@ -204,39 +248,44 @@ def from_dict(data: dict, folder: Path) -> Session:
     if not isinstance(version, int) or version > SESSION_VERSION:
         log.warning("session written by a newer nmrtools (version %s, this reads %d): what "
                     "this version knows is opened", version, SESSION_VERSION)  # fmt: skip
-    datasets = []
-    for d in data.get("datasets", []):
-        if not isinstance(d, dict):
-            continue
-        stored, absolute = str(d.get("path", "")), str(d.get("absolute", ""))
-        name = str(d.get("name", "") or PurePath(stored or absolute).stem)
-        datasets.append(DatasetRef(name, _find(stored, absolute, folder), stored, absolute))
-    windows = [w for w in (_window(x, len(datasets)) for x in data.get("windows", []))
-               if w is not None]  # fmt: skip
+    def refs(key: str) -> list[DatasetRef]:
+        out = []
+        for d in data.get(key, []):
+            if not isinstance(d, dict):
+                continue
+            stored, absolute = str(d.get("path", "")), str(d.get("absolute", ""))
+            name = str(d.get("name", "") or PurePath(stored or absolute).stem)
+            out.append(DatasetRef(name, _find(stored, absolute, folder), stored, absolute))
+        return out
+
+    datasets, peaklists = refs("datasets"), refs("peaklists")
+    windows = [w for w in (_window(x, len(datasets), len(peaklists))
+                           for x in data.get("windows", [])) if w is not None]  # fmt: skip
     crosshairs = data.get("crosshairs", {})
     return Session(datasets, windows, crosshairs if isinstance(crosshairs, dict) else {},
-                   version if isinstance(version, int) else 0)  # fmt: skip
+                   version if isinstance(version, int) else 0, peaklists)  # fmt: skip
 
 
 def load(path: str | Path) -> Session:
-    """Read a session file. Datasets whose files are not found have ``path`` None
+    """Read a session file. Files (datasets, peak lists) not found have ``path`` None
     (`Session.missing`); `relocate` helps find them."""
     path = Path(path)
     data = json.loads(path.read_text())
     session = from_dict(data, Path(os.path.abspath(path)).parent)
     for i in session.missing:
-        ref = session.datasets[i]
+        ref = session.files[i]
         log.warning("session %s: %s not found (%s)", path.name, ref.name, ref.absolute)
     return session
 
 
 def relocate(session: Session, index: int, new_path: str | Path) -> list[int]:
-    """Set the file of dataset ``index`` to ``new_path`` (found by the user) and look for the
-    other missing datasets where the same move puts them: the folders of the old absolute path
+    """Set file ``index`` (of `Session.files`) to ``new_path`` (found by the user) and look for
+    the other missing files where the same move puts them: the folders of the old absolute path
     that differ from the new one are replaced the same way. Returns the indices found so."""
+    files = session.files
     new = Path(os.path.abspath(new_path))
-    old = PurePath(session.datasets[index].absolute or session.datasets[index].stored)
-    session.datasets[index].path = str(new)
+    old = PurePath(files[index].absolute or files[index].stored)
+    files[index].path = str(new)
     # the parts the two paths share at their ends (the file name and folders above it)
     k = 0
     while (k < min(len(old.parts), len(new.parts))
@@ -245,7 +294,7 @@ def relocate(session: Session, index: int, new_path: str | Path) -> list[int]:
     old_root, new_root = old.parts[: len(old.parts) - k], new.parts[: len(new.parts) - k]
     found = []
     for i in session.missing:
-        ref = session.datasets[i]
+        ref = files[i]
         parts = PurePath(ref.absolute or ref.stored).parts
         if tuple(parts[: len(old_root)]) != tuple(old_root):
             continue

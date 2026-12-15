@@ -121,6 +121,24 @@ from nmrtools' own rules:
   in a 2 x 2 grid), each with its own datasets, zoom and levels, and the crosshair readout in
   the window's status line. Separate windows and panel grids can be mixed. Selecting a flagged link centres the windows that show its
   spectra on it (optional per window).
+  - **Overlay to grid** (owner's idea, 15 Dec 2026; not scheduled): a mode that switches a
+    window between its overlay and a grid of panels. The basic version splits the selected
+    spectra into one panel each; a more advanced one lets the user choose which spectra
+    are in each panel. To settle when it is built: whether the panels' axes are linked
+    and their levels shared by default, and how the grid is laid out (rows and columns).
+  - **Name** (owner, 15 Dec 2026; built): "Spectra" windows, even with one dataset; the
+    title is "Spectra N: " and the window's dataset names. A window can be renamed (for
+    organisation), in the "name" field of its view tab or from the main window's list (F2,
+    right click, or Window menu); the name replaces "Spectra N", and clearing it goes back.
+    Sessions keep the name; "Spectrum N" in sessions saved before reads as "Spectra N".
+  - **Icons** (owner, 15 Dec 2026; built in `gui/icons.py`), drawn in code so they need no
+    files. A Spectra window's icon is a white tile with one contoured peak per spectrum,
+    stepping along a diagonal, in the window's own positive contour colours (at most four:
+    first, last and evenly between), redrawn when its spectra or colours change. The main
+    window's (also the application's) is "nmr tools" in two lines on a dark tile, squeezed at
+    small sizes; it may change when the package name is settled (not "nt", owner). How much a
+    desktop shows per window differs: GNOME groups one program's windows under one icon, and
+    macOS shows only the application's icon.
 - **Contour settings** per dataset per window, in a table with one row per dataset (as in the
   owner's screenshot): shown, selected, positive on and its colour and line weight, negative
   on and its colour and line weight, level (the lowest contour), number of contour lines,
@@ -157,12 +175,16 @@ be typed, per nucleus (for example 1H 6.0-10.5 ppm, 15N 100-135 ppm), as well as
 and pan. Ranges belong to one window (linked axes, above, are the way to share them).
 
 Each spectrum window has one settings panel with tabs (owner, 14 Dec 2026): Contours first,
-then view, plot, peaks, analysis and others as they are built. The tabs come with the view
+then view, plot, peaks and others as they are built. The tabs come with the view
 tab (viewer step 2, built 14 Dec 2026); the toolbar button "Settings" shows and hides the
 panel.
 - **plot:** settings for figure export: fonts and their sizes, padding, axis line widths and
   the like.
-- **analysis:** how the window works with titration and other series data; to be settled.
+- **analysis** is not a tab (owner, 15 Dec 2026): it is a flyout panel at the right of each
+  spectrum window, one per window, working on that window's datasets and lists; it can be
+  moved, floated as its own window and docked again. Its contents (how the window works with
+  titration and other series data) are to be settled; the peak inspector and the series
+  table are candidates.
 
 The owner's example (a screenshot of the view settings they use now, 14 Dec 2026) is the
 model for the **view tab**:
@@ -323,6 +345,9 @@ between windows, and asking before closing when a session has changed since it w
 ## Peak lists
 
 Proposal (14 Dec 2026). Peak lists are part of the viewer and need nothing from the tracker.
+Order (owner, 15 Dec 2026): showing and managing existing lists, then picking and editing,
+then analysis (the flyout). Lists of three dimensions are shown from the start (owner), which
+needs library item 11 first.
 
 **Reading.** Any list nmrtools reads: `.xpk`, Sparky, NMR-STAR and NEF peak lists, and BMRB
 or STAR assigned shifts turned into expected peaks (`io.read_peaklist`, `io.read_bmrb`,
@@ -331,8 +356,75 @@ or shown on its own over any dataset with the same nuclei. The `.xpk` dataset fi
 to pair a list with a spectrum (PLAN.md, titration check): the user chooses, and the window
 can suggest the dataset whose picked maxima the list fits best.
 
-**Showing.** Peaks as marks with labels (label, number, or none), per list: colour, mark size,
+**Showing.** Peaks as marks with labels (label, number, or none), per list: colour, mark
+(owner, 15 Dec 2026: a choice per list between a cross of fixed size on screen and a box as
+wide as the peak's linewidths in ppm, a cross where the list has no widths), mark size,
 labels on or off. Peaks of lists whose fold is unknown are drawn where they are seen.
+
+**Built (step A, 15 Dec 2026):** showing and managing lists that exist.
+- **Main window:** a "Peak lists" pane (File > Open peak lists, or Open... under the pane):
+  each list's name, dimensions with their nuclei, number of peaks and file; Add to window (no
+  question when one window is open), Table, Close (takes the list out of every window and
+  closes its table). Each file is read once; names are kept unique, since peaks are named by
+  list and peak number.
+- **Peaks tab** of each Spectra window (after Contours and View): one row per list shown, with
+  shown, the count of peaks drawn, colour by, its groups (a box to show or hide each, as + and -
+  for contours, with its count in view and its colour), mark (cross or box), size (the cross's
+  arm in pixels; the labels follow), labels, the list's dimensions on x, y and z (dropdowns as
+  for datasets: any dimension may be chosen, one whose nucleus differs from the window axis is
+  marked, picking one already used swaps them; z may be none) and planes ± ("3D", below); Add
+  list (lists open, or a file), Remove, Table.
+- **Colour by** (owner, 15 Dec 2026; one setting for every list, 2D or 3D, in place of an
+  off-plane colour for 3D lists only): planes (on-plane, off-plane; the default, one colour for
+  a list without z), one colour, assigned (a label in any dimension, or none), labelled
+  dimensions (a label in every dimension, some, none: what is filled in, not what it means, so
+  the owner's H+N / N-only / bare-number habit shows without nmrtools reading it), sign
+  (positive, negative, no height). The first group takes the list's colour, the others defaults
+  unlike it (grey for unassigned, none labelled and no height; orange for some labelled;
+  vermilion for negative; off-plane a paler tint), each changeable. Later groupings: picked by
+  hand or by the picker, possible t1 ridge (with picking); tracker confidence and source; shift
+  change or height as a colour scale (analysis).
+- **Labels:** the list's label (the 1H dimension's, else the first dimension labelled, so a
+  label in the 15N column only shows), the label of the dimension on x or on y (in a 13C plane
+  of an HNCACB, CA and CB: added 15 Dec 2026 after seeing only "52.hn" on both peaks of a
+  residue), the peak number, or none; a peak without a label shows its number as `#37` (owner,
+  15 Dec 2026), so it is not read as residue 37. Labels are not drawn when over 2000 peaks are
+  in view (the tab says so); marks always are.
+- **Colours:** in an overlay a list takes the colour of the dataset with its name (a list per
+  spectrum of a series); otherwise the next of a colour-blind-safe set (blue, vermilion, green,
+  purple, orange, sky blue), so a list on one black spectrum is not black.
+- **3D:** a list follows the window's axes by its nuclei. A list with a dimension on z shows
+  its peaks on the planes shown (z within half a plane spacing of them) and, per list ("planes
+  ±" in the Peaks tab, 2 by default; 0 for on-plane only), off-plane peaks up to that many
+  planes beyond (owner, 15 Dec 2026: the usual convention). Coloured by planes, off-plane peaks
+  are a group of their own; coloured by anything else, they are drawn in a paler tint of their
+  group's colour (owner, 15 Dec 2026), so on the HNCACB coloured by sign, CA and CB show in two
+  colours and off-plane peaks of each in a paler one. Planes are counted in the
+  spacing of the 3D the window steps by, from the planes actually shown. A stack shows its
+  planes' peaks as on-plane. A list without a z dimension (an HSQC list over a 3D) shows on
+  every plane, as does a 3D list over a 2D (its 1H and 15N, say). The count beside each list
+  says how many are drawn ("8 of 195"), and each group its count.
+  (Built first with each peak reaching half its own z linewidth, after the nAD + ABD2 HNCACB
+  left strong contours of neighbouring residues unmarked with half a plane; replaced the same
+  day by the planes setting, which is what the owner is used to.)
+- **Peak table window** (one per list): number, then label, shift and width per dimension,
+  intensity, volume, comment; sorted by value, filtered by any text; selecting rows selects
+  those peaks in every window (drawn heavier, with a ring) and selections elsewhere select the
+  rows; double-click centres each window showing the list on the peak, keeping the zoom, and
+  moves its planes there (keeping a stack's width).
+- **Sessions** keep the lists by file and, per window, each list's display settings and
+  dimension choice; list files moved are found with the datasets.
+- Library: `nmrtools.peaklists.PeakList`, `io.read_peaklists_nd` (library item 11); Qt-free
+  window part `nmrtools.gui.peakview`.
+
+Seen while checking on the nAD + ABD2 data: `600/cbcanh_nAD_ABD2.xpk` sits 1.0 ppm (15N) and
+-0.06 ppm (1H) off the CBCANH in `600/2_CBCANH_NUS/1/scripts/`, the spectrum its header names
+(with the offset, 98 % of peak signs agree with the spectrum, against 64 % without): that
+spectrum was processed or referenced again after the list was picked. The viewer draws lists
+where their shifts are; it does not move them.
+
+Not yet (step A): attaching a list to a dataset, labels drawn with a halo for reading over
+contours, NMR-STAR and NEF lists with more than two dimensions.
 
 **Editing** (selection mode; each change can be undone):
 - pick in the zoomed region or the crosshair box (threshold in x noise), into a list;
@@ -350,7 +442,7 @@ fields, flags). `io.write_xpk` writes those with defaults now (library item 10).
 
 Proposal (14 Dec 2026).
 
-**Peak table window**, one per list (any number open):
+**Peak table window**, one per list (any number open; its own window, owner, 15 Dec 2026):
 - the columns of the peak table (`peaks.py`): number, label, shifts, widths, intensity, volume,
   comment, flags (fold, ridge, placeholder, fixed), and for tracker output the track, source
   and confidence;
@@ -601,7 +693,16 @@ None of this needs Qt. Each piece can be built and tested before the window.
     (`read_xpk_file` keeps them; `write_xpk` writes `.B`, `.E`, `.J`, `.U` and flags with
     defaults now).
 11. **Lists with more than two dimensions** kept whole (3D peak lists for strips and 3D
-    peaks); `read_xpk` now chooses two dimensions (`choose_dims`).
+    peaks); `read_xpk` chooses two dimensions (`choose_dims`). Built 15 Dec 2026:
+    `nmrtools.peaklists.PeakList` keeps every dimension (name, nucleus, frequency; per peak a
+    label, shift and width in each, labels as written, so one in the heteronucleus column only
+    is kept) with the list's peak table alongside (None for a list without a proton and a
+    heteronucleus dimension, such as 1H-1H). `io.read_peaklists_nd` reads `.xpk` and Sparky
+    lists whole; NMR-STAR and NEF lists as two dimensions for now. Nuclei come from the
+    dimension names, else the header's frequencies (`spectrum.infer_nuclei`, shared with the
+    spectra), and for Sparky from the atoms assigned in each dimension. Every readable `.xpk`
+    among the first 400 under `nmrdata` (3D ones among them) reads whole with each nucleus
+    known, and its peak table is the one `read_xpk` gives.
 12. **Slices through a peak** (row and column at its position, per spectrum) with the
     picker's Gaussian, for the inspector and for notebooks.
 13. **Samples, conditions and experiments** ("Samples and conditions"): the objects, the

@@ -38,7 +38,10 @@ through planes in a 3D window (Shift + up / down pans there), Page Up / Page Dow
 (Shift: 10), `m` switches between cursor and selection mode. "Set 2" in the Keys menu keeps
 the arrow keys for panning. The log pane of the main window shows the redraw times. File > Save session keeps the open
 windows (datasets, views, contour settings) for File > Open session; files moved since are
-asked for, and one found finds the others moved with it.
+asked for, and one found finds the others moved with it. File > Open peak lists reads `.xpk`,
+Sparky, NMR-STAR and NEF lists (3D lists whole); the Peaks tab of the settings shows them in a
+window (cross or box marks, labels, which dimensions on x, y and z, the peaks in the planes
+shown), and Table opens a list's peaks, sortable and filtered, with the selection shared.
 
 ## Example
 

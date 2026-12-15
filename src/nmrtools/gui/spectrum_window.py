@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""A spectrum window: datasets overlaid as contours, two crosshairs, the keys and toolbar,
+"""A Spectra window: datasets overlaid as contours, two crosshairs, the keys and toolbar,
 3D planes, and the redraw times (docs/GUI.md, "Windows", "Mouse and keys", "Crosshairs",
 "Drawing").
 
@@ -21,6 +21,7 @@ import numpy as np
 import pyqtgraph as pg
 from PySide6 import QtCore, QtGui, QtWidgets
 
+from nmrtools.gui import icons
 from nmrtools.gui.contours import (
     EMPTY,
     ContourCache,
@@ -48,8 +49,17 @@ from nmrtools.gui.model import (
     power_of_ten,
     readout_text,
 )
-from nmrtools.gui.session import DatasetRef, EntryState, Session, WindowState
+from nmrtools.gui.peaks import PeakEntry, PeakItem, PeaksTab, PeakTableWindow, peak_text
+from nmrtools.gui.peakview import (
+    LIST_COLORS,
+    PeakListView,
+    peak_groups,
+    plane_classes,
+    resolve_dims,
+)
+from nmrtools.gui.session import DatasetRef, EntryState, PeakListState, Session, WindowState
 from nmrtools.gui.timing import RedrawLog
+from nmrtools.peaklists import PeakList
 from nmrtools.plots import PALETTES, palette_colors
 
 log = logging.getLogger(__name__)
@@ -71,12 +81,15 @@ PAN_STEP = 0.1  # of the view, per key press or wheel notch
 
 
 class Hub(QtCore.QObject):
-    """What the windows share: the workspace (datasets, crosshairs), the contour cache, the key
-    map, and the windows open."""
+    """What the windows share: the workspace (datasets, peak lists, crosshairs), the contour
+    cache, the key map, the windows and peak tables open, and the peaks selected (a set of
+    peak numbers per list name)."""
 
     crosshairs_changed = QtCore.Signal()
     keymap_changed = QtCore.Signal()
     windows_changed = QtCore.Signal()
+    peaklists_changed = QtCore.Signal()
+    peaks_selected = QtCore.Signal()
 
     def __init__(self, workspace: Workspace | None = None, keys: str = "Set 1") -> None:
         super().__init__()
@@ -85,6 +98,8 @@ class Hub(QtCore.QObject):
         self.keys = keys
         self.keymap = dict(KEY_SETS[keys])
         self.windows: list[SpectrumWindow] = []
+        self.tables: list[PeakTableWindow] = []
+        self.selection: dict[str, set[int]] = {}
         self._count = 0
 
     def set_keys(self, name: str) -> None:
@@ -98,7 +113,7 @@ class Hub(QtCore.QObject):
 
     def new_window(self, datasets: list[Dataset] = ()) -> SpectrumWindow:
         self._count += 1
-        w = SpectrumWindow(self, f"Spectrum {self._count}")
+        w = SpectrumWindow(self, self._count)
         if datasets:
             w.level_exponent = level_exponent(datasets)
         for d in datasets:
@@ -113,6 +128,66 @@ class Hub(QtCore.QObject):
             self.windows.remove(window)
             self.windows_changed.emit()
 
+    # ---------------------------------------------------------------- peak lists
+
+    def open_peaklists(self, paths, parent: QtWidgets.QWidget | None = None) -> list[PeakList]:
+        """The peak lists of ``paths``, each file read once; a file that cannot be read is
+        logged (and shown, with ``parent``) and skipped."""
+        out = []
+        for p in paths:
+            try:
+                out.extend(self.workspace.open_peaklists(p))
+            except Exception as exc:  # noqa: BLE001 (any reader error is shown, not fatal)
+                log.error("%s: cannot be read as a peak list: %s", p, exc)
+                if parent is not None:
+                    QtWidgets.QMessageBox.warning(parent, "Open peak lists",
+                                                  f"{p}\n\ncannot be read: {exc}")  # fmt: skip
+        self.peaklists_changed.emit()
+        return out
+
+    def close_peaklist(self, pl: PeakList) -> None:
+        """Take ``pl`` out of every window, close its table and forget it."""
+        for w in self.windows:
+            w.remove_peaklist(pl)
+        for t in [t for t in self.tables if t.pl is pl]:
+            t.close()
+        self.selection.pop(pl.name, None)
+        self.workspace.close_peaklist(pl)
+        self.peaklists_changed.emit()
+
+    def select_peaks(self, pl: PeakList, numbers) -> None:
+        """Select the peaks ``numbers`` of ``pl`` (replacing its selection) in every window and
+        table."""
+        numbers = {int(n) for n in numbers}
+        if self.selection.get(pl.name, set()) == numbers:
+            return
+        if numbers:
+            self.selection[pl.name] = numbers
+        else:
+            self.selection.pop(pl.name, None)
+        self.peaks_selected.emit()
+
+    def centre_on_peak(self, pl: PeakList, number: int) -> None:
+        """Centre each window showing ``pl`` on its peak ``number`` (and its plane)."""
+        for w in self.windows:
+            w.centre_on(pl, number)
+
+    def show_table(self, pl: PeakList) -> PeakTableWindow:
+        """The table window of ``pl``, opened unless it is open, and raised."""
+        t = next((t for t in self.tables if t.pl is pl), None)
+        if t is None:
+            t = PeakTableWindow(self, pl)
+            self.tables.append(t)
+        t.show()
+        t.raise_()
+        return t
+
+    def forget_table(self, table: PeakTableWindow) -> None:
+        if table in self.tables:
+            self.tables.remove(table)
+
+    # ---------------------------------------------------------------- sessions
+
     def session(self) -> Session:
         """The open windows as a session (`nmrtools.gui.session`). Datasets not read from a
         file cannot be kept, so they raise."""
@@ -122,10 +197,17 @@ class Hub(QtCore.QObject):
         if nofile:
             raise ValueError(f"not read from a file, cannot go in a session: {nofile}")
         index = {id(d): i for i, d in enumerate(datasets)}
+        shown = [e.peaklist for w in self.windows for e in w.peak_entries]
+        lists = list(dict.fromkeys(pl for pl in self.workspace.peaklists if pl in shown))
+        nofile = [pl.name for pl in lists if not pl.path]
+        if nofile:
+            raise ValueError(f"peak lists not read from a file, cannot go in a session: {nofile}")
+        list_index = {id(pl): i for i, pl in enumerate(lists)}
         return Session(
             datasets=[DatasetRef(d.name, d.path) for d in datasets],
-            windows=[w.state(index) for w in self.windows],
+            windows=[w.state(index, list_index) for w in self.windows],
             crosshairs=copy.deepcopy(self.workspace.crosshairs.positions),
+            peaklists=[DatasetRef(pl.name, pl.path) for pl in lists],
         )
 
     def restore(self, session: Session) -> list[SpectrumWindow]:
@@ -142,20 +224,41 @@ class Hub(QtCore.QObject):
             except Exception as exc:  # noqa: BLE001 (any reader error: left out, not fatal)
                 log.error("session: %s (%s) cannot be read: %s", ref.name, ref.path, exc)
                 datasets.append(None)
+        lists: list[PeakList | None] = []
+        for ref in session.peaklists:
+            lists.append(None)
+            if ref.path is None:
+                continue
+            try:
+                found = self.workspace.open_peaklists(ref.path)
+            except Exception as exc:  # noqa: BLE001 (any reader error: left out, not fatal)
+                log.error("session: peak list %s (%s) cannot be read: %s", ref.name, ref.path,
+                          exc)  # fmt: skip
+                continue
+            named = [pl for pl in found if pl.name == ref.name]
+            lists[-1] = named[0] if named else found[0] if len(found) == 1 else None
+            if lists[-1] is None:
+                log.error("session: no peak list %s in %s", ref.name, ref.path)
+        if session.peaklists:
+            self.peaklists_changed.emit()
         for c, shifts in session.crosshairs.items():
             if c in CROSSHAIRS and isinstance(shifts, dict):
                 self.workspace.crosshairs.positions[c] = {
                     str(n): float(v) for n, v in shifts.items()}  # fmt: skip
         opened = []
         for st in session.windows:
-            numbers = [int(n) for n in re.findall(r"\d+", st.title)]
-            if st.title and numbers:
-                self._count = max(self._count, numbers[-1])
+            # a default name ("Spectrum N" before 15 Dec 2026) keeps its number; a window
+            # renamed gets the next number, used if its name is cleared
+            m = re.fullmatch(r"(?:Spectra|Spectrum) (\d+)", st.title.strip())
+            if m:
+                number, name = int(m[1]), ""
+                self._count = max(self._count, number)
             else:
                 self._count += 1
-            w = SpectrumWindow(self, st.title or f"Spectrum {self._count}")
+                number, name = self._count, st.title.strip()
+            w = SpectrumWindow(self, number, name)
             self.windows.append(w)
-            w.apply_state(st, datasets)
+            w.apply_state(st, datasets, lists)
             opened.append(w)
         self.windows_changed.emit()
         self.crosshairs_changed.emit()
@@ -366,12 +469,16 @@ def _tint(color: str, amount: float = 0.55) -> str:
 
 
 class SpectrumWindow(QtWidgets.QMainWindow):
-    """A separate top-level window with its own datasets, contour settings and view."""
+    """A Spectra window: a separate top-level window with its own datasets, contour settings
+    and view. It is "Spectra N" (``number``) until renamed (``name``)."""
 
-    def __init__(self, hub: Hub, title: str) -> None:
+    def __init__(self, hub: Hub, number: int, name: str = "") -> None:
         super().__init__()
         self.hub = hub
-        self.title = title
+        self.number = number
+        self.name = name.strip()
+        self._icon_colors: tuple[str, ...] | None = None
+        title = self.title
         self.entries: list[Entry] = []
         self.axes: WindowAxes | None = None  # set by the first dataset
         # crosshair positions of the axes not linked to the other windows ("x", "y")
@@ -383,7 +490,6 @@ class SpectrumWindow(QtWidgets.QMainWindow):
         self.mode = "cursor"
         self.cause = "other"
         self.timing = RedrawLog(title)
-        self.setWindowTitle(title)
         self.resize(900, 700)
 
         self.vb = SpectrumViewBox(self)
@@ -414,8 +520,11 @@ class SpectrumWindow(QtWidgets.QMainWindow):
         self.table = ContourTable(self)
         self.view_tab = ViewTab(self)
         self.tabs = QtWidgets.QTabWidget()
+        self.peak_entries: list[PeakEntry] = []
+        self.peaks_tab = PeaksTab(self)
         self.tabs.addTab(self.table, "Contours")
         self.tabs.addTab(self.view_tab, "View")
+        self.tabs.addTab(self.peaks_tab, "Peaks")
         dock = QtWidgets.QDockWidget("Settings", self)
         dock.setObjectName("settings")
         dock.setWidget(self.tabs)
@@ -455,9 +564,44 @@ class SpectrumWindow(QtWidgets.QMainWindow):
         self.statusBar().addPermanentWidget(self.timing_label)
 
         hub.crosshairs_changed.connect(self.update_crosshairs)
+        hub.peaks_selected.connect(lambda: self.update_peaks())
         hub.keymap_changed.connect(self._update_tooltips)
         self.vb.sigRangeChanged.connect(lambda *_: self.view_tab.show_ranges())
         self._update_tooltips()
+        self._update_title()
+        self._update_icon()
+
+    # ------------------------------------------------------------------ name and icon
+
+    @property
+    def title(self) -> str:
+        """The window's name: "Spectra N" unless renamed."""
+        return self.name or f"Spectra {self.number}"
+
+    def rename(self, name: str) -> None:
+        """Call the window ``name``; an empty name goes back to "Spectra N"."""
+        name = name.strip()
+        if name == self.name:
+            return
+        old = self.title
+        self.name = name
+        self.timing.name = self.title
+        log.info("%s renamed %s", old, self.title)
+        self._update_title()
+
+    def _update_title(self) -> None:
+        names = ", ".join(e.dataset.name for e in self.entries)
+        self.setWindowTitle(f"{self.title}: {names}" if names else self.title)
+        self.view_tab.show_name()
+        self.hub.windows_changed.emit()
+
+    def _update_icon(self) -> None:
+        """The icon in the colours of the window's spectra (positive contours), redrawn only
+        when they change."""
+        colors = tuple(e.settings.pos_color for e in self.entries)
+        if colors != self._icon_colors:
+            self._icon_colors = colors
+            self.setWindowIcon(icons.spectra_icon(colors))
 
     # ------------------------------------------------------------------ toolbar and keys
 
@@ -576,7 +720,9 @@ class SpectrumWindow(QtWidgets.QMainWindow):
         self.view_tab.rebuild()
         self._update_plane_controls()
         self.update_crosshairs()
-        self.setWindowTitle(f"{self.title}: " + ", ".join(e.dataset.name for e in self.entries))
+        self._update_title()
+        self.update_peaks()
+        self.peaks_tab.rebuild()
         return entry
 
     def _not_shown(self, e: Entry) -> None:
@@ -612,6 +758,10 @@ class SpectrumWindow(QtWidgets.QMainWindow):
         self.update_crosshairs()
         self._update_plane_controls()
         self.view_tab.rebuild()
+        for e in self.peak_entries:  # mapped again by nucleus
+            e.view.dims = None
+        self.update_peaks()
+        self.peaks_tab.rebuild()
 
     def set_linked(self, axis: str, on: bool) -> None:
         """Whether ``axis``'s crosshair position is shared with the other windows. An axis
@@ -644,6 +794,7 @@ class SpectrumWindow(QtWidgets.QMainWindow):
         self.redraw_contours([e])
         self._update_plane_controls()
         self.update_crosshairs()
+        self.update_peaks()
 
     def set_z_range(self, low: float, high: float) -> None:
         """Show the planes with shifts in [low, high] ppm (one plane: the plane view; more: a
@@ -664,6 +815,7 @@ class SpectrumWindow(QtWidgets.QMainWindow):
             self._warn_big_stack()
         self._update_plane_controls()
         self.view_tab.show_ranges()
+        self.update_peaks()
 
     def _warn_big_stack(self) -> None:
         n = self.n_vertices
@@ -722,6 +874,7 @@ class SpectrumWindow(QtWidgets.QMainWindow):
         `INLINE_MS` here and then a slice at a time between window events, drawn as they
         come, with progress and Stop in the status bar. A newer request for a dataset replaces
         its pending work."""
+        self._update_icon()
         for z, e in enumerate(self.entries):
             if entries is not None and e not in entries:
                 continue
@@ -1025,11 +1178,129 @@ class SpectrumWindow(QtWidgets.QMainWindow):
         axes = (e.view.x_axis(e.dataset), e.view.y_axis(e.dataset))
         self.readout_label.setText(readout_text(positions, axes, values))
 
+    # ------------------------------------------------------------------ peak lists
+
+    def add_peaklist(self, pl: PeakList, view: PeakListView | None = None) -> PeakEntry:
+        """Show ``pl`` in this window (again: its entry as it is). A new list takes the next
+        of `LIST_COLORS`; in an overlay, the colour of the dataset of the same name (a list per
+        spectrum of a series)."""
+        for e in self.peak_entries:
+            if e.peaklist is pl:
+                return e
+        if view is None:
+            same = next((e for e in self.entries if e.dataset.name == pl.name), None) \
+                if len(self.entries) > 1 else None  # fmt: skip
+            used = {e.view.color for e in self.peak_entries}
+            free = [c for c in LIST_COLORS if c not in used] or list(LIST_COLORS)
+            view = PeakListView(color=same.settings.pos_color if same else free[0])
+        if self.axes is None and pl.ndim >= 2:  # a window with no dataset yet
+            self.axes = WindowAxes(pl.nuclei[0] or pl.dims[0].name,
+                                   pl.nuclei[1] or pl.dims[1].name)  # fmt: skip
+        item = PeakItem()
+        item.setZValue(500)  # above the contours, under the crosshairs
+        self.vb.addItem(item, ignoreBounds=True)
+        e = PeakEntry(pl, view, item)
+        self.peak_entries.append(e)
+        self.update_peaks([e])
+        if e.dims is None:
+            a = self.axes
+            msg = (f"{pl.name} ({pl.describe()}) has no dimensions matching "
+                   f"{' x '.join(n for n in (a.x, a.y, a.z) if n)}: choose them in the Peaks tab")
+            log.warning("%s: %s", self.title, msg)
+            self.statusBar().showMessage(msg, 6000)
+        self.peaks_tab.rebuild()
+        return e
+
+    def remove_peaklist(self, pl: PeakList) -> None:
+        for e in [e for e in self.peak_entries if e.peaklist is pl]:
+            self.vb.removeItem(e.item)
+            self.peak_entries.remove(e)
+        self.peaks_tab.rebuild()
+
+    def set_peak_dims(self, e: PeakEntry, dims: tuple[int, int, int | None]) -> None:
+        """Which of the list's dimensions go on x, y and z (any; chosen in the Peaks tab)."""
+        e.view.dims = tuple(dims)
+        self.update_peaks([e])
+        self.peaks_tab.rebuild()
+
+    def _planes_shown(self) -> tuple[tuple[float, float] | None, float]:
+        """The shifts of the first and last plane shown and the plane spacing (ppm), of the 3D
+        the window steps by: a peak is on the planes shown when its shift is within half a
+        spacing of them, and the lists' off-plane reach counts in spacings."""
+        ref = self.first_3d()
+        if ref is None:
+            return (self.axes.z_range if self.axes is not None else None), 0.0
+        return ref.view.z_ppm(ref.dataset), abs(ref.view.plane_axis_obj(ref.dataset).ppm_per_point)
+
+    def update_peaks(self, entries: list[PeakEntry] | None = None) -> None:
+        """Bring the drawn peaks up to date with the window's axes, planes, the lists' display
+        settings and the selection."""
+        if not hasattr(self, "peaks_tab"):
+            return
+        z_range, spacing = self._planes_shown()
+        for e in self.peak_entries:
+            if entries is not None and e not in entries:
+                continue
+            pl, v = e.peaklist, e.view
+            e.dims = resolve_dims(pl, self.axes, v.dims) if self.axes is not None else None
+            groups = v.groups
+            e.item.set_style([v.group_color(g) for g in groups], v.mark, v.size)
+            if e.dims is None:
+                e.item.set_peaks([], [], [], [], [], [], [])
+                e.item.hide()
+                e.n_shown, e.counts, e.numbers = 0, {}, np.zeros(0, int)
+                continue
+            x, y, _ = e.dims
+            shown, on = plane_classes(pl, e.dims, z_range, spacing, v.planes)
+            group = peak_groups(pl, v.color_by, on)
+            e.counts = {g: int(np.count_nonzero(shown & (group == k)))
+                        for k, g in enumerate(groups)}  # fmt: skip
+            visible = np.array([v.group_shown(g) for g in groups], bool)
+            idx = np.flatnonzero(shown & visible[group])
+            e.numbers = pl.peaks["peak"].to_numpy()[idx]
+            e.n_shown = len(idx)
+            text = peak_text(pl, v.labels, e.dims)
+            selected = np.isin(e.numbers, list(self.hub.selection.get(pl.name, ())))
+            # off-plane peaks, when not grouped by planes: a paler tint of their group's colour
+            tinted = ~on[idx] if v.color_by != "planes" else None
+            e.item.set_peaks(pl.ppm(x)[idx], pl.ppm(y)[idx], pl.width(x)[idx],
+                             pl.width(y)[idx], [text[i] for i in idx] if text else [],
+                             selected, group[idx], tinted)  # fmt: skip
+            e.item.setVisible(v.shown)
+        self.peaks_tab.refresh()
+
+    def centre_on(self, pl: PeakList, number: int) -> bool:
+        """Centre the view on peak ``number`` of ``pl`` (keeping the zoom) and, when the list
+        has a dimension on z, move the planes there (keeping a stack's width). False when the
+        window does not show the list or the peak."""
+        e = next((e for e in self.peak_entries if e.peaklist is pl), None)
+        if e is None or e.dims is None:
+            return False
+        rows = np.flatnonzero(pl.peaks["peak"].to_numpy() == number)
+        if not len(rows):
+            return False
+        r = int(rows[0])
+        x, y, z = e.dims
+        px, py = pl.ppm(x)[r], pl.ppm(y)[r]
+        if not (np.isfinite(px) and np.isfinite(py)):
+            return False
+        if z is not None and self.axes.z_range is not None and np.isfinite(pl.ppm(z)[r]):
+            low, high = self.axes.z_range
+            pz, half = float(pl.ppm(z)[r]), (high - low) / 2
+            self.set_z_range(pz - half, pz + half)
+        (x0, x1), (y0, y1) = self.vb.viewRange()
+        hx, hy = (x1 - x0) / 2, (y1 - y0) / 2
+        self.cause = "pan"
+        self.vb.setRange(xRange=(px - hx, px + hx), yRange=(py - hy, py + hy), padding=0)
+        return True
+
     # ------------------------------------------------------------------ sessions
 
-    def state(self, index: dict[int, int]) -> WindowState:
-        """What a session keeps of this window (`nmrtools.gui.session`); ``index`` gives each
-        dataset's place in the session's list, by ``id``."""
+    def state(self, index: dict[int, int],
+              list_index: dict[int, int] | None = None) -> WindowState:  # fmt: skip
+        """What a session keeps of this window (`nmrtools.gui.session`); ``index`` and
+        ``list_index`` give each dataset's and peak list's place in the session's lists, by
+        ``id``."""
         g = self.geometry()
         (x0, x1), (y0, y1) = self.vb.viewRange()
         return WindowState(
@@ -1045,12 +1316,16 @@ class SpectrumWindow(QtWidgets.QMainWindow):
             settings_tab=self.tabs.tabText(self.tabs.currentIndex()),
             entries=[EntryState(index[id(e.dataset)], e.dims, copy.deepcopy(e.settings))
                      for e in self.entries],  # fmt: skip
+            peaklists=[PeakListState(list_index[id(e.peaklist)], copy.deepcopy(e.view))
+                       for e in self.peak_entries
+                       if list_index is not None and id(e.peaklist) in list_index],  # fmt: skip
         )
 
-    def apply_state(self, st: WindowState, datasets: list[Dataset | None]) -> None:
-        """Show what ``st`` describes, with ``datasets`` in the session's order (None: its file
-        was not found, and its entries are left out). Colours and levels are as saved, not
-        made afresh."""
+    def apply_state(self, st: WindowState, datasets: list[Dataset | None],
+                    peaklists: list[PeakList | None] = ()) -> None:  # fmt: skip
+        """Show what ``st`` describes, with ``datasets`` and ``peaklists`` in the session's
+        order (None: its file was not found, and its entries are left out). Colours and levels
+        are as saved, not made afresh."""
         if st.palette in PALETTES:
             self.palette = st.palette
         self.level_exponent = st.level_exponent
@@ -1082,7 +1357,11 @@ class SpectrumWindow(QtWidgets.QMainWindow):
         self.view_tab.rebuild()
         self._update_plane_controls()
         self.update_crosshairs()
-        self.setWindowTitle(f"{self.title}: " + ", ".join(e.dataset.name for e in self.entries))
+        self._update_title()
+        for ps in st.peaklists:
+            pl = peaklists[ps.peaklist] if ps.peaklist < len(peaklists) else None
+            if pl is not None:
+                self.add_peaklist(pl, copy.deepcopy(ps.view))
         if st.view is not None and self.entries:
             self.vb.setRange(xRange=st.view[0], yRange=st.view[1], padding=0)
         else:
@@ -1454,7 +1733,13 @@ class ViewTab(QtWidgets.QWidget):
                 self.linked[name] = box
         self.planes_label = QtWidgets.QLabel()
         grid.addWidget(self.planes_label, 4, 1, 1, 4)
-        grid.setRowStretch(5, 1)
+        grid.addWidget(QtWidgets.QLabel("name"), 5, 0)
+        self.name = QtWidgets.QLineEdit()
+        self.name.setToolTip("The window's name, in its title and the main window's list; "
+                             "empty: Spectra N")  # fmt: skip
+        self.name.editingFinished.connect(lambda: self.window_.rename(self.name.text()))
+        grid.addWidget(self.name, 5, 1, 1, 4)
+        grid.setRowStretch(6, 1)
 
         self.overview = Overview(window)
         self.zbar = ZBar(window)
@@ -1475,6 +1760,12 @@ class ViewTab(QtWidgets.QWidget):
         lay.addWidget(self.mapping, 1)
 
     # ---------------------------------------------------------------- contents
+
+    def show_name(self) -> None:
+        w = self.window_
+        self.name.setPlaceholderText(f"Spectra {w.number}")
+        if not self.name.hasFocus():
+            self.name.setText(w.name)
 
     def rebuild(self) -> None:
         """After datasets or axes change: the nuclei to choose from, and the mapping table."""
