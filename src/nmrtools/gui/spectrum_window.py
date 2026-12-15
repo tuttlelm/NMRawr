@@ -19,7 +19,14 @@ import numpy as np
 import pyqtgraph as pg
 from PySide6 import QtCore, QtGui, QtWidgets
 
-from nmrtools.gui.contours import EMPTY, ContourCache, Lines, contour_lines_by_level, level_key
+from nmrtools.gui.contours import (
+    EMPTY,
+    ContourCache,
+    Lines,
+    contour_lines_by_level,
+    join_lines,
+    level_key,
+)
 from nmrtools.gui.keys import ACTIONS, KEY_SETS, PLANE_ACTIONS, action_for
 from nmrtools.gui.model import (
     AUTO_CLIMB,
@@ -29,10 +36,13 @@ from nmrtools.gui.model import (
     ContourSettings,
     Dataset,
     DatasetView,
+    WindowAxes,
     Workspace,
+    axis_name,
+    dataset_dims,
     level_exponent,
     power_of_ten,
-    readout,
+    readout_text,
 )
 from nmrtools.gui.timing import RedrawLog
 from nmrtools.plots import PALETTES, palette_colors
@@ -41,10 +51,17 @@ log = logging.getLogger(__name__)
 
 pg.setConfigOptions(useOpenGL=False, antialias=False, background="w", foreground="k")
 
-_LABELS = {"1H": "¹H, ppm", "15N": "¹⁵N, ppm", "13C": "¹³C, ppm"}
+_NUCLEI = {"1H": "¹H", "15N": "¹⁵N", "13C": "¹³C", "19F": "¹⁹F", "31P": "³¹P"}
 _CROSSHAIR_PENS = {"black": "#000000", "red": "#d62728"}
 SINGLE_COLORS = ("#000000", "#d40000")  # positive, negative: a window with one dataset
 ZOOM_STEP = 1.5
+STACK_WARN_VERTICES = 3_000_000  # a stack this big may redraw slowly: the window says so
+MAX_DRAWN_VERTICES = 5_000_000  # contour drawing stops here and says why: drawing this many
+# takes about 170 ms a redraw in software (the FimH overlay, 590,000, about 20 ms)
+INLINE_MS = 150  # contour work done at once; the rest goes on between window events
+TICK_MS = 40  # contour work per slice in the background
+SHOW_EVERY_MS = 200  # partial results drawn at most this often, and at most a fifth of the
+# time (the interval grows with how long drawing them takes)
 PAN_STEP = 0.1  # of the view, per key press or wheel notch
 
 
@@ -92,24 +109,17 @@ class Hub(QtCore.QObject):
             self.windows_changed.emit()
 
 
-PIXMAP_CACHE_KB = 512 * 1024  # room for the contour layers' kept images
-
-
 class ContourItem(pg.GraphicsObject):
     """Contour lines of one dataset and sign, drawn as one path.
 
-    Qt keeps the last rendering of the visible part as an image (device-coordinate cache), so
-    a repaint that changes nothing in the view (a window gaining or losing focus, a tooltip, a
-    crosshair moving across it) copies the image instead of drawing every vertex again; new
-    lines, a new pen, a zoom, or a pan (partly: the image is shifted) renew it. It costs a
-    viewport-sized image per layer, in Qt's pixmap cache (`PIXMAP_CACHE_KB`).
+    No kept image (Qt's device-coordinate cache): it made repaints that change nothing cheap,
+    but for layers larger than the view Qt shifts the kept image when panning and redraws only
+    the strip uncovered, which left stale and shifted contours on screen after wheel pans and
+    level steps (owner, 14 Dec 2026; reproduced offscreen on the FimH overlay).
     """
 
     def __init__(self, color: str, width: float = 1.0) -> None:
         super().__init__()
-        self.setCacheMode(QtWidgets.QGraphicsItem.CacheMode.DeviceCoordinateCache)
-        if QtGui.QPixmapCache.cacheLimit() < PIXMAP_CACHE_KB:
-            QtGui.QPixmapCache.setCacheLimit(PIXMAP_CACHE_KB)
         self._path = QtGui.QPainterPath()
         self._rect = QtCore.QRectF()
         self.key: tuple | None = None
@@ -262,9 +272,10 @@ class Entry:
     """One dataset in one window: its view, its contour settings and its drawn items."""
 
     dataset: Dataset
-    view: DatasetView
+    view: DatasetView | None  # None: the dataset lacks one of the window's nuclei
     settings: ContourSettings
     items: dict[int, ContourItem] = field(default_factory=dict)
+    dims: tuple[int, int, int | None] | None = None  # a chosen mapping (a repeated nucleus)
 
 
 def key_text(ev: QtGui.QKeyEvent) -> str:
@@ -298,6 +309,9 @@ class SpectrumWindow(QtWidgets.QMainWindow):
         self.hub = hub
         self.title = title
         self.entries: list[Entry] = []
+        self.axes: WindowAxes | None = None  # set by the first dataset
+        # crosshair positions of the axes not linked to the other windows ("x", "y")
+        self.local_crosshairs: dict[str, dict[str, float]] = {c: {} for c in CROSSHAIRS}
         # levels are shown in units of 10**level_exponent (still raw intensities); set from the
         # first datasets and then kept, so the numbers stay comparable while stepping
         self.level_exponent: int | None = None
@@ -332,12 +346,17 @@ class SpectrumWindow(QtWidgets.QMainWindow):
             self.lines[c] = (v, h)
 
         self._make_toolbar()
+        # the settings panel: tabs (docs/GUI.md, "Axes across windows")
         self.table = ContourTable(self)
-        dock = QtWidgets.QDockWidget("Contours", self)
-        dock.setObjectName("contours")
-        dock.setWidget(self.table)
+        self.view_tab = ViewTab(self)
+        self.tabs = QtWidgets.QTabWidget()
+        self.tabs.addTab(self.table, "Contours")
+        self.tabs.addTab(self.view_tab, "View")
+        dock = QtWidgets.QDockWidget("Settings", self)
+        dock.setObjectName("settings")
+        dock.setWidget(self.tabs)
         self.addDockWidget(QtCore.Qt.DockWidgetArea.BottomDockWidgetArea, dock)
-        self.contours_dock = dock
+        self.settings_dock = dock
         # panels at the right end of the toolbar, apart from the spectrum operations; a toggle,
         # pressed while the panel is open (and bringing it back after it is closed)
         spacer = QtWidgets.QWidget()
@@ -345,18 +364,35 @@ class SpectrumWindow(QtWidgets.QMainWindow):
                              QtWidgets.QSizePolicy.Policy.Preferred)  # fmt: skip
         self.toolbar.addWidget(spacer)
         show = dock.toggleViewAction()
-        show.setText("Contours")
-        show.setToolTip("Show or hide the contour settings")
+        show.setText("Settings")
+        show.setToolTip("Show or hide the settings (contours, view)")
         self.toolbar.addAction(show)
         self.readout_label = QtWidgets.QLabel()
         self.readout_label.setTextInteractionFlags(
             QtCore.Qt.TextInteractionFlag.TextSelectableByMouse)  # fmt: skip
         self.timing_label = QtWidgets.QLabel()
         self.statusBar().addWidget(self.readout_label, 1)
+        # contour work: planes still to compute (dataset, plane), done a slice at a time
+        self._queue: list[tuple[Entry, int]] = []
+        self._ready: dict[tuple, Lines] = {}
+        self._done = self._total = 0
+        self._show_after = 0.0
+        self._job = QtCore.QTimer(self, singleShot=True, interval=0)
+        self._job.timeout.connect(lambda: self._work(TICK_MS))
+        self.progress = QtWidgets.QProgressBar()
+        self.progress.setMaximumWidth(220)
+        self.progress.setFormat("contours: %v of %m planes")
+        self.stop_button = QtWidgets.QPushButton("Stop")
+        self.stop_button.setToolTip("Stop drawing contours (Esc); what is drawn stays")
+        self.stop_button.clicked.connect(lambda: self.stop_contours())
+        for widget in (self.progress, self.stop_button):
+            widget.hide()
+            self.statusBar().addPermanentWidget(widget)
         self.statusBar().addPermanentWidget(self.timing_label)
 
         hub.crosshairs_changed.connect(self.update_crosshairs)
         hub.keymap_changed.connect(self._update_tooltips)
+        self.vb.sigRangeChanged.connect(lambda *_: self.view_tab.show_ranges())
         self._update_tooltips()
 
     # ------------------------------------------------------------------ toolbar and keys
@@ -386,6 +422,10 @@ class SpectrumWindow(QtWidgets.QMainWindow):
             act.setToolTip(f"{ACTIONS[name]} ({keys})" if keys else ACTIONS[name])
 
     def handle_key(self, ev: QtGui.QKeyEvent) -> bool:
+        if ev.key() == QtCore.Qt.Key.Key_Escape and self._queue:
+            self.stop_contours()
+            ev.accept()
+            return True
         action = action_for(self.hub.keymap, key_text(ev), self._applies)
         if action is None:
             return False
@@ -410,7 +450,7 @@ class SpectrumWindow(QtWidgets.QMainWindow):
 
     @property
     def has_planes(self) -> bool:
-        return any(e.view.plane_axis is not None for e in self.entries)
+        return any(e.view is not None and e.view.plane_axis is not None for e in self.entries)
 
     def do(self, action: str) -> None:
         """Carry out a key-map action (a key or a toolbar button)."""
@@ -451,27 +491,128 @@ class SpectrumWindow(QtWidgets.QMainWindow):
     # ------------------------------------------------------------------ datasets
 
     def add_dataset(self, dataset: Dataset) -> Entry:
-        view = DatasetView.default(dataset)
         if self.level_exponent is None:
             self.level_exponent = level_exponent([dataset])
-        entry = Entry(dataset, view, ContourSettings.for_dataset(dataset))
-        if self.entries:
-            first = self.entries[0]
-            mine = (view.x_axis(dataset).nucleus, view.y_axis(dataset).nucleus)
-            theirs = (first.view.x_axis(first.dataset).nucleus,
-                      first.view.y_axis(first.dataset).nucleus)  # fmt: skip
-            if mine != theirs:
-                log.warning("%s: %s x %s on a window showing %s x %s", dataset.name, *mine,
-                            *theirs)  # fmt: skip
+        if self.axes is None:
+            self.axes = WindowAxes.for_dataset(dataset)
+        elif dataset.ndim == 3 and self.axes.z is None:
+            # the window's first 3D: planes through the axis left after x and y
+            options = dataset_dims(dataset, self.axes)
+            if options:
+                self.axes.add_z(dataset.spectrum.axes[options[0][2]])
+        entry = Entry(dataset, DatasetView.for_axes(dataset, self.axes),
+                      ContourSettings.for_dataset(dataset))  # fmt: skip
+        if entry.view is None:
+            self._not_shown(entry)
         self.entries.append(entry)
         self._recolor()
         self._update_axes()
         self.redraw_contours()
         self.table.rebuild()
+        self.view_tab.rebuild()
         self._update_plane_controls()
         self.update_crosshairs()
         self.setWindowTitle(f"{self.title}: " + ", ".join(e.dataset.name for e in self.entries))
         return entry
+
+    def _not_shown(self, e: Entry) -> None:
+        a = self.axes
+        wanted = " x ".join(n for n in (a.x, a.y, a.z) if n)
+        msg = f"{e.dataset.name} ({e.dataset.describe()}) has no axes matching {wanted}: not shown"
+        log.warning("%s: %s", self.title, msg)
+        self.statusBar().showMessage(msg, 6000)
+
+    def set_axes(self, x: str, y: str, z: str | None = None) -> None:
+        """Show ``x`` across, ``y`` up and planes through ``z`` (nuclei); each dataset follows
+        by its own nuclei. A new z starts at the middle plane of the first 3D."""
+        old = self.axes
+        for e in self.entries:  # mapped again by nucleus
+            e.dims = None
+        self.axes = WindowAxes(x, y, None, None)
+        if z is not None and old is not None and old.z == z:
+            self.axes.z, self.axes.z_range = z, old.z_range
+        elif z is not None:
+            for e in self.entries:
+                if e.dataset.ndim != 3:
+                    continue
+                names = [n for n in e.dataset.nuclei]
+                if z in names and x in names and y in names:
+                    self.axes.add_z(e.dataset.spectrum.axes[names.index(z)])
+                    break
+        self._remap()
+        self.local_crosshairs = {c: {} for c in CROSSHAIRS}
+        self.cause = "plane"
+        self._update_axes()
+        self.redraw_contours()
+        self.full()
+        self.update_crosshairs()
+        self._update_plane_controls()
+        self.view_tab.rebuild()
+
+    def set_linked(self, axis: str, on: bool) -> None:
+        """Whether ``axis``'s crosshair position is shared with the other windows. An axis
+        unlinked keeps where its crosshair was; one linked moves to the shared position (and
+        follows it from then on)."""
+        before = {c: self.crosshair(c) for c in CROSSHAIRS}
+        was = {a: self.axes.linked(a) for a in ("x", "y")}
+        self.axes.set_linked(axis, on)
+        for a, i in (("x", 0), ("y", 1)):
+            if was[a] and not self.axes.linked(a):
+                for c in CROSSHAIRS:
+                    if before[c][i] is not None:
+                        self.local_crosshairs[c][a] = before[c][i]
+        self.update_crosshairs()
+        self.view_tab.show_links()
+
+    def _remap(self) -> None:
+        for e in self.entries:
+            e.view = DatasetView.for_axes(e.dataset, self.axes, e.dims)
+            if e.view is None:
+                self._not_shown(e)
+
+    def set_dims(self, e: Entry, dims: tuple[int, int, int | None]) -> None:
+        """Which array axes of ``e``'s dataset go on x, y and z: any, chosen in the view tab
+        (two of one nucleus, or a dimension labelled wrongly)."""
+        e.dims = tuple(dims)
+        e.view = DatasetView.for_axes(e.dataset, self.axes, e.dims)
+        self.cause = "plane"
+        self._update_axes()
+        self.redraw_contours([e])
+        self._update_plane_controls()
+        self.update_crosshairs()
+
+    def set_z_range(self, low: float, high: float) -> None:
+        """Show the planes with shifts in [low, high] ppm (one plane: the plane view; more: a
+        stack), in every 3D of the window."""
+        if self.axes is None or self.axes.z is None:
+            return
+        self.axes.set_z_range(low, high)
+        changed = []
+        for e in self.entries:
+            if e.view is not None and e.view.plane_axis is not None:
+                before = e.view.planes
+                e.view.set_z(e.dataset, *self.axes.z_range)
+                if e.view.planes != before:
+                    changed.append(e)
+        if changed:
+            self.cause = "plane"
+            self.redraw_contours(changed)
+            self._warn_big_stack()
+        self._update_plane_controls()
+        self.view_tab.show_ranges()
+
+    def _warn_big_stack(self) -> None:
+        n = self.n_vertices
+        if n > STACK_WARN_VERTICES:
+            msg = (f"{n:,} contour vertices in this stack: redrawing may be slow (fewer planes "
+                   f"or a higher level helps)")  # fmt: skip
+            log.warning("%s: %s", self.title, msg)
+            self.statusBar().showMessage(msg, 8000)
+
+    def first_3d(self) -> Entry | None:
+        """The 3D whose planes the window steps by: the first selected, else the first."""
+        threes = [e for e in self.entries if e.view is not None and e.view.plane_axis is not None]
+        return next((e for e in threes if e.settings.selected), threes[0] if threes else None)
 
     def _recolor(self) -> None:
         """One dataset: positive black, negative red. An overlay: the window's palette in list
@@ -498,21 +639,32 @@ class SpectrumWindow(QtWidgets.QMainWindow):
     def _update_axes(self) -> None:
         if not self.entries:
             return
-        e = self.entries[0]
-        for side, ax in (("bottom", e.view.x_axis(e.dataset)), ("left", e.view.y_axis(e.dataset))):
-            self.plot.setLabel(side, _LABELS.get(ax.nucleus, f"{ax.label}, ppm"))
+        shown = next((e for e in self.entries if e.view is not None), None)
+        repeated = self.axes.x == self.axes.y
+        for side, axis in (("bottom", "x"), ("left", "y")):
+            nucleus = self.axes.nucleus(axis)
+            title = _NUCLEI.get(nucleus, nucleus)
+            if repeated and shown is not None:  # which 1H: its label, else its dimension
+                dim = shown.view.x if axis == "x" else shown.view.y
+                label = shown.dataset.spectrum.axes[dim].label
+                plain = label.strip().lstrip("0123456789").upper() in ("H", "C", "N", "F", "P")
+                title += f" (dim {dim + 1})" if plain else f" ({label})"
+            self.plot.setLabel(side, f"{title}, ppm")
 
     def redraw_contours(self, entries: list[Entry] | None = None) -> None:
-        """Bring the drawn contours up to date with each dataset's view and settings."""
+        """Bring the drawn contours up to date with each dataset's view and settings. Planes
+        whose lines are cached are drawn at once; the others are computed for up to
+        `INLINE_MS` here and then a slice at a time between window events, drawn as they
+        come, with progress and Stop in the status bar. A newer request for a dataset replaces
+        its pending work."""
         for z, e in enumerate(self.entries):
             if entries is not None and e not in entries:
                 continue
-            levels = e.settings.levels(e.dataset)
+            self._queue = [t for t in self._queue if t[0] is not e]
+            signs = self._signs(e)
             for sign in (1, -1):
-                wanted = e.settings.shown and (e.settings.positive if sign > 0
-                                               else e.settings.negative)  # fmt: skip
                 item = e.items.get(sign)
-                if not wanted:
+                if sign not in signs:
                     if item is not None:
                         item.hide()
                     continue
@@ -522,19 +674,157 @@ class SpectrumWindow(QtWidgets.QMainWindow):
                 item.setZValue(z)
                 item.set_pen(e.settings.pos_color if sign > 0 else e.settings.neg_color,
                              e.settings.width, dashed=False)  # fmt: skip
-                key = (id(e.dataset), e.view.key(), sign, tuple(level_key(v) for v in levels))
-                if item.key != key:
-                    item.set_lines(self._lines(e, levels, sign), key)
-                item.show()
+            if not signs:
+                continue
+            levels = e.settings.levels(e.dataset)
+            for plane in e.view.plane_list():
+                missing = False
+                for sign in signs:
+                    k = self._ready_key(e, plane, sign, levels)
+                    if k in self._ready:
+                        continue
+                    found = self.hub.cache.cached_levels(
+                        (id(e.dataset), e.view.key(plane), sign), levels)  # fmt: skip
+                    if found is None:
+                        missing = True
+                    else:
+                        self._ready[k] = found
+                if missing:
+                    self._queue.append((e, plane))
+            self._assemble(e)
+        if self._queue:
+            if not self._job.isActive():
+                self._done, self._total = 0, len(self._queue)
+                self._work(INLINE_MS)
+            else:  # a newer request: the count starts again for it
+                self._done, self._total = 0, len(self._queue)
+                self._show_progress()
         self.update_readout()
 
-    def _lines(self, e: Entry, levels: np.ndarray, sign: int) -> Lines:
-        """The lines of one dataset and sign: from the cache, level by level, computing only the
-        levels it does not hold."""
+    def _signs(self, e: Entry) -> list[int]:
+        if e.view is None or not e.settings.shown:
+            return []
+        return [s for s, on in ((1, e.settings.positive), (-1, e.settings.negative)) if on]
+
+    @staticmethod
+    def _ready_key(e: Entry, plane: int, sign: int, levels: np.ndarray) -> tuple:
+        return (id(e), e.view.key(plane), sign, tuple(level_key(v) for v in levels))
+
+    def _assemble(self, e: Entry) -> None:
+        """Draw what is ready of ``e``'s planes (all of them, or a part while computing)."""
+        levels = e.settings.levels(e.dataset)
+        lk = tuple(level_key(v) for v in levels)
+        for sign in self._signs(e):
+            key = (id(e.dataset), e.view.key(), e.view.planes, sign, lk)
+            item = e.items[sign]
+            if item.key == key:
+                item.show()
+                continue
+            parts = [self._ready.get(self._ready_key(e, p, sign, levels))
+                     for p in e.view.plane_list()]  # fmt: skip
+            complete = all(p is not None for p in parts)
+            item.set_lines(join_lines([p for p in parts if p is not None]),
+                           key if complete else None)  # fmt: skip
+            item.show()
+
+    def _work(self, budget_ms: float) -> None:
+        """Compute queued planes for up to ``budget_ms``, then draw and go on later."""
+        t0 = time.perf_counter()
+        touched: list[Entry] = []
+        computed = 0
+        while self._queue and (computed == 0 or (time.perf_counter() - t0) * 1000 < budget_ms):
+            computed += 1  # at least one plane per slice, so the work always moves on
+            e, plane = self._queue.pop(0)
+            if e not in self.entries or e.view is None:
+                continue
+            levels = e.settings.levels(e.dataset)
+            for sign in self._signs(e):
+                k = self._ready_key(e, plane, sign, levels)
+                if k not in self._ready:
+                    self._ready[k] = self._plane_lines(e, levels, sign, plane)
+            self._done += 1
+            if e not in touched:
+                touched.append(e)
+        if self._queue and self._ready_vertices() > MAX_DRAWN_VERTICES:
+            n = self._ready_vertices()
+            self.stop_contours(
+                f"contours stopped at {self._done} of {self._total} planes: {n:,} vertices "
+                f"(limit {MAX_DRAWN_VERTICES:,}); raise the level or narrow the z "
+                f"range")  # fmt: skip
+            return
+        now = time.perf_counter()
+        if not self._queue or now >= self._show_after:
+            self.cause = "drawing"  # partial results (not "contours", the computing time)
+            for e in touched:
+                self._assemble(e)
+            took = time.perf_counter() - now
+            self._show_after = time.perf_counter() + max(SHOW_EVERY_MS / 1000, 4 * took)
+        if self._queue:
+            self._show_progress()
+            self._job.start()
+        else:
+            self._finish()
+
+    def _ready_vertices(self) -> int:
+        """Vertices of the lines computed for what is to be shown now."""
+        n = 0
+        for e in self.entries:
+            if e.view is None:
+                continue
+            levels = e.settings.levels(e.dataset)
+            for p in e.view.plane_list():
+                for sign in self._signs(e):
+                    lines = self._ready.get(self._ready_key(e, p, sign, levels))
+                    if lines is not None:
+                        n += lines.n_vertices
+        return n
+
+    def _show_progress(self) -> None:
+        self.progress.setRange(0, max(1, self._total))
+        self.progress.setValue(self._done)
+        self.progress.show()
+        self.stop_button.show()
+
+    def _finish(self) -> None:
+        self.progress.hide()
+        self.stop_button.hide()
+        # keep only what is shown now
+        wanted = {self._ready_key(e, p, s, e.settings.levels(e.dataset))
+                  for e in self.entries if e.view is not None
+                  for p in e.view.plane_list() for s in self._signs(e)}  # fmt: skip
+        self._ready = {k: v for k, v in self._ready.items() if k in wanted}
+
+    def stop_contours(self, message: str | None = None) -> None:
+        """Stop computing contours; what is drawn stays."""
+        if not self._queue and message is None:
+            return
+        message = message or f"contours stopped: {self._done} of {self._total} planes drawn"
+        self._queue.clear()
+        self._job.stop()
+        for e in self.entries:
+            if e.view is not None:
+                self._assemble(e)
+        self._finish()
+        log.info("%s: %s", self.title, message)
+        self.statusBar().showMessage(message, 10000)
+
+    def finish_contours(self) -> None:
+        """Compute everything pending now (for the bench and tests)."""
+        while self._queue:
+            self._work(1e9)
+
+    @property
+    def drawing(self) -> bool:
+        """Whether contour work is pending."""
+        return bool(self._queue)
+
+    def _plane_lines(self, e: Entry, levels: np.ndarray, sign: int, plane: int) -> Lines:
+        """One plane's lines at ``levels``: from the cache, computing only the levels it does
+        not hold."""
 
         def compute(missing: np.ndarray) -> list[Lines]:
             xa, ya = e.view.x_axis(e.dataset), e.view.y_axis(e.dataset)
-            z = e.view.plane_data(e.dataset)
+            z = e.view.plane_data(e.dataset, plane)
             out = contour_lines_by_level(sign * z, missing, (float(xa.ppm(0)), -xa.ppm_per_point),
                                          (float(ya.ppm(0)), -ya.ppm_per_point))  # fmt: skip
             ms = sum(p.seconds for p in out) * 1000
@@ -546,7 +836,7 @@ class SpectrumWindow(QtWidgets.QMainWindow):
 
         if not len(levels):
             return EMPTY
-        return self.hub.cache.levels((id(e.dataset), e.view.key(), sign), levels, compute)
+        return self.hub.cache.levels((id(e.dataset), e.view.key(plane), sign), levels, compute)
 
     @property
     def n_vertices(self) -> int:
@@ -560,9 +850,18 @@ class SpectrumWindow(QtWidgets.QMainWindow):
             return None
         xs, ys = [], []
         for e in self.entries:
-            xs.extend(e.view.x_axis(e.dataset).limits)
-            ys.extend(e.view.y_axis(e.dataset).limits)
+            if e.view is not None:
+                xs.extend(e.view.x_axis(e.dataset).limits)
+                ys.extend(e.view.y_axis(e.dataset).limits)
+        if not xs:
+            return None
         return (min(xs), max(xs)), (min(ys), max(ys))
+
+    def z_limits(self) -> tuple[float, float] | None:
+        """The z range covering every 3D shown."""
+        zs = [v for e in self.entries if e.view is not None and e.view.plane_axis is not None
+              for v in e.view.plane_axis_obj(e.dataset).limits]  # fmt: skip
+        return (min(zs), max(zs)) if zs else None
 
     def full(self) -> None:
         lim = self.limits()
@@ -572,10 +871,8 @@ class SpectrumWindow(QtWidgets.QMainWindow):
 
     def expand(self) -> None:
         """Zoom to the box between the black and red crosshairs."""
-        nx, ny = self.nuclei()
-        ch = self.hub.workspace.crosshairs
-        pts = [(ch.get(c, nx), ch.get(c, ny)) for c in CROSSHAIRS]
-        if any(v is None for p in pts for v in p) or nx is None:
+        pts = [self.crosshair(c) for c in CROSSHAIRS]
+        if any(v is None for p in pts for v in p):
             self.statusBar().showMessage("place both crosshairs first", 3000)
             return
         (x0, y0), (x1, y1) = pts
@@ -585,47 +882,63 @@ class SpectrumWindow(QtWidgets.QMainWindow):
         self.vb.setRange(xRange=(x0, x1), yRange=(y0, y1), padding=0)
 
     def nuclei(self) -> tuple[str | None, str | None]:
-        if not self.entries:
+        if self.axes is None:
             return None, None
-        e = self.entries[0]
-        xa, ya = e.view.x_axis(e.dataset), e.view.y_axis(e.dataset)
-        return xa.nucleus or xa.label, ya.nucleus or ya.label
+        return self.axes.x, self.axes.y
 
     def step_planes(self, n: int) -> None:
-        """Step the selected 3D datasets ``n`` planes."""
-        changed = [e for e in self.selected()
-                   if e.view.plane_axis is not None and e.view.step(e.dataset, n)]  # fmt: skip
-        if changed:
-            self.cause = "plane"
-            self.redraw_contours(changed)
-            self._update_plane_controls()
+        """Move the window's z range ``n`` planes (of `first_3d`), keeping its width: every 3D
+        follows, by ppm."""
+        ref = self.first_3d()
+        if ref is None:
+            return
+        if self.axes.step_z(ref.view.plane_axis_obj(ref.dataset), n):
+            self.set_z_range(*self.axes.z_range)
 
     def _update_plane_controls(self) -> None:
-        threes = [e for e in self.entries if e.view.plane_axis is not None]
+        ref = self.first_3d() if self.axes is not None else None
         for name in ("plane_prev", "plane_next"):
-            self.actions_[name].setVisible(bool(threes))
-        if not threes:
+            self.actions_[name].setVisible(ref is not None)
+        if ref is None:
             self.plane_label.setText("")
             return
-        e = next((e for e in threes if e.settings.selected), threes[0])
-        ax = e.view.plane_axis_obj(e.dataset)
-        self.plane_label.setText(f"  {ax.nucleus or ax.label} {e.view.plane_ppm(e.dataset):.2f} "
-                                 f"ppm  ({e.view.plane + 1}/{ax.size})  ")  # fmt: skip
+        ax = ref.view.plane_axis_obj(ref.dataset)
+        a, b = ref.view.planes
+        low, high = ref.view.z_ppm(ref.dataset)
+        if a == b:
+            text = f"{self.axes.z} {low:.2f} ppm ({a + 1}/{ax.size})"
+        else:
+            text = f"{self.axes.z} {low:.2f}-{high:.2f} ppm (planes {a + 1}-{b + 1} of {ax.size})"
+        self.plane_label.setText(f"  {text}  ")
 
     # ------------------------------------------------------------------ crosshairs
 
+    def crosshair(self, color: str) -> tuple[float | None, float | None]:
+        """The crosshair's (x, y) in this window: a linked axis from the position shared by
+        nucleus, an unlinked one from the window's own."""
+        if self.axes is None:
+            return None, None
+        ch = self.hub.workspace.crosshairs
+        return tuple(ch.get(color, self.axes.nucleus(a)) if self.axes.linked(a)
+                     else self.local_crosshairs[color].get(a) for a in ("x", "y"))  # fmt: skip
+
     def place_crosshair(self, color: str, pos: QtCore.QPointF) -> None:
-        nx, ny = self.nuclei()
-        if nx is None:
+        if self.axes is None:
             return
-        self.hub.place_crosshair(color, {nx: pos.x(), ny: pos.y()})
+        shared = {}
+        for axis, v in (("x", pos.x()), ("y", pos.y())):
+            if self.axes.linked(axis):
+                shared[self.axes.nucleus(axis)] = v
+            else:
+                self.local_crosshairs[color][axis] = v
+        if shared:
+            self.hub.place_crosshair(color, shared)  # every window follows, this one too
+        else:
+            self.update_crosshairs()
 
     def update_crosshairs(self) -> None:
-        nx, ny = self.nuclei()
-        ch = self.hub.workspace.crosshairs
         for c, (v, h) in self.lines.items():
-            for line, nucleus in ((v, nx), (h, ny)):
-                p = None if nucleus is None else ch.get(c, nucleus)
+            for line, p in zip((v, h), self.crosshair(c), strict=True):
                 if p is None:
                     line.hide()
                 else:
@@ -634,20 +947,18 @@ class SpectrumWindow(QtWidgets.QMainWindow):
         self.update_readout()
 
     def update_readout(self) -> None:
-        shown = [e for e in self.entries if e.settings.shown]
+        shown = [e for e in self.entries if e.settings.shown and e.view is not None]
         if not shown:
             self.readout_label.setText("")
             return
         e = shown[0]
-        nx, ny = self.nuclei()
-        ch = self.hub.workspace.crosshairs
+        positions = {c: self.crosshair(c) for c in CROSSHAIRS}
         values = {}
-        for c in CROSSHAIRS:
-            x, y = ch.get(c, nx), ch.get(c, ny)
+        for c, (x, y) in positions.items():
             if x is not None and y is not None:
                 values[c] = e.view.value_at(e.dataset, x, y)
         axes = (e.view.x_axis(e.dataset), e.view.y_axis(e.dataset))
-        self.readout_label.setText(readout(ch, axes, values))
+        self.readout_label.setText(readout_text(positions, axes, values))
 
     # ------------------------------------------------------------------ timing
 
@@ -660,6 +971,8 @@ class SpectrumWindow(QtWidgets.QMainWindow):
         self._flush.start()
 
     def closeEvent(self, ev) -> None:  # noqa: N802
+        self._queue.clear()
+        self._job.stop()
         self.timing.flush()
         self.hub.forget(self)
         super().closeEvent(ev)
@@ -734,7 +1047,7 @@ class ContourTable(QtWidgets.QWidget):
     """Contour settings, one row per dataset of the window (docs/GUI.md, "Contour settings")."""
 
     COLUMNS = ("shown", "selected", "dataset", "+", "+ colour", "-", "- colour", "level",
-               "lines", "climb", "width", "planes through")  # fmt: skip
+               "lines", "climb", "width")  # fmt: skip
 
     @classmethod
     def col(cls, name: str) -> int:
@@ -755,7 +1068,6 @@ class ContourTable(QtWidgets.QWidget):
                      "largest value)",
             "climb": "Ratio between one contour level and the next",
             "width": "Line width, pixels",
-            "planes through": "The axis the planes step through (3D)",
         }  # fmt: skip
         for col, name in enumerate(self.COLUMNS):
             if name in tips:
@@ -901,14 +1213,6 @@ class ContourTable(QtWidgets.QWidget):
             for name, col, wid in cells:
                 self.grid.setCellWidget(row, self.col(col), wid)
                 w[name] = wid
-            if e.dataset.ndim == 3:
-                combo = QtWidgets.QComboBox()
-                for i, ax in enumerate(e.dataset.spectrum.axes):
-                    combo.addItem(ax.nucleus or ax.label, i)
-                combo.currentIndexChanged.connect(
-                    lambda i, e=e, c=combo: self._set_plane_axis(e, c.itemData(i)))  # fmt: skip
-                self.grid.setCellWidget(row, self.col("planes through"), combo)
-                w["plane_axis"] = combo
             self._widgets.append(w)
         self.refresh()
         self.grid.resizeColumnsToContents()
@@ -934,11 +1238,6 @@ class ContourTable(QtWidgets.QWidget):
                 color = getattr(s, name)
                 w[name].setStyleSheet(_swatch(color))
                 w[name].setToolTip(color)
-            if "plane_axis" in w:
-                combo = w["plane_axis"]
-                combo.blockSignals(True)
-                combo.setCurrentIndex(combo.findData(e.view.plane_axis))
-                combo.blockSignals(False)
         first = next((e.settings for e in self.window_.entries if e.settings.selected), None)
         for name, box in self.controls.items():
             box.setEnabled(first is not None)
@@ -969,12 +1268,352 @@ class ContourTable(QtWidgets.QWidget):
             self.window_.redraw_contours([e])
             self.refresh()
 
-    def _set_plane_axis(self, e: Entry, axis: int) -> None:
-        e.view.set_plane_axis(e.dataset, axis)
+
+class ViewTab(QtWidgets.QWidget):
+    """The window's axes and ranges (docs/GUI.md, "Axes across windows", "3D views"): a row per
+    axis (x, y and, for 3D data, z) with its nucleus, its range in ppm, quick ranges and, for
+    x and y, whether its crosshair position is linked to the other windows; an overview of the
+    whole spectrum with the part shown; and per dataset which of its dimensions is on x, y and
+    z (any: two of one nucleus, or a dimension labelled wrongly). A z range within one plane
+    shows that plane, a wider one a stack of every plane in it."""
+
+    ROWS = ("x", "y", "z")
+    QUICK = ("full", "first half", "last half")
+    QUICK_Z = ("first plane", "centre plane", "last plane")
+
+    def __init__(self, window: SpectrumWindow) -> None:
+        super().__init__()
+        self.window_ = window
+        grid = QtWidgets.QGridLayout()
+        for col, text in enumerate(("", "nucleus", "from (ppm)", "to (ppm)", "", "linked")):
+            grid.addWidget(QtWidgets.QLabel(text), 0, col)
+        self.nucleus: dict[str, QtWidgets.QComboBox] = {}
+        self.low: dict[str, QtWidgets.QLineEdit] = {}
+        self.high: dict[str, QtWidgets.QLineEdit] = {}
+        self.quick: dict[str, QtWidgets.QToolButton] = {}
+        self.linked: dict[str, QtWidgets.QCheckBox] = {}
+        validator = QtGui.QDoubleValidator(self)
+        validator.setLocale(QtCore.QLocale.c())  # a point, whatever the system's locale
+        for row, name in enumerate(self.ROWS, start=1):
+            grid.addWidget(QtWidgets.QLabel(name), row, 0)
+            combo = QtWidgets.QComboBox()
+            combo.activated.connect(lambda i, n=name: self._pick_nucleus(n))
+            grid.addWidget(combo, row, 1)
+            self.nucleus[name] = combo
+            for col, store in ((2, self.low), (3, self.high)):
+                edit = QtWidgets.QLineEdit()
+                edit.setValidator(validator)
+                edit.setMaximumWidth(90)
+                edit.editingFinished.connect(lambda n=name: self._typed(n))
+                grid.addWidget(edit, row, col)
+                store[name] = edit
+            button = QtWidgets.QToolButton()
+            button.setText("range")
+            button.setPopupMode(QtWidgets.QToolButton.ToolButtonPopupMode.InstantPopup)
+            menu = QtWidgets.QMenu(button)
+            for text in self.QUICK + (self.QUICK_Z if name == "z" else ()):
+                menu.addAction(text, lambda n=name, t=text: self.quick_range(n, t))
+            button.setMenu(menu)
+            grid.addWidget(button, row, 4)
+            self.quick[name] = button
+            if name != "z":
+                box = QtWidgets.QCheckBox()
+                box.setToolTip("The crosshair position on this axis is shared with every window "
+                               "showing its nucleus; unticked, this window keeps its own (one "
+                               "axis per nucleus is linked)")  # fmt: skip
+                box.toggled.connect(lambda on, n=name: self.window_.set_linked(n, on))
+                grid.addWidget(box, row, 5)
+                self.linked[name] = box
+        self.planes_label = QtWidgets.QLabel()
+        grid.addWidget(self.planes_label, 4, 1, 1, 4)
+        grid.setRowStretch(5, 1)
+
+        self.overview = Overview(window)
+        self.zbar = ZBar(window)
+        middle = QtWidgets.QVBoxLayout()
+        middle.addWidget(self.overview)
+        middle.addWidget(self.zbar)
+        middle.addStretch(1)
+
+        self.mapping = QtWidgets.QTableWidget(0, 4)
+        self.mapping.setHorizontalHeaderLabels(["dataset", "x", "y", "z"])
+        self.mapping.verticalHeader().hide()
+        self.mapping.setToolTip("Which dimension of each dataset is on x, y and z")
+
+        lay = QtWidgets.QHBoxLayout(self)
+        lay.setContentsMargins(4, 4, 4, 4)
+        lay.addLayout(grid)
+        lay.addLayout(middle)
+        lay.addWidget(self.mapping, 1)
+
+    # ---------------------------------------------------------------- contents
+
+    def rebuild(self) -> None:
+        """After datasets or axes change: the nuclei to choose from, and the mapping table."""
         w = self.window_
-        w.cause = "plane"
-        w._update_axes()
-        w.redraw_contours([e])
-        w._update_plane_controls()
-        w.full()
-        w.update_crosshairs()
+        if w.axes is None:
+            return
+        two = sorted({n for e in w.entries for n in e.dataset.nuclei})
+        three = sorted({n for e in w.entries if e.dataset.ndim == 3 for n in e.dataset.nuclei})
+        current = {"x": w.axes.x, "y": w.axes.y, "z": w.axes.z}
+        for name, options in (("x", two), ("y", two), ("z", three)):
+            combo = self.nucleus[name]
+            combo.blockSignals(True)
+            combo.clear()
+            combo.addItems(options)
+            combo.setCurrentIndex(max(0, combo.findText(current[name] or "")))
+            combo.blockSignals(False)
+        has_z = w.axes.z is not None
+        for widget in (self.nucleus["z"], self.low["z"], self.high["z"], self.quick["z"],
+                       self.zbar):  # fmt: skip
+            widget.setEnabled(has_z)
+        self.mapping.setRowCount(0)
+        self.mapping.setRowCount(len(w.entries))
+        for row, e in enumerate(w.entries):
+            self.mapping.setItem(row, 0, QtWidgets.QTableWidgetItem(e.dataset.name))
+            dims = self._dims(e)
+            for col, axis in enumerate(("x", "y", "z"), start=1):
+                if axis == "z" and e.dataset.ndim == 2:
+                    self.mapping.setItem(row, col, QtWidgets.QTableWidgetItem("-"))
+                    continue
+                combo = QtWidgets.QComboBox()
+                for i, ax in enumerate(e.dataset.spectrum.axes):
+                    combo.addItem(f"{ax.label} ({axis_name(ax)}, dim {i + 1})", i)
+                combo.setCurrentIndex(combo.findData(dims[col - 1]))
+                want = w.axes.nucleus(axis)
+                got = axis_name(e.dataset.spectrum.axes[dims[col - 1]])
+                if e.view is None:
+                    combo.setToolTip("not shown: its nuclei do not match the window's; choose "
+                                     "its dimensions to show it")  # fmt: skip
+                elif want is not None and got != want:
+                    combo.setStyleSheet("QComboBox { color: #c05000; font-weight: bold; }")
+                    combo.setToolTip(f"{want} window axis, dimension of {got}")
+                combo.activated.connect(
+                    lambda i, e=e, a=col - 1, c=combo: self._pick_dim(e, a, c.itemData(i)))
+                self.mapping.setCellWidget(row, col, combo)
+        self.mapping.resizeColumnsToContents()
+        self.show_links()
+        self.show_ranges()
+
+    @staticmethod
+    def _dims(e: Entry) -> tuple[int, int, int | None]:
+        """``e``'s dimensions on x, y, z: as shown, or (not shown) direct across, then in
+        order."""
+        if e.view is not None:
+            return e.view.x, e.view.y, e.view.plane_axis
+        n = e.dataset.ndim
+        rest = list(range(n - 1))
+        return n - 1, rest[0], rest[1] if n == 3 else None
+
+    def show_links(self) -> None:
+        w = self.window_
+        for axis, box in self.linked.items():
+            box.blockSignals(True)
+            box.setChecked(w.axes.linked(axis))
+            box.blockSignals(False)
+
+    def show_ranges(self) -> None:
+        """Show the current ranges (not in a box being typed in)."""
+        w = self.window_
+        if w.axes is None:
+            return
+        (x0, x1), (y0, y1) = w.vb.viewRange()
+        values = {"x": (x0, x1), "y": (y0, y1), "z": w.axes.z_range}
+        for name, rng in values.items():
+            for edit, v in ((self.low[name], None if rng is None else min(rng)),
+                            (self.high[name], None if rng is None else max(rng))):  # fmt: skip
+                if not edit.hasFocus():
+                    edit.setText("" if v is None else f"{v:.3f}")
+        ref = w.first_3d()
+        self.planes_label.setText(w.plane_label.text().strip() if ref is not None else "")
+        self.overview.update()
+        self.zbar.update()
+
+    # ---------------------------------------------------------------- changes
+
+    def _pick_nucleus(self, name: str) -> None:
+        w = self.window_
+        new = self.nucleus[name].currentText()
+        current = {"x": w.axes.x, "y": w.axes.y, "z": w.axes.z}
+        if not new or new == current[name]:
+            return
+        twice = any(e.dataset.nuclei.count(new) > 1 for e in w.entries)
+        for other, nucleus in current.items():  # the nucleus was on another axis: swap,
+            if other != name and nucleus == new and not twice:  # unless it can be on two
+                current[other] = current[name]
+        current[name] = new
+        w.set_axes(current["x"], current["y"], current["z"])
+
+    def _pick_dim(self, e: Entry, axis: int, dim: int) -> None:
+        """Put dimension ``dim`` of ``e`` on window axis ``axis`` (0 x, 1 y, 2 z); the axis it
+        was on takes this one's (a swap)."""
+        dims = list(self._dims(e))
+        if dims[axis] == dim:
+            return
+        if dim in dims:
+            dims[dims.index(dim)] = dims[axis]
+        dims[axis] = dim
+        self.window_.set_dims(e, tuple(dims))
+        self.rebuild()
+
+    def _typed(self, name: str) -> None:
+        try:
+            low, high = float(self.low[name].text()), float(self.high[name].text())
+        except ValueError:
+            return
+        self.set_range(name, low, high)
+
+    def set_range(self, name: str, low: float, high: float) -> None:
+        """Show ``low``-``high`` ppm on axis ``name`` (x, y or z)."""
+        w = self.window_
+        low, high = min(low, high), max(low, high)
+        if name == "z":
+            w.set_z_range(low, high)
+        elif high > low:
+            w.cause = "zoom"
+            w.vb.setRange(**{f"{name}Range": (low, high)}, padding=0)
+
+    def quick_range(self, name: str, which: str) -> None:
+        """A quick range: full, first half (the first points: higher ppm), last half; for z also
+        the first, centre or last plane (of the 3D the window steps by)."""
+        w = self.window_
+        if name == "z":
+            ref = w.first_3d()
+            if ref is None:
+                return
+            ax = ref.view.plane_axis_obj(ref.dataset)
+            planes = {"first plane": 0, "centre plane": ax.size // 2, "last plane": ax.size - 1}
+            if which in planes:
+                p = float(ax.ppm(planes[which]))
+                self.set_range("z", p, p)
+                return
+            low, high = w.z_limits()
+        else:
+            lim = w.limits()
+            if lim is None:
+                return
+            low, high = lim[0] if name == "x" else lim[1]
+        mid = (low + high) / 2
+        rng = {"full": (low, high), "first half": (mid, high), "last half": (low, mid)}[which]
+        self.set_range(name, *rng)
+
+
+class Overview(QtWidgets.QWidget):
+    """The whole spectrum (x and y) with the part shown marked; a click or drag centres the
+    view there."""
+
+    def __init__(self, window: SpectrumWindow) -> None:
+        super().__init__()
+        self.window_ = window
+        self.setMinimumSize(160, 110)
+        self.setToolTip("The whole spectrum; the box is the part shown (click or drag to move)")
+
+    def _frame(self) -> QtCore.QRectF:
+        return QtCore.QRectF(self.rect()).adjusted(3, 3, -3, -3)
+
+    def _to_widget(self, x: float, y: float) -> QtCore.QPointF:
+        (x0, x1), (y0, y1) = self.window_.limits()
+        f = self._frame()
+        # ppm runs right to left and top to bottom, as in the spectrum
+        return QtCore.QPointF(f.left() + (x1 - x) / (x1 - x0) * f.width(),
+                              f.top() + (y - y0) / (y1 - y0) * f.height())  # fmt: skip
+
+    def _to_ppm(self, p: QtCore.QPointF) -> tuple[float, float]:
+        (x0, x1), (y0, y1) = self.window_.limits()
+        f = self._frame()
+        return (x1 - (p.x() - f.left()) / f.width() * (x1 - x0),
+                y0 + (p.y() - f.top()) / f.height() * (y1 - y0))  # fmt: skip
+
+    def paintEvent(self, ev) -> None:  # noqa: N802
+        p = QtGui.QPainter(self)
+        p.fillRect(self.rect(), QtGui.QColor("white"))
+        if self.window_.limits() is None:
+            return
+        p.setPen(QtGui.QColor("#808080"))
+        p.drawRect(self._frame())
+        (vx0, vx1), (vy0, vy1) = self.window_.vb.viewRange()
+        box = QtCore.QRectF(self._to_widget(vx1, vy0), self._to_widget(vx0, vy1)).normalized()
+        p.setPen(QtGui.QPen(QtGui.QColor("#1f3a93"), 1.5))
+        p.setBrush(QtGui.QColor(31, 58, 147, 40))
+        p.drawRect(box.intersected(self._frame()))
+        p.end()
+
+    def mousePressEvent(self, ev) -> None:  # noqa: N802
+        self._centre(ev.position())
+
+    def mouseMoveEvent(self, ev) -> None:  # noqa: N802
+        if ev.buttons() & QtCore.Qt.MouseButton.LeftButton:
+            self._centre(ev.position())
+
+    def _centre(self, pos: QtCore.QPointF) -> None:
+        if self.window_.limits() is None:
+            return
+        x, y = self._to_ppm(pos)
+        (vx0, vx1), (vy0, vy1) = self.window_.vb.viewRange()
+        w, h = vx1 - vx0, vy1 - vy0
+        self.window_.cause = "pan"
+        self.window_.vb.setRange(xRange=(x - w / 2, x + w / 2), yRange=(y - h / 2, y + h / 2),
+                                 padding=0)  # fmt: skip
+
+
+class ZBar(QtWidgets.QWidget):
+    """The z axis of the 3D data (ppm right to left), a tick per plane of the 3D the window
+    steps by, and the planes shown; a click or drag moves them there."""
+
+    def __init__(self, window: SpectrumWindow) -> None:
+        super().__init__()
+        self.window_ = window
+        self.setFixedHeight(22)
+        self.setMinimumWidth(160)
+        self.setToolTip("The planes (z): the shaded part is shown (click or drag to move)")
+
+    def _frame(self) -> QtCore.QRectF:
+        return QtCore.QRectF(self.rect()).adjusted(3, 3, -3, -3)
+
+    def _x(self, ppm: float, low: float, high: float) -> float:
+        f = self._frame()
+        return f.left() + (high - ppm) / (high - low) * f.width()
+
+    def paintEvent(self, ev) -> None:  # noqa: N802
+        p = QtGui.QPainter(self)
+        p.fillRect(self.rect(), QtGui.QColor("white"))
+        w = self.window_
+        lim = w.z_limits()
+        ref = w.first_3d()
+        if lim is None or ref is None or w.axes.z_range is None or lim[1] <= lim[0]:
+            return
+        low, high = lim
+        f = self._frame()
+        p.setPen(QtGui.QColor("#808080"))
+        p.drawRect(f)
+        ax = ref.view.plane_axis_obj(ref.dataset)
+        if ax.size <= 400:
+            p.setPen(QtGui.QColor("#c0c0c0"))
+            for v in ax.ppm_scale():
+                x = self._x(float(v), low, high)
+                p.drawLine(QtCore.QPointF(x, f.bottom() - 4), QtCore.QPointF(x, f.bottom()))
+        z0, z1 = ref.view.z_ppm(ref.dataset)
+        half = abs(ax.ppm_per_point) / 2
+        a, b = self._x(z1 + half, low, high), self._x(z0 - half, low, high)
+        p.setPen(QtGui.QPen(QtGui.QColor("#1f3a93"), 1.5))
+        p.setBrush(QtGui.QColor(31, 58, 147, 90))
+        p.drawRect(QtCore.QRectF(a, f.top(), max(2.0, b - a), f.height()).intersected(f))
+        p.end()
+
+    def mousePressEvent(self, ev) -> None:  # noqa: N802
+        self._move(ev.position().x())
+
+    def mouseMoveEvent(self, ev) -> None:  # noqa: N802
+        if ev.buttons() & QtCore.Qt.MouseButton.LeftButton:
+            self._move(ev.position().x())
+
+    def _move(self, x: float) -> None:
+        w = self.window_
+        lim = w.z_limits()
+        if lim is None or w.axes.z_range is None:
+            return
+        low, high = lim
+        f = self._frame()
+        centre = high - (x - f.left()) / f.width() * (high - low)
+        z0, z1 = w.axes.z_range
+        w.set_z_range(centre - (z1 - z0) / 2, centre + (z1 - z0) / 2)

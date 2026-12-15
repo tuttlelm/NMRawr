@@ -18,9 +18,10 @@ from nmrtools.gui.bench import bench_window  # noqa: E402
 from nmrtools.gui.main_window import MainWindow  # noqa: E402
 from nmrtools.gui.model import Dataset  # noqa: E402
 from nmrtools.gui.spectrum_window import Hub, SpectrumWindow  # noqa: E402
-from tests.test_gui_model import hsqc, three_d  # noqa: E402
+from tests.test_gui_model import N, hsqc, three_d  # noqa: E402
 
 Qt = QtCore.Qt
+N_PLANES = N.size
 DATA = Path(os.environ.get("NMRTOOLS_TESTDATA", "/data/tuttle/nmrdata"))
 FIMH = DATA / "FimH/10-24-20_15NLDK12_TempStudy/15NK12LD/nv_files"
 
@@ -132,23 +133,30 @@ def test_3d_planes_with_both_key_sets(qtbot, hub):
     w = _window(qtbot, hub, three_d())
     e = w.entries[0]
     assert e.view.plane_axis == 1  # 13C, the smaller
-    p0 = e.view.plane
+
+    def plane():
+        assert e.view.planes[0] == e.view.planes[1]  # one plane, not a stack
+        return e.view.planes[0]
+
+    p0 = plane()
     qtbot.keyClick(w.plot, Qt.Key.Key_Up)
-    assert e.view.plane == p0 + 1
+    assert plane() == p0 + 1
     qtbot.keyClick(w.plot, Qt.Key.Key_PageDown, Qt.KeyboardModifier.ShiftModifier)
-    assert e.view.plane == p0 - 9
+    assert plane() == p0 - 9
     before = _ranges(w)
     qtbot.keyClick(w.plot, Qt.Key.Key_Up, Qt.KeyboardModifier.ShiftModifier)  # pans in Set 1
-    assert e.view.plane == p0 - 9 and _ranges(w)[2] < before[2]
+    assert plane() == p0 - 9 and _ranges(w)[2] < before[2]
     assert "13C" in w.plane_label.text()
     hub.set_keys("Set 2")
     qtbot.keyClick(w.plot, Qt.Key.Key_Up)  # pans in Set 2
-    assert e.view.plane == p0 - 9
+    assert plane() == p0 - 9
     qtbot.keyClick(w.plot, Qt.Key.Key_PageUp)
-    assert e.view.plane == p0 - 8
-    # planes through 15N instead
-    combo = w.table._widgets[0]["plane_axis"]
-    combo.setCurrentIndex(combo.findData(0))
+    assert plane() == p0 - 8
+    # planes through 15N instead, from the view tab: 15N was on y, so 13C moves to y
+    combo = w.view_tab.nucleus["z"]
+    combo.setCurrentIndex(combo.findText("15N"))
+    combo.activated.emit(combo.currentIndex())
+    assert (w.axes.x, w.axes.y, w.axes.z) == ("1H", "13C", "15N")
     assert (e.view.plane_axis, e.view.x, e.view.y) == (0, 2, 1)
     assert w.plot.getPlotItem().getAxis("left").labelText.startswith("¹³C")
 
@@ -164,7 +172,7 @@ def test_2d_window_ignores_plane_keys(qtbot, hub):
 def test_crosshairs_by_mouse_shared_by_nucleus(qtbot, hub):
     w2 = _window(qtbot, hub, hsqc())
     w3 = _window(qtbot, hub, three_d())
-    w3.table._widgets[0]["plane_axis"].setCurrentIndex(0)  # 13C-1H planes: shares only 1H
+    w3.set_axes("1H", "13C", "15N")  # 13C-1H planes: shares only 1H
     qtbot.mouseClick(w2.plot.viewport(), Qt.MouseButton.LeftButton, pos=_viewport_pos(w2, 8.5, 120))
     ch = hub.workspace.crosshairs
     assert ch.get("black", "1H") == pytest.approx(8.5, abs=0.02)
@@ -203,7 +211,7 @@ def _wheel(w, delta, modifiers=Qt.KeyboardModifier.NoModifier, x=8.0, y=55.0):
 
 def test_wheel_levels_pans_zooms_and_steps_planes(qtbot, hub):
     w = _window(qtbot, hub, three_d())
-    w.table._widgets[0]["plane_axis"].setCurrentIndex(0)
+    w.set_axes("1H", "13C", "15N")
     s = w.entries[0].settings
     level = s.level
     _wheel(w, 120)  # away from you: the level up, out of the noise
@@ -220,9 +228,9 @@ def test_wheel_levels_pans_zooms_and_steps_planes(qtbot, hub):
     zoomed = _ranges(w)
     assert zoomed[1] - zoomed[0] < after[1] - after[0]
     assert zoomed[0] < 8.0 < zoomed[1]
-    p = w.entries[0].view.plane
+    p = w.entries[0].view.planes[0]
     _wheel(w, 120, Qt.KeyboardModifier.AltModifier)
-    assert w.entries[0].view.plane == p + 1
+    assert w.entries[0].view.planes[0] == p + 1
     assert s.level == pytest.approx(level / s.climb)  # none of these moved the levels
 
 
@@ -277,10 +285,10 @@ def test_selected_datasets_are_what_changes(qtbot, hub):
     assert (b.climb, b.count, b.width) == (1.2, b_count, 1.0)
     w.table._automatic()
     assert b.level == before[1] and a.level == pytest.approx(5 * w.entries[0].dataset.noise)
-    # planes: only the selected 3D steps
-    planes = [e.view.plane for e in w.entries[2:]]
+    # planes: z is the window's, so every 3D steps (by ppm), selected or not
+    planes = [e.view.planes[0] for e in w.entries[2:]]
     w.step_planes(1)
-    assert [e.view.plane for e in w.entries[2:]] == [planes[0] + 1, planes[1]]
+    assert [e.view.planes[0] for e in w.entries[2:]] == [p + 1 for p in planes]
     # nothing selected: nothing changes, and the window says so
     for i in (0, 2):
         w.table._widgets[i]["selected"].setChecked(False)
@@ -329,39 +337,221 @@ def test_switching_windows_does_not_redraw_the_spectrum(qtbot, hub):
     assert hub.workspace.crosshairs.get("black", "1H") == pytest.approx(8.0, abs=0.05)
 
 
-def test_kept_contour_images_follow_every_change(qtbot, hub):
-    """Each contour layer keeps its rendered image for repaints that change nothing; a level
-    step, a colour and a pan must still show at once."""
-    w = _window(qtbot, hub, hsqc(peaks=((120.0, 8.0, 100.0), (110.0, 7.0, 60.0))))
-    item = w.entries[0].items[1]
-    assert item.cacheMode() == QtWidgets.QGraphicsItem.CacheMode.DeviceCoordinateCache
-
-    def shot():
+def test_after_wheel_pans_and_level_steps_the_screen_is_drawn_afresh(qtbot, hub):
+    """Zoomed in (contour layers larger than the view), wheel pans and level steps must leave
+    exactly what a fresh window draws at the same view: no stale or shifted pieces (as Qt's
+    kept images left, 14 Dec 2026)."""
+    rng = np.random.default_rng(3)
+    peaks = [(float(n), float(h), 100.0) for n, h in zip(rng.uniform(108, 132, 40),
+                                                         rng.uniform(6.5, 9.5, 40), strict=True)]
+    spectra = [hsqc(peaks=peaks, seed=s) for s in (0, 1)]
+    w = _window(qtbot, hub, *spectra)
+    w.vb.setRange(xRange=(7.0, 9.0), yRange=(112.0, 124.0), padding=0)
+    QtWidgets.QApplication.processEvents()
+    shift = Qt.KeyboardModifier.ShiftModifier
+    for i in range(8):
+        _wheel(w, -120, shift, x=8.0, y=118.0)
         QtWidgets.QApplication.processEvents()
-        return w.plot.viewport().grab().toImage()
+        _wheel(w, -120 if i % 2 else 120, x=8.0, y=118.0)  # a level step
+        QtWidgets.QApplication.processEvents()
+        _wheel(w, 120 if i % 3 == 0 else -120, shift, x=8.0, y=118.0)
+        QtWidgets.QApplication.processEvents()
+    w.finish_contours()
+    QtWidgets.QApplication.processEvents()
+    shot = w.plot.viewport().grab().toImage()
+    fresh = _window(qtbot, hub, *spectra)
+    for a, b in zip(fresh.entries, w.entries, strict=True):
+        a.settings.level = b.settings.level
+    fresh.redraw_contours()
+    fresh.vb.setRange(xRange=w.vb.viewRange()[0], yRange=w.vb.viewRange()[1], padding=0)
+    fresh.finish_contours()
+    QtWidgets.QApplication.processEvents()
+    assert fresh.plot.viewport().grab().toImage() == shot
 
-    first = shot()
-    assert shot() == first  # an unchanged view repaints the same
-    w.do("levels_up")
-    assert shot() != first  # the new contours, not the kept image
+
+def test_view_tab_ranges_quick_ranges_and_overview(qtbot, hub):
+    w = _window(qtbot, hub, hsqc())
+    tab = w.view_tab
+    assert not tab.nucleus["z"].isEnabled()  # a 2D window: no planes
+    tab.low["x"].setText("7.5")
+    tab.high["x"].setText("9.0")
+    tab.low["x"].editingFinished.emit()
+    x0, x1, y0, y1 = _ranges(w)
+    assert (x0, x1) == pytest.approx((7.5, 9.0))
+    assert tab.high["x"].text() == "9.000"  # the boxes follow the view
+    tab.quick_range("y", "first half")  # the first points: higher ppm
+    assert _ranges(w)[2:] == pytest.approx(((105.3 + 135.0) / 2, 135.0))
+    tab.quick_range("x", "full")
+    assert _ranges(w)[:2] == pytest.approx((6.02, 10.0))
+    # the overview: a click centres the view there
+    tab.quick_range("x", "first half")
+    w.view_tab.overview.resize(200, 120)
+    pos = w.view_tab.overview._to_widget(7.0, 120.0)
+    qtbot.mouseClick(w.view_tab.overview, Qt.MouseButton.LeftButton, pos=pos.toPoint())
+    x0, x1, y0, y1 = _ranges(w)
+    assert (x0 + x1) / 2 == pytest.approx(7.0, abs=0.05)
+    assert (y0 + y1) / 2 == pytest.approx(120.0, abs=0.5)
+
+
+def test_z_range_shows_a_plane_or_a_stack(qtbot, hub):
+    w = _window(qtbot, hub, three_d(), three_d(seed=1))
+    w.set_axes("1H", "13C", "15N")  # 13C-1H planes through 15N, 0.3 ppm apart
+    tab = w.view_tab
+    one = w.n_vertices
+    tab.set_range("z", 115.0, 125.0)  # a stack: every plane in the range, in both 3Ds
+    assert all(e.view.planes[1] - e.view.planes[0] + 1 == 33 for e in w.entries)
+    assert w.n_vertices > one and "planes" in w.plane_label.text()
+    assert tab.low["z"].text() == "115.000" and "planes" in tab.planes_label.text()
+    # stepping moves the whole stack one plane
+    first = w.entries[0].view.planes
+    w.do("plane_next")
+    assert w.entries[0].view.planes == (first[0] + 1, first[1] + 1)
+    # quick ranges for z
+    tab.quick_range("z", "first plane")
+    assert w.entries[0].view.planes == (0, 0)
+    tab.quick_range("z", "full")  # every plane
+    assert w.entries[0].view.planes == (0, N_PLANES - 1)
+    tab.quick_range("z", "centre plane")
+    assert w.entries[0].view.planes == (N_PLANES // 2, N_PLANES // 2)
+    # the z bar: a click moves the planes there
+    tab.zbar.resize(300, 22)
+    f = tab.zbar._frame()
+    qtbot.mouseClick(tab.zbar, Qt.MouseButton.LeftButton,
+                     pos=QtCore.QPoint(int(f.left()), int(f.center().y())))  # fmt: skip
+    assert w.entries[0].view.planes == (0, 0)  # the high-ppm end: the first plane
+
+
+def test_a_dataset_without_the_window_nuclei_is_not_shown(qtbot, hub):
+    w = _window(qtbot, hub, three_d())
+    w.set_axes("1H", "13C", "15N")
+    e = w.add_dataset(hub.workspace.add(Dataset.from_spectrum(hsqc())))  # 1H x 15N only
+    assert e.view is None and not any(i.isVisible() for i in e.items.values())
+    assert "not shown" in w.statusBar().currentMessage()
+    w.set_axes("1H", "15N", "13C")  # now it fits: an HSQC over the 3D's 15N-1H planes
+    assert e.view is not None and e.items[1].isVisible()
+
+
+def test_contours_in_the_background_with_progress_stop_and_a_cap(qtbot, hub, monkeypatch):
+    from nmrtools.gui import spectrum_window as swm
+
+    monkeypatch.setattr(swm, "INLINE_MS", 0)  # one plane at once, the rest in the background
+    monkeypatch.setattr(swm, "TICK_MS", 0)  # one plane per slice
+    monkeypatch.setattr(swm, "SHOW_EVERY_MS", 0)
+    w = _window(qtbot, hub, three_d())
+    w.set_axes("1H", "13C", "15N")
+    w.finish_contours()
+    w.view_tab.quick_range("z", "full")  # a stack of all 100 planes
+    assert w.drawing and w.progress.isVisible() and w.stop_button.isVisible()
+    assert w.progress.maximum() == N_PLANES - 1  # the middle plane was cached
+    qtbot.waitUntil(lambda: w.progress.value() >= 10)
+    item = w.entries[0].items[1]
+    assert item.key is None and item.n_vertices > 0  # drawn in part, as it comes
+    # a newer request replaces the pending work instead of adding to it
+    for _ in range(5):
+        w.do("levels_up")
+    assert len(w._queue) <= N_PLANES
+    # Esc stops; what is drawn stays
+    qtbot.waitUntil(lambda: w.progress.value() >= 60)  # past the peak at 120 ppm (plane 50)
+    before = item.n_vertices
+    qtbot.keyClick(w.plot, Qt.Key.Key_Escape)
+    assert not w.drawing and not w.progress.isVisible() and not w.stop_button.isVisible()
+    assert "stopped" in w.statusBar().currentMessage()
+    assert item.n_vertices >= before > 0 and item.key is None
+    # started again (a level step) and left to finish: the whole stack, complete
     w.do("levels_down")
-    assert shot() == first
-    w.entries[0].settings.pos_color = "#00cc33"
-    w.redraw_contours()
-    green = shot()
-    assert green != first
-    w.vb.move_view(30.0, 0.0)
-    w.vb.move_view(-30.0, 0.0)
-    assert shot() == green
+    qtbot.waitUntil(lambda: not w.drawing, timeout=20000)
+    assert item.key is not None
+    whole = item.n_vertices
+    # the same as computed all at once
+    w2 = _window(qtbot, hub, three_d())
+    w2.set_axes("1H", "13C", "15N")
+    w2.entries[0].settings.level = w.entries[0].settings.level
+    w2.view_tab.quick_range("z", "full")
+    w2.finish_contours()
+    assert w2.entries[0].items[1].n_vertices == whole
+    # past the vertex cap, drawing stops and says why
+    monkeypatch.setattr(swm, "MAX_DRAWN_VERTICES", 10)
+    w.do("levels_down")
+    qtbot.waitUntil(lambda: not w.drawing, timeout=20000)
+    assert "limit" in w.statusBar().currentMessage()
+
+
+def _homonuclear():
+    from nmrtools.spectrum import Axis, Spectrum
+
+    h1 = Axis("H", 120, 600.0, 6000.0, 10.0, 0.0, "1H")
+    hn = Axis("HN", 150, 600.0, 6000.0, 10.0, 0.0, "1H")
+    c = Axis("C", 40, 150.9, 150.9 * 70, 75.0, 0.0, "13C")
+    rng = np.random.default_rng(0)
+    cosy = Spectrum(rng.normal(size=(120, 150)), (h1, hn), name="cosy")
+    hcch = Spectrum(rng.normal(size=(120, 40, 150)), (h1, c, hn), name="hcch")
+    return cosy, hcch
+
+
+def test_two_1h_axes_crosshairs_linked_per_axis(qtbot, hub):
+    cosy, hcch = _homonuclear()
+    hsqc_w = _window(qtbot, hub, hsqc())
+    for sp in (cosy, hcch):
+        w = _window(qtbot, hub, sp)
+        assert (w.axes.x, w.axes.y) == ("1H", "1H")
+        plot = w.plot.getPlotItem()
+        assert plot.getAxis("bottom").labelText == "¹H (HN), ppm"  # an informative label
+        assert plot.getAxis("left").labelText == "¹H (dim 1), ppm"  # "H" says nothing
+        # x linked, y the window's own: a click puts each line where it was clicked
+        assert w.axes.linked("x") and not w.axes.linked("y")
+        w.place_crosshair("black", QtCore.QPointF(8.0, 4.0))
+        v, h = w.lines["black"]
+        assert (v.value(), h.value()) == pytest.approx((8.0, 4.0))
+        assert hsqc_w.lines["black"][0].value() == pytest.approx(8.0)  # the HSQC follows x
+        assert "black 8.000  4.000" in w.readout_label.text()
+        # link y instead: it follows the shared 1H (the HSQC's), x keeps its place
+        w.view_tab.linked["y"].setChecked(True)
+        assert not w.axes.linked("x") and not w.view_tab.linked["x"].isChecked()
+        hsqc_w.place_crosshair("black", QtCore.QPointF(7.5, 120.0))
+        assert (v.value(), h.value()) == pytest.approx((8.0, 7.5))
+        # choosing the nucleus on a row keeps 1H on both (the dataset has two)
+        combo = w.view_tab.nucleus["y"]
+        combo.setCurrentIndex(combo.findText("1H"))
+        combo.activated.emit(combo.currentIndex())
+        assert (w.axes.x, w.axes.y) == ("1H", "1H")
+
+
+def test_dimension_dropdowns_per_dataset(qtbot, hub):
+    cosy, _ = _homonuclear()
+    w = _window(qtbot, hub, cosy)
+    e = w.entries[0]
+    assert (e.view.x, e.view.y) == (1, 0)  # the direct 1H (HN) across
+    x_combo = w.view_tab.mapping.cellWidget(0, 1)
+    x_combo.setCurrentIndex(x_combo.findData(0))
+    x_combo.activated.emit(x_combo.currentIndex())  # H across: HN goes up (a swap)
+    assert (e.view.x, e.view.y) == (0, 1)
+    assert w.plot.getPlotItem().getAxis("bottom").labelText == "¹H (dim 1), ppm"
+    # any dimension may be chosen; a nucleus that differs from the window's is marked
+    w2 = _window(qtbot, hub, hsqc())
+    e2 = w2.entries[0]
+    x2 = w2.view_tab.mapping.cellWidget(0, 1)
+    x2.setCurrentIndex(x2.findData(0))  # the 15N dimension on the 1H axis
+    x2.activated.emit(x2.currentIndex())
+    assert (e2.view.x, e2.view.y) == (0, 1)
+    marked = w2.view_tab.mapping.cellWidget(0, 1)
+    assert "1H window axis, dimension of 15N" in marked.toolTip() and marked.styleSheet()
+    # a dataset not shown (axes differ) is shown once its dimensions are chosen
+    w3 = _window(qtbot, hub, three_d())
+    w3.set_axes("1H", "13C", "15N")
+    e3 = w3.add_dataset(hub.workspace.add(Dataset.from_spectrum(hsqc())))
+    assert e3.view is None
+    w3.set_dims(e3, (1, 0, None))
+    assert e3.view is not None and e3.items[1].isVisible()
 
 
 def test_contours_panel_comes_back_after_closing(qtbot, hub):
     w = _window(qtbot, hub, hsqc())
-    dock = w.contours_dock
+    dock = w.settings_dock
     assert dock.isVisible()
+    assert [w.tabs.tabText(i) for i in range(w.tabs.count())] == ["Contours", "View"]
     dock.close()
     assert not dock.isVisible()
-    show = next(a for a in w.toolbar.actions() if a.text() == "Contours")
+    show = next(a for a in w.toolbar.actions() if a.text() == "Settings")
     assert w.toolbar.actions()[-1] is show and show.isCheckable()  # at the right end, a toggle
     assert not show.isChecked()
     show.trigger()

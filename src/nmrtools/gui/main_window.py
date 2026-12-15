@@ -176,8 +176,9 @@ class MainWindow(QtWidgets.QMainWindow):
         box.setText("Spectrum window keys. Mouse: left click black crosshair, middle click "
                     "(or Alt/Option + left) red; scroll moves the lowest contour level "
                     "(away from you: out of the noise), Shift + scroll pans, Ctrl + scroll "
-                    "zooms, Alt/Option + scroll steps planes. The Contours button brings "
-                    "back the contour settings.")  # fmt: skip
+                    "zooms, Alt/Option + scroll steps planes. The Settings button shows the "
+                    "contour and view settings (axes, ranges, planes or a stack of "
+                    "them).")  # fmt: skip
         box.setDetailedText(text)
         box.exec()
 

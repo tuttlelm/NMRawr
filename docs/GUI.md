@@ -158,8 +158,8 @@ and pan. Ranges belong to one window (linked axes, above, are the way to share t
 
 Each spectrum window has one settings panel with tabs (owner, 14 Dec 2026): Contours first,
 then view, plot, peaks, analysis and others as they are built. The tabs come with the view
-tab (viewer step 2); until then the panel holds the contour settings alone. The toolbar
-button for it becomes "Settings", showing and hiding the panel (now "Contours").
+tab (viewer step 2, built 14 Dec 2026); the toolbar button "Settings" shows and hides the
+panel.
 - **plot:** settings for figure export: fonts and their sizes, padding, axis line widths and
   the like.
 - **analysis:** how the window works with titration and other series data; to be settled.
@@ -186,9 +186,8 @@ of:
   chosen side: any two dimensions as x and y, the third as the stacked one, each with its
   range). Not a 3D view and not a projection: every plane's contours are drawn. All planes in
   the range are drawn; if that would make redrawing too slow, the window says so rather than
-  dropping planes silently. The view only changes when the axes, ranges or levels do, so
-  repaints that change nothing copy the kept images; drawing it afresh costs as many vertices
-  as its planes together (the nAD + ABD1 CBCANH at its automatic level: 170,000 vertices for
+  dropping planes silently (drawing stops at 5 million vertices and says so). Every redraw
+  costs as many vertices as its planes together (the nAD + ABD1 CBCANH at its automatic level: 170,000 vertices for
   all 48 15N planes, 184,000 for all 128 13C planes, contours computed in 0.7 s; the FimH
   overlay's 590,000 draw in about 20 ms).
 - **strips from a peak list:** for each peak of a list (for example an HSQC list), the plane
@@ -258,6 +257,12 @@ Names in the window (key layouts, modes, menus) do not refer to other programs (
 - **Shared by nucleus across windows (owner):** a crosshair placed in one window moves in
   every window that has that nucleus, in the dimensions it has (a 1H-15N position moves the
   1H line in a strip window and selects the 15N plane where planes follow the crosshair).
+- **Two axes of one nucleus** (a COSY, an HCCH-TOCSY or 13C-NOESY plane with two 1H axes;
+  owner, 14 Dec 2026): one of them is linked to the other windows and the other keeps the
+  window's own position, chosen with a "linked" box per axis in the view tab (x by default).
+  This replaces swapping the two 1H dimensions to choose which one follows a reference
+  13C-HSQC: tick the one that should follow. An axis unlinked keeps where its crosshair was;
+  one linked moves to the shared position.
 
 ### Tracks on the overlay
 
@@ -625,13 +630,34 @@ the peak table column `sample` was renamed to `peaklist` ("Names").
    **Status (14 Dec 2026).** Built in `nmrtools.gui`, as described in its module notes:
    - open datasets (each read once);
    - separate spectrum windows, with series colours;
-   - per-dataset contour settings in a table, with automatic, lower and higher buttons, in a
-     panel that a toolbar button hides and shows again;
+   - per-dataset contour settings in a table (the Contours tab of the settings panel, which
+     the toolbar's Settings button shows and hides);
    - two crosshairs, placed and dragged with the mouse and shared by nucleus, with a status
      line readout of ppm, Hz and intensities;
    - the Set 1 and Set 2 key maps and toolbar buttons;
    - scrolling, Shift + scroll, Ctrl + scroll and Alt + scroll;
-   - 3D plane views, with the axis the planes go through chosen per dataset;
+   - the View tab (14 Dec 2026, from viewer step 2): the window's axes by nucleus (x, y, z;
+     one nucleus may be on two axes), typed ranges and quick ranges, "linked" boxes for the
+     crosshairs, an overview and a z bar, and z as a ppm range: one plane or a stack of every
+     plane in it, matched by ppm across 3Ds; per dataset, an x, y and z dropdown of its
+     dimensions (any may be chosen, owner: a dimension whose nucleus differs from the window
+     axis is marked, which also mends a wrongly labelled one; picking one already used swaps
+     them). A dataset without the window's nuclei is listed but not shown, with a message,
+     until its dimensions are chosen. Axis titles carry the dimension's label when a nucleus
+     is on both (¹H (HN), ¹H (H)). A stack of the nAD + ABD1 CBCANH over 15N 115-125 ppm (18 planes, 128,000
+     vertices) took 0.28 s the first time;
+   - contours computed out of the way (14 Dec 2026, after a 3D froze the viewer): up to
+     150 ms at once, the rest a slice at a time between window events, drawn as they come,
+     with progress ("contours: 12 of 48 planes") and Stop (or Esc) in the status bar; a newer
+     request for a dataset (a level step, a plane step, a range) replaces its pending work,
+     so scrolling does not queue up recomputes. Drawing stops at 5 million vertices and says
+     so (raise the level or narrow the z range). contourpy holds the GIL, so a thread would
+     not keep the window responsive; slices do. Measured offscreen on the BARD1 IDR-distal
+     HNCACB (256 x 512 x 918; about 0.1 s per plane at any level): all 256 planes stacked
+     took 32 s, the window never blocked over 0.26 s; ten scroll notches into the noise
+     (over a million vertices per plane) stopped at the limit after 5 planes, in 3 s, with
+     one 1 s block to draw what was there. Before, the same froze the viewer for minutes and
+     took 5.8 GB;
    - a log pane, and a summary of each gesture's redraw times;
    - `nmrtools-gui --bench`, a fixed timed sequence for comparing machines.
 
@@ -643,26 +669,26 @@ the peak table column `sample` was renamed to `peaklist` ("Names").
 
    | | FimH, 7 spectra overlaid (590,000 vertices) | nAD + ABD1 CBCANH plane |
    |---|---|---|
-   | repaint, view unchanged | 1.4 ms (was 20 ms) | 0.4 ms |
-   | pan, whole spectrum | 12 ms (was 22 ms) | 2 ms |
-   | zoom in 2 x | 22 ms (was 21 ms) | 3 ms |
-   | pan at 8 x zoom | 22 ms (was 17 ms) | 3.5 ms |
+   | redraw, whole spectrum (also an unchanged view) | 20 ms | 0.5 ms |
+   | pan, whole spectrum | 22 ms | 2 ms |
+   | zoom in 2 x | 21 ms | 3 ms |
+   | pan at 8 x zoom | 17 ms | 3 ms |
    | contour levels one step up | 103 ms (one new level per spectrum) | 4.5 ms |
    | contour levels one step down (cached) | 72 ms | 1.7 ms |
    | plane step, first visit / again | | 16 ms / 1.4 ms |
 
-   Each contour layer keeps its last rendering as an image (Qt's device-coordinate cache), so
-   a repaint that changes nothing in the view costs almost nothing (14 Dec 2026). On the
-   owner's display, moving the mouse between the terminal and the spectrum window redrew the
-   whole overlay each time (38 ms): the view passed the window's activation to pyqtgraph's
+   On the owner's display, moving the mouse between the terminal and the spectrum window redrew
+   the whole overlay each time (38 ms): the view passed the window's activation to pyqtgraph's
    graphics widgets, which repaint everything on it (reproduced offscreen by switching the
    active window). The view no longer passes it on, so switching windows does not repaint the
-   spectrum at all; the kept images cover the other repaints that change nothing (a tooltip,
-   a crosshair moving across). Panning the whole spectrum is faster with them, panning zoomed
-   in about 5 ms slower. The images take a viewport-sized image per layer (3 MB at 1000 x 750; four times
-   that on a Retina display), in a pixmap cache raised to 512 MB. A level step up computes one
-   new level at the top of each spectrum (the lines are a fixed number since "to top" was
-   retired): about 5 ms per spectrum, as contourpy scans the whole grid for each level.
+   spectrum at all (14 Dec 2026). Keeping each contour layer's rendered image (Qt's
+   device-coordinate cache) made the other repaints that change nothing cheap (1.4 ms), but was
+   taken out the same day: for layers larger than the view, Qt shifts the kept image when
+   panning and redraws only the strip uncovered, which left stale and shifted contours after
+   wheel pans and level steps (seen by the owner, reproduced offscreen; a test now compares the
+   screen with a fresh window). A level step up computes one new level at the top of each
+   spectrum (the lines are a fixed number since "to top" was retired): about 5 ms per
+   spectrum, as contourpy scans the whole grid for each level.
 
    So panning the full overlay runs at about 45 redraws per second here, and none of the fixes
    above is needed on this machine. Computing all levels of the 7 spectra afresh takes 0.3 s.

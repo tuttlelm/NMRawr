@@ -4,8 +4,8 @@
 
 The 2D spectra given are overlaid in one window; each 3D gets its own. Every step is followed
 by an immediate repaint, and the time from the change to the end of the repaint is recorded:
-whole-spectrum redraws, repaints of an unchanged view (as when the window gains or loses
-focus; the contour layers' kept images), panning the whole spectrum, zooming in, panning at
+whole-spectrum redraws, repaints of an unchanged view (as for a tooltip or a crosshair moving
+over the spectrum), panning the whole spectrum, zooming in, panning at
 8 x zoom, contour levels one step up (one new level per dataset; the others are cached) and
 back down, and for 3D data stepping through planes (computed on the first visit, from the
 cache on the way back). The results and the machine's Qt setup are logged.
@@ -39,6 +39,8 @@ def _timed(window: SpectrumWindow, step: Callable[[], None], n: int, cause: str)
         t0 = time.perf_counter()
         window.cause = cause
         step()
+        window.finish_contours()  # any contour work left for the background, done now
+        window.cause = cause
         window.plot.viewport().repaint()
         out.append((time.perf_counter() - t0) * 1000)
     return np.asarray(out)

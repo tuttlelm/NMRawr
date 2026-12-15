@@ -16,7 +16,9 @@ from nmrtools.gui.model import (  # noqa: E402
     Crosshairs,
     Dataset,
     DatasetView,
+    WindowAxes,
     Workspace,
+    dataset_dims,
     default_axes,
     level_exponent,
     power_of_ten,
@@ -111,20 +113,46 @@ def test_default_axes_put_1h_across_and_step_through_the_smallest_other():
     assert default_axes(three_d()) == (2, 0, 1)
 
 
-def test_plane_data_orientation_and_stepping():
+def test_window_axes_by_nucleus_and_z_in_ppm():
     d = Dataset.from_spectrum(three_d())
-    v = DatasetView.default(d)
-    assert v.plane_axis == 1 and (v.x, v.y) == (2, 0)  # 13C has fewer points: planes 15N-1H
-    v.set_plane_axis(d, 0)
+    axes = WindowAxes.for_dataset(d)
+    assert (axes.x, axes.y, axes.z) == ("1H", "15N", "13C")  # 13C has fewer points: 15N-1H
+    v = DatasetView.for_axes(d, axes)
+    assert (v.x, v.y, v.plane_axis) == (2, 0, 1) and v.planes == (30, 30)  # the middle plane
+    # planes through 15N instead: 13C-1H planes; a z range within a plane: the nearest plane
+    axes = WindowAxes("1H", "13C", "15N", (120.1, 120.1))
+    v = DatasetView.for_axes(d, axes)
     assert (v.x, v.y, v.plane_axis) == (2, 1, 0)
-    z = v.plane_data(d)
-    assert z.shape == (C.size, H.size)
-    v.plane = int(round(float(N.index(120.0))))
-    assert v.plane_ppm(d) == pytest.approx(120.0, abs=0.2)
+    assert v.plane_data(d).shape == (C.size, H.size)
+    assert v.z_ppm(d)[0] == pytest.approx(120.0, abs=0.2) and v.planes[0] == v.planes[1]
     assert v.value_at(d, 8.0, 55.0) == pytest.approx(100, rel=0.1)
-    assert v.step(d, -1000) and v.plane == 0
-    assert not v.step(d, -1)
-    assert v.step(d, 1000) and v.plane == N.size - 1
+    # a wider range: a stack of every plane in it (0.3 ppm apart)
+    v.set_z(d, 115.0, 125.0)
+    low, high = v.z_ppm(d)
+    assert 115.0 <= low < 115.3 and 124.7 < high <= 125.0
+    assert len(v.plane_list()) == v.planes[1] - v.planes[0] + 1 == 33  # 124.8 to 115.2
+    assert v.value_at(d, 8.0, 55.0) == pytest.approx(100, rel=0.1)  # the largest in the stack
+    # stepping keeps the width, in planes of the axis given, and stays within it
+    axes.set_z_range(125.0, 115.0)
+    assert axes.z_range == (115.0, 125.0)
+    assert axes.step_z(N, 1) and axes.z_range == pytest.approx((114.7, 124.7))
+    assert axes.step_z(N, -1000) and axes.z_range == pytest.approx((125.0, 135.0))
+    assert not axes.step_z(N, -1)
+    # a 2D on a 3D window: no planes; a dataset without one of the nuclei: not shown
+    h = Dataset.from_spectrum(hsqc())
+    assert DatasetView.for_axes(h, WindowAxes("1H", "15N", "13C", (55, 55))).plane_axis is None
+    assert DatasetView.for_axes(h, axes) is None  # 1H x 13C
+
+
+def test_a_repeated_nucleus_offers_each_mapping():
+    h1 = Axis("H", 20, 600.0, 6000.0, 12.0, 0.0, "1H")
+    noesy = Dataset(Spectrum(np.zeros((20, 30, 40)), (h1, N.__class__(
+        "15N", 30, 60.8, 60.8 * 30, 135.0, 0.0, "15N"), H.__class__(
+        "HN", 40, 600.0, 2400.0, 10.0, 0.0, "1H")), name="noesy"), "noesy", noise=1.0, top=1.0)
+    axes = WindowAxes("1H", "15N", "1H")
+    options = dataset_dims(noesy, axes)
+    assert options == [(2, 1, 0), (0, 1, 2)]  # the direct 1H (HN) across first
+    assert DatasetView.for_axes(noesy, axes, (0, 1, 2)).plane_axis == 2
 
 
 def test_dataset_noise_and_levels():

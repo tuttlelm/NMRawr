@@ -149,5 +149,18 @@ class ContourCache:
                 found[i] = lines
         return join_lines(found)
 
+    def cached_levels(self, base: tuple, levels) -> Lines | None:
+        """The lines of every level in ``levels`` when all are stored (as `levels`), else None;
+        nothing is computed."""
+        found = []
+        for v in levels:
+            lines = self._store.get(base + (level_key(v),))
+            if lines is None:
+                return None
+            found.append(lines)
+        for v in levels:
+            self._store.move_to_end(base + (level_key(v),))
+        return join_lines(found)
+
     def __len__(self) -> int:
         return len(self._store)
