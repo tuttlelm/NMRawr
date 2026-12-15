@@ -67,21 +67,21 @@ class Dataset:
                 + " x ".join(str(ax.size) for ax in axes))  # fmt: skip
 
 
+def dim_number(ndim: int, axis: int) -> int:
+    """The dimension number of array axis ``axis`` as NMRViewJ and NMRPipe count: 1 is the
+    direct dimension (the last array axis), 2 the next, and so on."""
+    return ndim - axis
+
+
 def default_axes(spectrum: Spectrum) -> tuple[int, int, int | None]:
-    """(x, y, plane) array axes: 1H across (the direct dimension when there is no 1H axis);
-    for a 3D, the plane steps through the remaining axis with the fewest points (15N in an
-    HNCACB or CBCANH, whose planes are then 13C-1H)."""
-    axes = spectrum.axes
-    h = [i for i, ax in enumerate(axes) if ax.nucleus == "1H"]
-    x = h[-1] if h else spectrum.ndim - 1
-    rest = [i for i in range(spectrum.ndim) if i != x]
-    if spectrum.ndim == 2:
-        return x, rest[0], None
-    if spectrum.ndim != 3:
+    """(x, y, plane) array axes: dimension 1 (the direct one) across, dimension 2 up, and for
+    a 3D planes through dimension 3 (owner, 14 Dec 2026: every view is useful, so the default
+    follows the dimensions; 13C-1H planes through 15N for an HNCACB, 1H-1H planes through 15N
+    for a 15N NOESY, 13C-1H planes through the indirect 1H for an HCCH-TOCSY)."""
+    if spectrum.ndim not in (2, 3):
         raise ValueError(f"{spectrum.name or 'spectrum'}: {spectrum.ndim}D data cannot be shown")
-    plane = min(rest, key=lambda i: (axes[i].size, i))
-    y = next(i for i in rest if i != plane)
-    return x, y, plane
+    n = spectrum.ndim
+    return n - 1, n - 2, (0 if n == 3 else None)
 
 
 def axis_name(ax: Axis) -> str:
@@ -124,7 +124,7 @@ class WindowAxes:
 
     @classmethod
     def for_dataset(cls, dataset: Dataset) -> WindowAxes:
-        """1H across, and for a 3D its middle plane through the axis with the fewest points
+        """Dimension 1 across, 2 up, and for a 3D its middle plane through dimension 3
         (`default_axes`)."""
         x, y, p = default_axes(dataset.spectrum)
         axes = dataset.spectrum.axes

@@ -40,6 +40,8 @@ from nmrtools.gui.model import (
     Workspace,
     axis_name,
     dataset_dims,
+    default_axes,
+    dim_number,
     level_exponent,
     power_of_ten,
     readout_text,
@@ -648,7 +650,8 @@ class SpectrumWindow(QtWidgets.QMainWindow):
                 dim = shown.view.x if axis == "x" else shown.view.y
                 label = shown.dataset.spectrum.axes[dim].label
                 plain = label.strip().lstrip("0123456789").upper() in ("H", "C", "N", "F", "P")
-                title += f" (dim {dim + 1})" if plain else f" ({label})"
+                n = dim_number(shown.dataset.ndim, dim)
+                title += f" (dim {n})" if plain else f" ({label})"
             self.plot.setLabel(side, f"{title}, ppm")
 
     def redraw_contours(self, entries: list[Entry] | None = None) -> None:
@@ -1378,7 +1381,8 @@ class ViewTab(QtWidgets.QWidget):
                     continue
                 combo = QtWidgets.QComboBox()
                 for i, ax in enumerate(e.dataset.spectrum.axes):
-                    combo.addItem(f"{ax.label} ({axis_name(ax)}, dim {i + 1})", i)
+                    combo.addItem(f"{ax.label} ({axis_name(ax)}, dim "
+                                  f"{dim_number(e.dataset.ndim, i)})", i)  # fmt: skip
                 combo.setCurrentIndex(combo.findData(dims[col - 1]))
                 want = w.axes.nucleus(axis)
                 got = axis_name(e.dataset.spectrum.axes[dims[col - 1]])
@@ -1397,13 +1401,10 @@ class ViewTab(QtWidgets.QWidget):
 
     @staticmethod
     def _dims(e: Entry) -> tuple[int, int, int | None]:
-        """``e``'s dimensions on x, y, z: as shown, or (not shown) direct across, then in
-        order."""
+        """``e``'s dimensions on x, y, z: as shown, or (not shown) dimensions 1, 2, 3."""
         if e.view is not None:
             return e.view.x, e.view.y, e.view.plane_axis
-        n = e.dataset.ndim
-        rest = list(range(n - 1))
-        return n - 1, rest[0], rest[1] if n == 3 else None
+        return default_axes(e.dataset.spectrum)
 
     def show_links(self) -> None:
         w = self.window_

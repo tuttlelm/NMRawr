@@ -132,7 +132,7 @@ def test_series_colours_blue_to_red(qtbot, hub):
 def test_3d_planes_with_both_key_sets(qtbot, hub):
     w = _window(qtbot, hub, three_d())
     e = w.entries[0]
-    assert e.view.plane_axis == 1  # 13C, the smaller
+    assert e.view.plane_axis == 0  # dimension 3, 15N
 
     def plane():
         assert e.view.planes[0] == e.view.planes[1]  # one plane, not a stack
@@ -146,19 +146,19 @@ def test_3d_planes_with_both_key_sets(qtbot, hub):
     before = _ranges(w)
     qtbot.keyClick(w.plot, Qt.Key.Key_Up, Qt.KeyboardModifier.ShiftModifier)  # pans in Set 1
     assert plane() == p0 - 9 and _ranges(w)[2] < before[2]
-    assert "13C" in w.plane_label.text()
+    assert "15N" in w.plane_label.text()
     hub.set_keys("Set 2")
     qtbot.keyClick(w.plot, Qt.Key.Key_Up)  # pans in Set 2
     assert plane() == p0 - 9
     qtbot.keyClick(w.plot, Qt.Key.Key_PageUp)
     assert plane() == p0 - 8
-    # planes through 15N instead, from the view tab: 15N was on y, so 13C moves to y
+    # planes through 13C instead, from the view tab: 13C was on y, so 15N moves to y
     combo = w.view_tab.nucleus["z"]
-    combo.setCurrentIndex(combo.findText("15N"))
+    combo.setCurrentIndex(combo.findText("13C"))
     combo.activated.emit(combo.currentIndex())
-    assert (w.axes.x, w.axes.y, w.axes.z) == ("1H", "13C", "15N")
-    assert (e.view.plane_axis, e.view.x, e.view.y) == (0, 2, 1)
-    assert w.plot.getPlotItem().getAxis("left").labelText.startswith("¹³C")
+    assert (w.axes.x, w.axes.y, w.axes.z) == ("1H", "15N", "13C")
+    assert (e.view.plane_axis, e.view.x, e.view.y) == (1, 2, 0)
+    assert w.plot.getPlotItem().getAxis("left").labelText.startswith("¹⁵N")
 
 
 def test_2d_window_ignores_plane_keys(qtbot, hub):
@@ -493,10 +493,14 @@ def test_two_1h_axes_crosshairs_linked_per_axis(qtbot, hub):
     hsqc_w = _window(qtbot, hub, hsqc())
     for sp in (cosy, hcch):
         w = _window(qtbot, hub, sp)
+        if sp.ndim == 3:  # by default 13C up (dimension 2): 1H-1H planes through 13C
+            assert (w.axes.x, w.axes.y, w.axes.z) == ("1H", "13C", "1H")
+            w.set_axes("1H", "1H", "13C")
         assert (w.axes.x, w.axes.y) == ("1H", "1H")
         plot = w.plot.getPlotItem()
         assert plot.getAxis("bottom").labelText == "¹H (HN), ppm"  # an informative label
-        assert plot.getAxis("left").labelText == "¹H (dim 1), ppm"  # "H" says nothing
+        # "H" says nothing: its dimension number (the first array axis: the last dimension)
+        assert plot.getAxis("left").labelText == f"¹H (dim {sp.ndim}), ppm"
         # x linked, y the window's own: a click puts each line where it was clicked
         assert w.axes.linked("x") and not w.axes.linked("y")
         w.place_crosshair("black", QtCore.QPointF(8.0, 4.0))
@@ -525,7 +529,7 @@ def test_dimension_dropdowns_per_dataset(qtbot, hub):
     x_combo.setCurrentIndex(x_combo.findData(0))
     x_combo.activated.emit(x_combo.currentIndex())  # H across: HN goes up (a swap)
     assert (e.view.x, e.view.y) == (0, 1)
-    assert w.plot.getPlotItem().getAxis("bottom").labelText == "¹H (dim 1), ppm"
+    assert w.plot.getPlotItem().getAxis("bottom").labelText == "¹H (dim 2), ppm"
     # any dimension may be chosen; a nucleus that differs from the window's is marked
     w2 = _window(qtbot, hub, hsqc())
     e2 = w2.entries[0]

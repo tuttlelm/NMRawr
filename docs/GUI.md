@@ -644,7 +644,12 @@ the peak table column `sample` was renamed to `peaklist` ("Names").
      axis is marked, which also mends a wrongly labelled one; picking one already used swaps
      them). A dataset without the window's nuclei is listed but not shown, with a message,
      until its dimensions are chosen. Axis titles carry the dimension's label when a nucleus
-     is on both (¹H (HN), ¹H (H)). A stack of the nAD + ABD1 CBCANH over 15N 115-125 ppm (18 planes, 128,000
+     is on both (¹H (HN)), or its number when the label is only the nucleus (¹H (dim 2)).
+     Dimensions are numbered as NMRViewJ and NMRPipe do, 1 the direct one. By default
+     (owner, 14 Dec 2026: every view is useful) dimension 1 is across, 2 up and the planes go
+     through 3: 13C-1H planes through 15N for an HNCACB or CBCANH, 1H-1H planes through 15N
+     or 13C for a 15N or 13C NOESY, 13C-1H planes through the indirect 1H for an
+     HCCH-TOCSY. A stack of the nAD + ABD1 CBCANH over 15N 115-125 ppm (18 planes, 128,000
      vertices) took 0.28 s the first time;
    - contours computed out of the way (14 Dec 2026, after a 3D froze the viewer): up to
      150 ms at once, the rest a slice at a time between window events, drawn as they come,

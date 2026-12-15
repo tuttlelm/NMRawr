@@ -20,6 +20,7 @@ from nmrtools.gui.model import (  # noqa: E402
     Workspace,
     dataset_dims,
     default_axes,
+    dim_number,
     level_exponent,
     power_of_ten,
     readout,
@@ -107,18 +108,19 @@ def test_cache_bounded_by_vertices():
     assert len(cache) < 5
 
 
-def test_default_axes_put_1h_across_and_step_through_the_smallest_other():
-    assert default_axes(hsqc()) == (1, 0, None)
-    # 15N (100 points) x 13C (60) x 1H: planes step through 13C, the smaller, showing 15N-1H
-    assert default_axes(three_d()) == (2, 0, 1)
+def test_default_axes_dimension_1_across_2_up_planes_through_3():
+    # as NMRViewJ and NMRPipe count: dimension 1 is the direct one (the last array axis)
+    assert default_axes(hsqc()) == (1, 0, None)  # 1H across, 15N up
+    assert default_axes(three_d()) == (2, 1, 0)  # 1H across, 13C up, planes through 15N
+    assert [dim_number(3, i) for i in range(3)] == [3, 2, 1]
 
 
 def test_window_axes_by_nucleus_and_z_in_ppm():
     d = Dataset.from_spectrum(three_d())
     axes = WindowAxes.for_dataset(d)
-    assert (axes.x, axes.y, axes.z) == ("1H", "15N", "13C")  # 13C has fewer points: 15N-1H
+    assert (axes.x, axes.y, axes.z) == ("1H", "13C", "15N")  # dimensions 1, 2, 3
     v = DatasetView.for_axes(d, axes)
-    assert (v.x, v.y, v.plane_axis) == (2, 0, 1) and v.planes == (30, 30)  # the middle plane
+    assert (v.x, v.y, v.plane_axis) == (2, 1, 0) and v.planes == (50, 50)  # the middle plane
     # planes through 15N instead: 13C-1H planes; a z range within a plane: the nearest plane
     axes = WindowAxes("1H", "13C", "15N", (120.1, 120.1))
     v = DatasetView.for_axes(d, axes)
