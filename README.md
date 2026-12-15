@@ -16,6 +16,25 @@ uv pip install --python .venv/bin/python -e ".[dev]"
 .venv/bin/pytest
 ```
 
+## Spectrum viewer (prototype)
+
+The viewer needs the `gui` extra (Qt for Python, pyqtgraph; `.[dev]` includes it):
+
+```bash
+uv pip install --python .venv/bin/python -e ".[gui]"
+.venv/bin/nmrtools-gui spectrum1.nv spectrum2.nv ...       # or python -m nmrtools.gui
+.venv/bin/nmrtools-gui --bench spectrum1.nv ... cbcanh.nv  # time redraws on this machine
+```
+
+The spectra given open overlaid in one spectrum window. In a spectrum window: left click
+places the black crosshair, middle click (or Alt/Option + left click) the red one, and holding
+the button drags it; scrolling pans, Ctrl + scroll zooms about the mouse, Shift + scroll steps
+through 3D planes. Keys: `+` / `-` zoom, `f` full spectrum, `e` expand to the crosshair box,
+arrows pan, Ctrl + up / down move the contour levels (Command on a Mac), up / down step
+through planes in a 3D window (Shift + up / down pans there), Page Up / Page Down step planes
+(Shift: 10), `m` switches between cursor and selection mode. "Set 2" in the Keys menu keeps
+the arrow keys for panning. The log pane of the main window shows the redraw times.
+
 ## Example
 
 ```python

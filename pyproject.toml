@@ -34,10 +34,26 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
+# the spectrum viewer (nmrtools.gui; docs/GUI.md): Qt for Python (LGPL-3) with pyqtgraph (MIT)
+# for the spectrum windows; contourpy (BSD-3) computes the contour lines (matplotlib already
+# depends on it). PySide6 as in hxex: 6.8 is Qt's long-term support release; not 6.12.0, whose
+# Qt calls that return nothing take references from None on Python 3.11 until the process
+# aborts (hxex docs/HISTORY.md, item 249)
+gui = [
+    "PySide6-Essentials>=6.8,!=6.12.0",
+    "pyqtgraph>=0.13.7",
+    "contourpy>=1.2",
+]
 dev = [
     "pytest>=8",
     "ruff>=0.6",
+    # the window's tests (tests/test_gui*.py, offscreen)
+    "pytest-qt>=4.4",
+    "nmrtools[gui]",
 ]
+
+[project.gui-scripts]
+nmrtools-gui = "nmrtools.gui:main"
 
 [project.urls]
 Source = "https://github.com/tuttlelm/nmr_tools"

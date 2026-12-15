@@ -1,5 +1,11 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
+import os
+
 import matplotlib
+
+# the viewer's tests run offscreen; set before pytest-qt makes the application. A platform
+# chosen outside (QT_QPA_PLATFORM) is kept, to watch the windows.
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 matplotlib.use("Agg")
 

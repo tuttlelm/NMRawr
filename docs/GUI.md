@@ -3,8 +3,8 @@
 Draft for review before implementation (Dec 2026). Decisions already taken are in `PLAN.md`
 (phase 3, "Decisions"); this document proposes the design that follows from them. The owner's
 answers of 14 Dec 2026 are worked in and marked "(owner)". Open items are under "Questions for
-the owner". The rest is a proposal until the owner agrees. Nothing is to be built until the
-owner says to start (owner).
+the owner". The rest is a proposal until the owner agrees. The owner said to start on 14 Dec
+2026: the peak table rename is done and the prototype (step 1) is under way ("Order of work").
 
 ## What it is for
 
@@ -219,8 +219,9 @@ Contour lines are computed once per dataset, view and level setting (contourpy, 
 already depends on) and kept. Each dataset is drawn as one path per sign, so a window with 8
 spectra has about 16 drawn items however many levels they have. Panning and zooming then only
 move the view. Changing a dataset's levels recomputes that dataset only (20-40 ms on FimH), fast
-enough to follow a slider. Whether the toolkit draws about a million vertices fast enough to
-pan live is not measured yet; the prototype measures it ("Order of work").
+enough to follow a slider. Lines are kept per level, so moving the levels one step (by the
+ratio between them) computes one new level per dataset. Redraw times measured with the
+prototype are under "Order of work", step 1.
 
 ## Peak lists
 
@@ -566,6 +567,39 @@ the peak table column `sample` was renamed to `peaklist` ("Names").
    - no line pieces smaller than a pixel;
    - a picture of the window while panning, with the contours drawn again once it stops;
    - OpenGL where the machine has it.
+
+   **Status (14 Dec 2026).** Built in `nmrtools.gui`, as described in its module notes:
+   - open datasets (each read once);
+   - separate spectrum windows, with series colours;
+   - per-dataset contour settings in a table, with automatic, lower and higher buttons;
+   - two crosshairs, placed and dragged with the mouse and shared by nucleus, with a status
+     line readout of ppm, Hz and intensities;
+   - the Set 1 and Set 2 key maps and toolbar buttons;
+   - scrolling, Ctrl + scroll and Shift + scroll;
+   - 3D plane views, with the axis the planes go through chosen per dataset;
+   - a log pane, and a summary of each gesture's redraw times;
+   - `nmrtools-gui --bench`, a fixed timed sequence for comparing machines.
+
+   Qt-free parts (`model`, `contours`, `keys`, `timing`) are tested without a display, the
+   windows offscreen with pytest-qt.
+
+   Measured here with `--bench` (Linux workstation, offscreen, which is Qt's software painter
+   as on a remote desktop; window 1000 x 750):
+
+   | | FimH, 7 spectra overlaid (590,000 vertices) | nAD + ABD1 CBCANH plane |
+   |---|---|---|
+   | redraw, whole spectrum | 21 ms | 0.5 ms |
+   | pan, whole spectrum | 22 ms | 2 ms |
+   | pan at 8 x zoom | 18 ms | 3 ms |
+   | contour levels one step up | 65 ms (one new level per spectrum) | 1.3 ms |
+   | plane step, first visit / again | | 16 ms / 1.2 ms |
+
+   So panning the full overlay runs at about 45 redraws per second here, and none of the fixes
+   above is needed on this machine. Computing all levels of the 7 spectra afresh takes 0.3 s.
+   contourpy holds the GIL, so threads do not help: parallel threads took 0.52 s against 0.28 s
+   in series, and contourpy's own threaded algorithm gained 10 %. Lines are therefore cached per
+   level. To do: the owner's runs of `--bench` and of the window on macOS, Windows and a remote
+   desktop; a real display here (the numbers above are offscreen).
 2. **Viewer:** the rest of it: open datasets, separate spectrum windows, linked axes, contour
    controls, crosshairs with the readout window, cursor and selection modes, the keys above,
    figure export, 3D planes, projections and strips, peak lists (read, show, edit, write),
@@ -591,10 +625,10 @@ Test series: FimH temperature (clean, assigned at all 7 points) first, then ABD1
 
 ## Questions for the owner
 
-1. **Start:** prototype first, without a separate speed test? And when to begin. It adds
-   PySide6 and pyqtgraph (optional `gui` extra) and pytest-qt (`dev`).
+None open.
 
-Settled 14 Dec 2026 (owner): Option/Alt + left click for the red crosshair; the split between
+Settled 14 Dec 2026 (owner): start now, with the prototype first and no separate speed test
+(PySide6-Essentials and pyqtgraph in the `gui` extra, pytest-qt in `dev`); Option/Alt + left click for the red crosshair; the split between
 the "Track" panel and the advanced settings, to start with; the key map with "Set 1" as
 default, toolbar buttons, and scrolling as under "Mouse and keys"; the proposals for peak
 lists, peak tables, the peak inspector, and the sample and conditions fields, as a place to

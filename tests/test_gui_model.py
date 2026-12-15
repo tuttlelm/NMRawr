@@ -1,0 +1,205 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""The viewer's parts without Qt: contour lines and their cache, dataset views and planes,
+crosshairs and their readout, the key map, and the redraw log."""
+
+import logging
+
+import numpy as np
+import pytest
+
+pytest.importorskip("contourpy")
+
+from nmrtools.gui import keys  # noqa: E402
+from nmrtools.gui.contours import ContourCache, contour_lines, contour_lines_by_level  # noqa: E402
+from nmrtools.gui.model import (  # noqa: E402
+    ContourSettings,
+    Crosshairs,
+    Dataset,
+    DatasetView,
+    Workspace,
+    default_axes,
+    readout,
+)
+from nmrtools.gui.timing import RedrawLog  # noqa: E402
+from nmrtools.spectrum import Axis, Spectrum  # noqa: E402
+
+H = Axis("HN", 200, 600.0, 2400.0, 10.0, 0.0, "1H")  # 4 ppm from 10 ppm down
+N = Axis("15N", 100, 60.8, 60.8 * 30, 135.0, 0.0, "15N")  # 30 ppm from 135 ppm down
+C = Axis("13C", 60, 150.9, 150.9 * 60, 75.0, 0.0, "13C")
+
+
+def gaussian2d(rows: Axis, cols: Axis, peaks, width=(0.4, 0.03)):
+    """Gaussian peaks (row ppm, column ppm, height) on the axes' grids; ``width`` in ppm."""
+    r, c = np.meshgrid(rows.ppm_scale(), cols.ppm_scale(), indexing="ij")
+    z = np.zeros(r.shape)
+    for pr, pc, height in peaks:
+        z += height * np.exp(-0.5 * (((r - pr) / width[0]) ** 2 + ((c - pc) / width[1]) ** 2))
+    return z
+
+
+def hsqc(peaks=((120.0, 8.0, 100.0),), noise=1.0, seed=0) -> Spectrum:
+    z = gaussian2d(N, H, peaks) + np.random.default_rng(seed).normal(scale=noise, size=(100, 200))
+    return Spectrum(z, (N, H), name="hsqc")
+
+
+def three_d(seed=0) -> Spectrum:
+    """15N x 13C x 1H: one peak at 15N 120, 13C 55, 1H 8.0."""
+    n = N.ppm_scale()[:, None, None]
+    c = C.ppm_scale()[None, :, None]
+    h = H.ppm_scale()[None, None, :]
+    r2 = ((n - 120) / 0.4) ** 2 + ((c - 55) / 0.5) ** 2 + ((h - 8) / 0.03) ** 2
+    z = 100 * np.exp(-0.5 * r2)
+    z = z + np.random.default_rng(seed).normal(scale=1.0, size=z.shape)
+    return Spectrum(z, (N, C, H), name="hncacb")
+
+
+def test_contour_lines_are_in_ppm_and_separated_by_nan():
+    sp = hsqc(noise=0.0)
+    xs, ys = (H.ppm(0), -H.ppm_per_point), (N.ppm(0), -N.ppm_per_point)
+    lines = contour_lines(sp.data, [50.0], xs, ys)
+    assert lines.n_vertices > 10
+    ok = np.isfinite(lines.x)
+    # the 50 % contour of a Gaussian lies 1.177 widths from the centre
+    np.testing.assert_allclose(np.ptp(lines.x[ok]), 2 * 1.177 * 0.03, rtol=0.05)
+    np.testing.assert_allclose(np.ptp(lines.y[ok]), 2 * 1.177 * 0.4, rtol=0.05)
+    centre = [(v[ok].min() + v[ok].max()) / 2 for v in (lines.x, lines.y)]
+    np.testing.assert_allclose(centre, [8.0, 120.0], atol=0.01)
+    # two levels: two closed lines, NaN between them
+    two = contour_lines(sp.data, [30.0, 60.0], xs, ys)
+    assert np.isnan(two.x).sum() == 1
+
+
+def test_no_lines_above_the_data():
+    sp = hsqc(noise=0.0)
+    assert contour_lines(sp.data, [1000.0], (0, 1), (0, 1)).empty
+    assert contour_lines(sp.data, [], (0, 1), (0, 1)).empty
+
+
+def test_cache_computes_only_missing_levels():
+    sp = hsqc(noise=0.0)
+    asked = []
+
+    def compute(levels):
+        asked.append(list(levels))
+        return contour_lines_by_level(sp.data, levels, (0, 1), (0, 1))
+
+    cache = ContourCache()
+    s = ContourSettings(count=4)
+    d = Dataset(sp, "a", noise=5.0, top=100.0)
+    cache.levels(("a",), s.levels(d), compute)
+    s.step(1)  # one level step up: three of the four levels are already there
+    lines_up = cache.levels(("a",), s.levels(d), compute)
+    s.step(-1)  # and back: all four are cached
+    cache.levels(("a",), s.levels(d), compute)
+    assert [len(a) for a in asked] == [4, 1]
+    assert not lines_up.empty
+
+
+def test_cache_bounded_by_vertices():
+    cache = ContourCache(max_vertices=40)  # each of these levels has 13-25 vertices
+    sp = hsqc(noise=0.0)
+    for lv in (10.0, 20.0, 30.0, 40.0, 50.0):
+        cache.get(("a", lv), lambda lv=lv: contour_lines(sp.data, [lv], (0, 1), (0, 1)))
+    assert len(cache) < 5
+
+
+def test_default_axes_put_1h_across_and_step_through_the_smallest_other():
+    assert default_axes(hsqc()) == (1, 0, None)
+    # 15N (100 points) x 13C (60) x 1H: planes step through 13C, the smaller, showing 15N-1H
+    assert default_axes(three_d()) == (2, 0, 1)
+
+
+def test_plane_data_orientation_and_stepping():
+    d = Dataset.from_spectrum(three_d())
+    v = DatasetView.default(d)
+    assert v.plane_axis == 1 and (v.x, v.y) == (2, 0)  # 13C has fewer points: planes 15N-1H
+    v.set_plane_axis(d, 0)
+    assert (v.x, v.y, v.plane_axis) == (2, 1, 0)
+    z = v.plane_data(d)
+    assert z.shape == (C.size, H.size)
+    v.plane = int(round(float(N.index(120.0))))
+    assert v.plane_ppm(d) == pytest.approx(120.0, abs=0.2)
+    assert v.value_at(d, 8.0, 55.0) == pytest.approx(100, rel=0.1)
+    assert v.step(d, -1000) and v.plane == 0
+    assert not v.step(d, -1)
+    assert v.step(d, 1000) and v.plane == N.size - 1
+
+
+def test_dataset_noise_and_levels():
+    d = Dataset.from_spectrum(hsqc(noise=2.0), "a")
+    assert d.noise == pytest.approx(2.0, rel=0.15)
+    s = ContourSettings()
+    lv = s.levels(d)
+    assert lv[0] == pytest.approx(5 * d.noise) and lv[-1] <= d.top
+    s.step(2)
+    assert s.levels(d)[0] == pytest.approx(5 * 1.2**2 * d.noise)
+    s.automatic()
+    assert s.floor == 5.0 and s.count is None
+
+
+def test_workspace_reads_each_file_once(tmp_path, monkeypatch):
+    calls = []
+
+    def fake_read(path):
+        calls.append(path)
+        return hsqc()
+
+    monkeypatch.setattr("nmrtools.gui.model.io.read_spectrum", fake_read)
+    ws = Workspace()
+    p = tmp_path / "a.nv"
+    p.write_text("")
+    a = ws.open(p)
+    b = ws.open(str(p))
+    assert a is b and len(calls) == 1
+    c = ws.add(Dataset.from_spectrum(hsqc(), "a"))
+    assert c.name == "a (2)"
+
+
+def test_crosshairs_shared_by_nucleus_and_readout():
+    ch = Crosshairs()
+    ch.place("black", {"1H": 8.2, "15N": 120.0})
+    ch.place("red", {"1H": 8.0})
+    assert ch.get("red", "15N") is None
+    text = readout(ch, (H, N), {"black": 10.0, "red": 5.0})
+    assert "black 8.200  120.000" in text and "red 8.000  -" in text
+    assert "-0.200 ppm / -120.0 Hz" in text and "red/black 0.5" in text
+    ch.place("red", {"15N": 118.0})
+    assert "-2.000 ppm / -121.6 Hz" in readout(ch, (H, N))
+    with pytest.raises(ValueError):
+        ch.place("green", {"1H": 1.0})
+
+
+def test_key_names_and_actions():
+    assert keys.normalize_key("Shift++") == "+"
+    assert keys.normalize_key("Ctrl+Up") == "Ctrl+Up"
+    assert keys.normalize_key("Shift+Ctrl+f") == "Ctrl+Shift+F"
+    set1, set2 = keys.KEY_SETS["Set 1"], keys.KEY_SETS["Set 2"]
+    in_3d = lambda a: True  # noqa: E731
+    in_2d = lambda a: a not in keys.PLANE_ACTIONS  # noqa: E731
+    assert keys.action_for(set1, "Up", in_3d) == "plane_next"
+    assert keys.action_for(set1, "Up", in_2d) == "pan_up"
+    assert keys.action_for(set1, "Shift+Up", in_3d) == "pan_up"
+    assert keys.action_for(set2, "Up", in_3d) == "pan_up"
+    assert keys.action_for(set2, "PgUp", in_3d) == "plane_next"
+    assert keys.action_for(set1, "Shift+PgDown", in_3d) == "plane_prev_10"
+    assert keys.action_for(set1, "Ctrl+Up") == "levels_up"
+    assert keys.action_for(set1, "Num+8", in_2d) == "pan_up"
+    assert keys.action_for(set1, "Num+Up", in_2d) == "pan_up"
+    assert keys.action_for(set1, "Shift++") == "zoom_in"
+    assert keys.action_for(set1, "F") == "full"
+    assert keys.action_for(set1, "Q") is None
+    # a changed binding
+    custom = dict(set1, full=("Home",))
+    assert keys.action_for(custom, "Home") == "full" and keys.action_for(custom, "F") is None
+    assert all(a in keys.ACTIONS for s in keys.KEY_SETS.values() for a in s)
+
+
+def test_redraw_log_summarises_gestures(caplog):
+    r = RedrawLog("w")
+    for ms in (10.0, 20.0, 30.0):
+        r.record("pan", ms, 1000)
+    with caplog.at_level(logging.INFO, logger="nmrtools.gui.timing"):
+        lines = r.flush()
+    assert lines == ["w: pan: 3 redraws, median 20.0 ms, max 30.0 ms (1000 vertices)"]
+    assert "median 20.0 ms" in caplog.text
+    assert r.flush() == [] and len(r.summary()) == 1

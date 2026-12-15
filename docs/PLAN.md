@@ -21,7 +21,8 @@ in the middle of a series and come back.
 - Research data stays out of the repository (it is public). Regression tests read it from
   `$NMRTOOLS_TESTDATA` (default `/data/tuttle/nmrdata`) and skip when it is absent.
 - GUI framework (owner, 14 Dec 2026): PySide6 (as hxex) with pyqtgraph for the spectrum
-  windows, as an optional `gui` extra; not added until the prototype starts. `.xpk` round
+  windows, as the optional `gui` extra (`PySide6-Essentials>=6.8,!=6.12.0` as in hxex,
+  `pyqtgraph>=0.13.7`, `contourpy>=1.2`; `dev` adds pytest-qt and the extra). `.xpk` round
   trips keep NMRViewJ in the workflow. Design: `docs/GUI.md`. An NMRFx plugin was
   set aside: NMRViewJ and NMRFx script in Jython (no numpy/scipy), so the tracker would have to be
   rewritten in Java.
@@ -117,6 +118,10 @@ in the middle of a series and come back.
    Design, decisions and open questions: `docs/GUI.md` (separate spectrum windows, 3D planes,
    projections and strips, peak lists and tables, a peak inspector, sessions, and samples with
    their conditions and shift lists, towards an NMR-STAR writer for BMRB deposition).
+   Status (Dec 2026): the prototype is in `nmrtools.gui` (`nmrtools-gui`; GUI.md, "Order of
+   work", step 1). On this workstation the 7-spectrum FimH overlay pans at about 20 ms per
+   redraw offscreen, which is live. Measurements on macOS, Windows and a remote desktop are
+   still to come.
 4. **Fits**: binding curves, pH titrations (pKa), relaxation (T1/T2) and HDX-NMR fits, pairing
    for slow exchange.
 
