@@ -2,8 +2,9 @@
 """Contour lines for the Spectra windows, without Qt.
 
 Lines are computed with contourpy (the levels a plane needs in one call) as one array of points
-per coordinate, with NaN between separate lines, so that a window draws each dataset as one path
-per sign however many levels it has (docs/GUI.md, "Drawing"). Results are kept per level in a
+per coordinate and level, with NaN between separate lines; a window draws each dataset as one
+item per sign, holding one path per plane and level, so that a level step builds the path of
+the one level that changed only (docs/GUI.md, "Drawing"). Results are kept per level in a
 `ContourCache`, so panning and zooming never recompute them, a 3D plane visited again is not
 computed again, and moving the levels one step up or down (by the ratio between levels) leaves
 all but one level as they were: only that one is computed.
@@ -21,7 +22,14 @@ import numpy as np
 
 log = logging.getLogger(__name__)
 
-__all__ = ["ContourCache", "Lines", "contour_lines", "join_lines", "level_key"]
+__all__ = [
+    "ContourCache",
+    "Lines",
+    "contour_lines",
+    "estimate_vertices",
+    "join_lines",
+    "level_key",
+]
 
 
 @dataclass(frozen=True)
@@ -90,6 +98,34 @@ def join_lines(parts: list[Lines]) -> Lines:
     return Lines(x, y, sum(p.seconds for p in parts))
 
 
+def estimate_vertices(counts: dict[float, int], levels) -> float:
+    """About how many vertices the contours at ``levels`` have, from ``counts``, the vertices
+    drawn per level (keyed by `level_key`). Levels drawn count as drawn; levels below the
+    lowest drawn one follow the growth between the two lowest (as a power of the level: the
+    count rises steeply into the noise, so this is a low estimate there); levels above the
+    highest take its count. No counts: 0 (nothing known)."""
+    if not counts:
+        return 0.0
+    known = sorted(counts)
+    lo, hi = known[0], known[-1]
+    slope = 1.0
+    if len(known) > 1 and counts[known[1]] > 0 and counts[lo] > 0:
+        slope = float(np.log(counts[lo] / counts[known[1]]) / np.log(known[1] / lo))
+    slope = float(np.clip(slope, 0.0, 8.0))
+    total = 0.0
+    for v in levels:
+        k = level_key(v)
+        if k in counts:
+            total += counts[k]
+        elif k < lo:
+            total += counts[lo] * (lo / k) ** slope
+        elif k > hi:
+            total += counts[hi]
+        else:  # between drawn levels (another climb): the nearest one below
+            total += counts[max(c for c in known if c < k)]
+    return total
+
+
 def contour_lines(
     z: np.ndarray, levels: np.ndarray, x_ppm: tuple[float, float], y_ppm: tuple[float, float]
 ) -> Lines:
@@ -136,7 +172,11 @@ class ContourCache:
             self._vertices -= old.x.size
 
     def levels(self, base: tuple, levels, compute) -> Lines:
-        """The lines of every level in ``levels``, keyed ``base + (level_key(level),)``; the
+        """The lines of every level in ``levels`` as one (see `level_lines`)."""
+        return join_lines(self.level_lines(base, levels, compute))
+
+    def level_lines(self, base: tuple, levels, compute) -> list[Lines]:
+        """The lines of each level in ``levels``, keyed ``base + (level_key(level),)``; the
         levels not stored are computed together by ``compute(missing levels)``, which returns
         one `Lines` per level."""
         keys = [base + (level_key(v),) for v in levels]
@@ -147,11 +187,16 @@ class ContourCache:
             for i, lines in zip(missing, new, strict=True):
                 self.put(keys[i], lines)
                 found[i] = lines
-        return join_lines(found)
+        return found
 
     def cached_levels(self, base: tuple, levels) -> Lines | None:
-        """The lines of every level in ``levels`` when all are stored (as `levels`), else None;
-        nothing is computed."""
+        """The lines of every level in ``levels`` as one when all are stored, else None."""
+        found = self.cached_level_lines(base, levels)
+        return None if found is None else join_lines(found)
+
+    def cached_level_lines(self, base: tuple, levels) -> list[Lines] | None:
+        """The lines of each level in ``levels`` when all are stored (as `level_lines`), else
+        None; nothing is computed."""
         found = []
         for v in levels:
             lines = self._store.get(base + (level_key(v),))
@@ -160,7 +205,7 @@ class ContourCache:
             found.append(lines)
         for v in levels:
             self._store.move_to_end(base + (level_key(v),))
-        return join_lines(found)
+        return found
 
     def __len__(self) -> int:
         return len(self._store)

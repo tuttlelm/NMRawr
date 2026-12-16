@@ -27,11 +27,10 @@ from PySide6 import QtCore, QtGui, QtWidgets
 from nmrtools import io
 from nmrtools.gui import icons
 from nmrtools.gui.contours import (
-    EMPTY,
     ContourCache,
     Lines,
     contour_lines_by_level,
-    join_lines,
+    estimate_vertices,
     level_key,
 )
 from nmrtools.gui.keys import ACTIONS, KEY_SETS, PLANE_ACTIONS, action_for
@@ -43,6 +42,7 @@ from nmrtools.gui.model import (
     ContourSettings,
     Dataset,
     DatasetView,
+    PlotSettings,
     WindowAxes,
     Workspace,
     axis_name,
@@ -51,7 +51,6 @@ from nmrtools.gui.model import (
     dim_number,
     level_exponent,
     power_of_ten,
-    readout_text,
 )
 from nmrtools.gui.peak_edit import PeakEditor
 from nmrtools.gui.peaks import PeakEntry, PeakItem, PeaksTab, PeakTableWindow, peak_text
@@ -62,6 +61,7 @@ from nmrtools.gui.peakview import (
     plane_classes,
     resolve_dims,
 )
+from nmrtools.gui.readout import CROSSHAIR_COLORS, CrosshairBar
 from nmrtools.gui.session import DatasetRef, EntryState, PeakListState, Session, WindowState
 from nmrtools.gui.timing import RedrawLog
 from nmrtools.peaklists import ListDim, PeakList
@@ -72,7 +72,6 @@ log = logging.getLogger(__name__)
 pg.setConfigOptions(useOpenGL=False, antialias=False, background="w", foreground="k")
 
 _NUCLEI = {"1H": "¹H", "15N": "¹⁵N", "13C": "¹³C", "19F": "¹⁹F", "31P": "³¹P"}
-_CROSSHAIR_PENS = {"black": "#000000", "red": "#d62728"}
 SINGLE_COLORS = ("#000000", "#d40000")  # positive, negative: a window with one dataset
 ZOOM_STEP = 1.5
 STACK_WARN_VERTICES = 3_000_000  # a stack this big may redraw slowly: the window says so
@@ -83,6 +82,7 @@ TICK_MS = 40  # contour work per slice in the background
 SHOW_EVERY_MS = 200  # partial results drawn at most this often, and at most a fifth of the
 # time (the interval grows with how long drawing them takes)
 PAN_STEP = 0.1  # of the view, per key press or wheel notch
+LEVELS_WAIT_MS = 10  # a level change is drawn after the input waiting (docs/GUI.md, "Drawing")
 
 
 class Hub(QtCore.QObject):
@@ -354,7 +354,10 @@ class Hub(QtCore.QObject):
 
 
 class ContourItem(pg.GraphicsObject):
-    """Contour lines of one dataset and sign, drawn as one path.
+    """Contour lines of one dataset and sign: one path per plane and level, so that a level
+    step builds the path of the level that changed only (building paths was most of a level
+    step's time: 70% on the FimH overlay, 16 Dec 2026). Paths of levels just left are kept
+    (`SPARE_VERTICES`) for stepping back.
 
     No kept image (Qt's device-coordinate cache): it made repaints that change nothing cheap,
     but for layers larger than the view Qt shifts the kept image when panning and redraws only
@@ -362,12 +365,19 @@ class ContourItem(pg.GraphicsObject):
     level steps (owner, 14 Dec 2026; reproduced offscreen on the FimH overlay).
     """
 
+    SPARE_VERTICES = 2_000_000
+
     def __init__(self, color: str, width: float = 1.0) -> None:
         super().__init__()
-        self._path = QtGui.QPainterPath()
+        # (plane, level) -> (its lines, path, n_vertices): shown, and kept for stepping back
+        self._paths: dict[tuple, tuple[Lines, QtGui.QPainterPath, int]] = {}
+        self._spare: dict[tuple, tuple[Lines, QtGui.QPainterPath, int]] = {}
         self._rect = QtCore.QRectF()
         self.key: tuple | None = None
         self.n_vertices = 0
+        self.level_vertices: dict[float, int] = {}  # drawn vertices per level (all planes)
+        self.planes_drawn = 0
+        self.built = 0  # paths built by the last set_parts (for tests)
         self.set_pen(color, width)
 
     def set_pen(self, color: str, width: float = 1.0, dashed: bool = False) -> None:
@@ -376,19 +386,38 @@ class ContourItem(pg.GraphicsObject):
             self._pen.setStyle(QtCore.Qt.PenStyle.DashLine)
         self.update()
 
-    def set_lines(self, lines: Lines, key: tuple | None = None) -> None:
-        self.prepareGeometryChange()
+    def set_parts(self, parts: dict[tuple, Lines], key: tuple | None = None) -> None:
+        """Draw ``parts``, lines by (plane, level); a path is built only for lines not drawn
+        (or kept) already. ``key`` names what is drawn when it is complete."""
         self.key = key
-        if lines.empty:
-            self._path = QtGui.QPainterPath()
-            self._rect = QtCore.QRectF()
-            self.n_vertices = 0
-        else:
-            self._path = pg.arrayToQPath(lines.x, lines.y, connect="finite")
-            x0, x1 = np.nanmin(lines.x), np.nanmax(lines.x)
-            y0, y1 = np.nanmin(lines.y), np.nanmax(lines.y)
-            self._rect = QtCore.QRectF(x0, y0, x1 - x0, y1 - y0)
-            self.n_vertices = lines.n_vertices
+        old, self._paths, self.built = self._paths, {}, 0
+        self.level_vertices = {}
+        for (_, lv), lines in parts.items():
+            self.level_vertices[lv] = self.level_vertices.get(lv, 0) + lines.n_vertices
+        self.planes_drawn = len({pk for pk, _ in parts})
+        for k, lines in parts.items():
+            if lines.empty:
+                continue
+            have = old.pop(k, None) or self._spare.pop(k, None)
+            if have is None or have[0] is not lines:
+                path = pg.arrayToQPath(lines.x, lines.y, connect="finite")
+                have = (lines, path, lines.n_vertices)
+                self.built += 1
+            self._paths[k] = have
+        # what is no longer shown is kept, newest first, up to SPARE_VERTICES
+        spare, n = {}, 0
+        for k, v in [*old.items(), *self._spare.items()]:
+            if n + v[2] > self.SPARE_VERTICES:
+                break
+            spare[k], n = v, n + v[2]
+        self._spare = spare
+        self.n_vertices = sum(v[2] for v in self._paths.values())
+        rect = QtCore.QRectF()
+        for _, path, _ in self._paths.values():
+            rect = rect.united(path.boundingRect())
+        if rect != self._rect:
+            self.prepareGeometryChange()
+            self._rect = rect
         self.update()
 
     def boundingRect(self) -> QtCore.QRectF:  # noqa: N802 (Qt's name)
@@ -396,7 +425,8 @@ class ContourItem(pg.GraphicsObject):
 
     def paint(self, painter, option, widget=None) -> None:
         painter.setPen(self._pen)
-        painter.drawPath(self._path)
+        for _, path, _ in self._paths.values():
+            painter.drawPath(path)
 
 
 class SpectrumViewBox(pg.ViewBox):
@@ -630,12 +660,14 @@ class SpectraWindow(QtWidgets.QMainWindow):
         self.mode = "cursor"
         self.cause = "other"
         self.timing = RedrawLog(title)
-        self.resize(900, 700)
+        self.resize(1000, 700)  # the status bar's crosshair fields fit
 
         self.vb = SpectrumViewBox(self)
         self.plot = TimedPlotWidget(self, self.vb)
         self.plot.getPlotItem().showGrid(False, False)
         self.plot.hideButtons()  # pyqtgraph's auto-range "A": Full (F) does this
+        self.plot_settings = PlotSettings()
+        self.apply_plot_settings()
         for side in ("left", "bottom", "right", "top"):  # axis titles: no repaint on hover
             self.plot.getPlotItem().getAxis(side).label.setAcceptHoverEvents(False)
         self.vb.disableAutoRange()
@@ -646,7 +678,7 @@ class SpectraWindow(QtWidgets.QMainWindow):
 
         self.lines: dict[str, tuple[pg.InfiniteLine, pg.InfiniteLine]] = {}
         for c in CROSSHAIRS:
-            pen = pg.mkPen(_CROSSHAIR_PENS[c], width=1)
+            pen = pg.mkPen(CROSSHAIR_COLORS[c], width=1)
             v = pg.InfiniteLine(angle=90, movable=False, pen=pen)
             h = pg.InfiniteLine(angle=0, movable=False, pen=pen)
             for line in (v, h):
@@ -672,6 +704,10 @@ class SpectraWindow(QtWidgets.QMainWindow):
         dock.setWidget(self.tabs)
         self.addDockWidget(QtCore.Qt.DockWidgetArea.BottomDockWidgetArea, dock)
         self.settings_dock = dock
+        # the border between the spectrum and the panel, drawn so it is seen to be draggable
+        # (owner, 16 Dec 2026: it could not be told from the background)
+        self.setStyleSheet("QMainWindow::separator { background: #c4c9cf; width: 6px; "
+                           "height: 6px; } QMainWindow::separator:hover { background: #7f8a96; }")
         # panels at the right end of the toolbar, apart from the spectrum operations; a toggle,
         # pressed while the panel is open (and bringing it back after it is closed)
         spacer = QtWidgets.QWidget()
@@ -682,28 +718,43 @@ class SpectraWindow(QtWidgets.QMainWindow):
         show.setText("Settings")
         show.setToolTip("Show or hide the settings (contours, view)")
         self.toolbar.addAction(show)
-        self.readout_label = QtWidgets.QLabel()
-        self.readout_label.setTextInteractionFlags(
-            QtCore.Qt.TextInteractionFlag.TextSelectableByMouse)  # fmt: skip
-        self.timing_label = QtWidgets.QLabel()
-        self.statusBar().addWidget(self.readout_label, 1)
+        # the crosshair fields (owner's layout, 16 Dec 2026): positions typed in move them
+        self.readout = CrosshairBar(self.set_crosshair)
+        self.statusBar().addWidget(self.readout, 1)
         # contour work: planes still to compute (dataset, plane), done a slice at a time
         self._queue: list[tuple[Entry, int]] = []
-        self._ready: dict[tuple, Lines] = {}
+        self._ready: dict[tuple, list[Lines]] = {}  # per level
         self._done = self._total = 0
         self._show_after = 0.0
         self._job = QtCore.QTimer(self, singleShot=True, interval=0)
         self._job.timeout.connect(lambda: self._work(TICK_MS))
+        # level changes (wheel, keys, the contour panel) take effect at once and are drawn once
+        # the input waiting is read: steps that come while a redraw runs are drawn together
+        self._levels_pending: list[Entry] = []
+        self._levels_timer = QtCore.QTimer(self, singleShot=True, interval=LEVELS_WAIT_MS)
+        self._levels_timer.timeout.connect(self._redraw_levels)
         self.progress = QtWidgets.QProgressBar()
         self.progress.setMaximumWidth(220)
-        self.progress.setFormat("contours: %v of %m planes")
+        self.progress.setFormat("drawing %v of %m planes")
         self.stop_button = QtWidgets.QPushButton("Stop")
         self.stop_button.setToolTip("Stop drawing contours (Esc); what is drawn stays")
         self.stop_button.clicked.connect(lambda: self.stop_contours())
         for widget in (self.progress, self.stop_button):
             widget.hide()
             self.statusBar().addPermanentWidget(widget)
+        # the last repaint's time and, after contour work, its computing time per plane
+        self.timing_label = QtWidgets.QLabel()
+        self.timing_label.setToolTip(
+            "draw: the last repaint of the plot (every dataset and plane shown)\n"
+            "contours: the time to compute the contours of one plane of one dataset, on "
+            "average, in the last contour work (until the next view change without any)")
         self.statusBar().addPermanentWidget(self.timing_label)
+        self._computed: dict[tuple[int, int], float] = {}  # (dataset entry, plane): ms
+        self._computed_new = False
+        self._contour_note = ""
+        self._ms_per_plane: float | None = None  # recent contour time per plane and sign
+        self._from_levels = False  # the pending contour work comes from a level change
+        self._complete_levels: dict[int, float] = {}  # id(entry): level last drawn complete
 
         hub.crosshairs_changed.connect(self.update_crosshairs)
         hub.peaks_selected.connect(lambda: self.update_peaks())
@@ -714,6 +765,16 @@ class SpectraWindow(QtWidgets.QMainWindow):
         self._update_tooltips()
         self._update_title()
         self._update_icon()
+
+    def apply_plot_settings(self) -> None:
+        """Draw the frame, ticks and padding as `plot_settings` says."""
+        s, item = self.plot_settings, self.plot.getPlotItem()
+        both = s.frame or s.ticks_all
+        item.showAxes((True, both, both, True), showValues=(True, False, False, True))
+        for side in ("top", "right"):
+            ax = item.getAxis(side)
+            ax.setStyle(tickLength=-5 if s.ticks_all else 0)
+        item.layout.setContentsMargins(*(4 + s.padding,) * 4)
 
     # ------------------------------------------------------------------ name and icon
 
@@ -741,11 +802,15 @@ class SpectraWindow(QtWidgets.QMainWindow):
 
     def _update_icon(self) -> None:
         """The icon in the colours of the window's spectra (positive contours), redrawn only
-        when they change."""
+        when they change, for the main window's list (``list_icon``). The window itself keeps
+        the program's icon (owner, 16 Dec 2026): desktops that group a program's windows
+        (GNOME's dock and Alt+Tab) show one icon for them all, taken from the window that set
+        it last, so an icon per window made it flip."""
         colors = tuple(e.settings.pos_color for e in self.entries)
         if colors != self._icon_colors:
             self._icon_colors = colors
-            self.setWindowIcon(icons.spectra_icon(colors))
+            self.list_icon = icons.spectra_icon(colors)
+            self.hub.windows_changed.emit()
 
     # ------------------------------------------------------------------ toolbar and keys
 
@@ -826,10 +891,13 @@ class SpectraWindow(QtWidgets.QMainWindow):
             self.expand()
         elif action in ("levels_up", "levels_down"):
             chosen = self.selected()
+            if action == "levels_down" and (why := self._too_many_below(chosen)):
+                log.info("%s: %s", self.title, why)
+                self.statusBar().showMessage(why, 6000)
+                return
             for e in chosen:
                 e.settings.step(1 if action == "levels_up" else -1)
-            self.cause = "levels"
-            self.redraw_contours(chosen)
+            self.levels_changed(chosen)
             self.table.refresh()
         elif action == "mode":
             self.set_mode("select" if self.mode == "cursor" else "cursor")
@@ -1070,7 +1138,7 @@ class SpectraWindow(QtWidgets.QMainWindow):
                     k = self._ready_key(e, plane, sign, levels)
                     if k in self._ready:
                         continue
-                    found = self.hub.cache.cached_levels(
+                    found = self.hub.cache.cached_level_lines(
                         (id(e.dataset), e.view.key(plane), sign), levels)  # fmt: skip
                     if found is None:
                         missing = True
@@ -1080,9 +1148,19 @@ class SpectraWindow(QtWidgets.QMainWindow):
                     self._queue.append((e, plane))
             self._assemble(e)
         if self._queue:
+            self._computed = {}  # the status bar's "contours" is about this request
+            self._computed_new = False
+            self._from_levels = self.cause == "levels"
+            # what would take longer than INLINE_MS (by the recent time per plane) goes to the
+            # background from the start, so that input (the next wheel step, Stop) is read
+            budget = INLINE_MS
+            if self._ms_per_plane is not None:
+                calls = sum(len(self._signs(e)) for e, _ in self._queue)
+                if calls * self._ms_per_plane > INLINE_MS:
+                    budget = 0
             if not self._job.isActive():
                 self._done, self._total = 0, len(self._queue)
-                self._work(INLINE_MS)
+                self._work(budget)
             else:  # a newer request: the count starts again for it
                 self._done, self._total = 0, len(self._queue)
                 self._show_progress()
@@ -1107,15 +1185,21 @@ class SpectraWindow(QtWidgets.QMainWindow):
             if item.key == key:
                 item.show()
                 continue
-            parts = [self._ready.get(self._ready_key(e, p, sign, levels))
-                     for p in e.view.plane_list()]  # fmt: skip
-            complete = all(p is not None for p in parts)
-            item.set_lines(join_lines([p for p in parts if p is not None]),
-                           key if complete else None)  # fmt: skip
+            parts, complete = {}, True
+            for p in e.view.plane_list():
+                found = self._ready.get(self._ready_key(e, p, sign, levels))
+                if found is None:
+                    complete = False
+                    continue
+                pk = e.view.key(p)
+                parts.update(((pk, lv), lines) for lv, lines in zip(lk, found, strict=True))
+            item.set_parts(parts, key if complete else None)
             item.show()
 
     def _work(self, budget_ms: float) -> None:
         """Compute queued planes for up to ``budget_ms``, then draw and go on later."""
+        if not self._queue:  # a slice left over from work already finished
+            return
         t0 = time.perf_counter()
         touched: list[Entry] = []
         computed = 0
@@ -1132,7 +1216,11 @@ class SpectraWindow(QtWidgets.QMainWindow):
             self._done += 1
             if e not in touched:
                 touched.append(e)
-        if self._queue and self._ready_vertices() > MAX_DRAWN_VERTICES:
+        over = self._ready_vertices() > MAX_DRAWN_VERTICES
+        # a level change past the limit goes back even when its last plane took it there
+        if over and self._from_levels and self._levels_back():
+            return
+        if over and self._queue:
             n = self._ready_vertices()
             self.stop_contours(
                 f"contours stopped at {self._done} of {self._total} planes: {n:,} vertices "
@@ -1151,6 +1239,8 @@ class SpectraWindow(QtWidgets.QMainWindow):
             self._job.start()
         else:
             self._finish()
+            if not self._levels_timer.isActive():  # else the settings are ahead of the drawing
+                self._complete_levels = {id(e): e.settings.level for e in self.entries}
 
     def _ready_vertices(self) -> int:
         """Vertices of the lines computed for what is to be shown now."""
@@ -1161,10 +1251,34 @@ class SpectraWindow(QtWidgets.QMainWindow):
             levels = e.settings.levels(e.dataset)
             for p in e.view.plane_list():
                 for sign in self._signs(e):
-                    lines = self._ready.get(self._ready_key(e, p, sign, levels))
-                    if lines is not None:
-                        n += lines.n_vertices
+                    found = self._ready.get(self._ready_key(e, p, sign, levels))
+                    if found is not None:
+                        n += sum(lines.n_vertices for lines in found)
         return n
+
+    def _levels_back(self) -> bool:
+        """A level change ran into `MAX_DRAWN_VERTICES`: the levels go back to the last complete
+        drawing (cached: drawn at once) instead of leaving part of a stack. False when there is
+        none to go back to."""
+        back = [(e, self._complete_levels[id(e)]) for e in self.entries
+                if id(e) in self._complete_levels
+                and e.settings.level != self._complete_levels[id(e)]]  # fmt: skip
+        if not back:
+            return False
+        e0, lv = back[0]
+        msg = (f"contours past the limit ({MAX_DRAWN_VERTICES:,} points) at "
+               f"{e0.settings.level / e0.dataset.noise:.2f} x noise: levels back to "
+               f"{lv / e0.dataset.noise:.2f} x noise")  # fmt: skip
+        self._queue.clear()
+        self._job.stop()
+        for e, level in back:
+            e.settings.level = level
+        self.cause = "levels"
+        self.redraw_contours([e for e, _ in back])
+        self.table.refresh()
+        log.info("%s: %s", self.title, msg)
+        self.statusBar().showMessage(msg, 8000)
+        return True
 
     def _show_progress(self) -> None:
         self.progress.setRange(0, max(1, self._total))
@@ -1195,19 +1309,68 @@ class SpectraWindow(QtWidgets.QMainWindow):
         log.info("%s: %s", self.title, message)
         self.statusBar().showMessage(message, 10000)
 
+    def _too_many_below(self, chosen: list[Entry]) -> str:
+        """Why ``chosen`` should not go one level step down: the contours drawn then would pass
+        `MAX_DRAWN_VERTICES` (estimated from those drawn now, `estimate_vertices`); "" when
+        they would not, or nothing is drawn to estimate from. A typed level is not held back
+        (drawing then stops at the limit)."""
+        total = now = 0.0
+        for e in self.entries:
+            if e.view is None:
+                continue
+            for sign in self._signs(e):
+                item = e.items.get(sign)
+                if item is None:
+                    continue
+                now += item.n_vertices
+                if e not in chosen:
+                    total += item.n_vertices
+                    continue
+                levels = e.settings.levels(e.dataset) / e.settings.climb
+                scale = len(e.view.plane_list()) / max(1, item.planes_drawn)
+                total += estimate_vertices(item.level_vertices, levels) * scale
+        # a margin: the estimate runs a little low near the noise (on the nAD + ABD1 CBCANH,
+        # within 7% a step) and is rougher for several steps from a part-drawn stack
+        if 1.1 * total <= MAX_DRAWN_VERTICES or total <= now:
+            return ""
+        return (f"levels not lowered: about {total:,.0f} contour points (limit "
+                f"{MAX_DRAWN_VERTICES:,}); show fewer planes or datasets, or type a level")
+
+    def levels_changed(self, entries: list[Entry]) -> None:
+        """Redraw ``entries`` for their new contour settings once the input waiting has been
+        read (`LEVELS_WAIT_MS`): as fast as drawing keeps up, every step is drawn (a 2D overlay
+        at usual levels); when a redraw takes longer than the steps come, those that came
+        meanwhile are drawn together, at the last level."""
+        for e in entries:
+            if e not in self._levels_pending:
+                self._levels_pending.append(e)
+        if not self._levels_timer.isActive():
+            self._levels_timer.start()
+
+    def _redraw_levels(self) -> None:
+        pending, self._levels_pending = self._levels_pending, []
+        pending = [e for e in pending if e in self.entries]
+        if pending:
+            self.cause = "levels"
+            self.redraw_contours(pending)
+
     def finish_contours(self) -> None:
         """Compute everything pending now (for the bench and tests)."""
+        if self._levels_timer.isActive():
+            self._levels_timer.stop()
+            self._redraw_levels()
         while self._queue:
             self._work(1e9)
+        self._job.stop()
 
     @property
     def drawing(self) -> bool:
-        """Whether contour work is pending."""
-        return bool(self._queue)
+        """Whether contour work is pending (a level change not drawn yet included)."""
+        return bool(self._queue) or self._levels_timer.isActive()
 
-    def _plane_lines(self, e: Entry, levels: np.ndarray, sign: int, plane: int) -> Lines:
-        """One plane's lines at ``levels``: from the cache, computing only the levels it does
-        not hold."""
+    def _plane_lines(self, e: Entry, levels: np.ndarray, sign: int, plane: int) -> list[Lines]:
+        """One plane's lines at each of ``levels``: from the cache, computing only the levels it
+        does not hold."""
 
         def compute(missing: np.ndarray) -> list[Lines]:
             xa, ya = e.view.x_axis(e.dataset), e.view.y_axis(e.dataset)
@@ -1217,13 +1380,19 @@ class SpectraWindow(QtWidgets.QMainWindow):
             ms = sum(p.seconds for p in out) * 1000
             n = sum(p.n_vertices for p in out)
             self.timing.record("contours", ms, n)
+            self._ms_per_plane = ms if self._ms_per_plane is None \
+                else 0.7 * self._ms_per_plane + 0.3 * ms  # fmt: skip
+            key = (id(e), plane)
+            self._computed[key] = self._computed.get(key, 0.0) + ms
+            self._computed_new = True
             log.debug("%s: contours %s, %.1f ms, %d levels, %d vertices", self.title,
                       e.dataset.name, ms, len(missing), n)  # fmt: skip
             return out
 
         if not len(levels):
-            return EMPTY
-        return self.hub.cache.levels((id(e.dataset), e.view.key(plane), sign), levels, compute)
+            return []
+        return self.hub.cache.level_lines((id(e.dataset), e.view.key(plane), sign), levels,
+                                          compute)  # fmt: skip
 
     @property
     def n_vertices(self) -> int:
@@ -1333,19 +1502,40 @@ class SpectraWindow(QtWidgets.QMainWindow):
                     line.show()
         self.update_readout()
 
+    def set_crosshair(self, color: str, axis: str, value: float) -> None:
+        """Put the ``color`` crosshair at ``value`` ppm on ``axis`` ("x", "y"), as typed in the
+        status bar: shared with the other windows when the axis is linked. The view moves to
+        it (keeping the zoom) when it is outside."""
+        if self.axes is None:
+            return
+        if self.axes.linked(axis):
+            self.hub.place_crosshair(color, {self.axes.nucleus(axis): value})
+        else:
+            self.local_crosshairs[color][axis] = value
+            self.update_crosshairs()
+        i = 0 if axis == "x" else 1
+        lo, hi = sorted(self.vb.viewRange()[i])
+        if not lo <= value <= hi:
+            half = (hi - lo) / 2
+            self.cause = "pan"
+            rng = {"xRange" if axis == "x" else "yRange": (value - half, value + half)}
+            self.vb.setRange(**rng, padding=0)
+
     def update_readout(self) -> None:
+        """The crosshair fields: positions, Δ in Hz and the intensities, in the first dataset
+        shown."""
+        positions = {c: self.crosshair(c) for c in CROSSHAIRS}
         shown = [e for e in self.entries if e.settings.shown and e.view is not None]
         if not shown:
-            self.readout_label.setText("")
+            self.readout.show_state(positions, None)
             return
         e = shown[0]
-        positions = {c: self.crosshair(c) for c in CROSSHAIRS}
         values = {}
         for c, (x, y) in positions.items():
             if x is not None and y is not None:
                 values[c] = e.view.value_at(e.dataset, x, y)
         axes = (e.view.x_axis(e.dataset), e.view.y_axis(e.dataset))
-        self.readout_label.setText(readout_text(positions, axes, values))
+        self.readout.show_state(positions, axes, values, e.dataset.name)
 
     # ------------------------------------------------------------------ peak lists
 
@@ -1431,7 +1621,7 @@ class SpectraWindow(QtWidgets.QMainWindow):
             pl, v = e.peaklist, e.view
             e.dims = resolve_dims(pl, self.axes, v.dims) if self.axes is not None else None
             groups = v.groups
-            e.item.set_style([v.group_color(g) for g in groups], v.mark, v.size)
+            e.item.set_style([v.group_color(g) for g in groups], v.mark, v.size, v.label_size)
             if e.dims is None:
                 e.item.set_peaks([], [], [], [], [], [], [])
                 e.item.hide()
@@ -1450,8 +1640,8 @@ class SpectraWindow(QtWidgets.QMainWindow):
             selected = np.isin(e.numbers, list(self.hub.selection.get(pl.name, ())))
             # off-plane peaks, when not grouped by planes: a paler tint of their group's colour
             tinted = ~on[idx] if v.color_by != "planes" else None
-            e.item.set_peaks(pl.ppm(x)[idx], pl.ppm(y)[idx], pl.width(x)[idx],
-                             pl.width(y)[idx], [text[i] for i in idx] if text else [],
+            e.item.set_peaks(pl.ppm(x)[idx], pl.ppm(y)[idx], pl.box(x)[idx],
+                             pl.box(y)[idx], [text[i] for i in idx] if text else [],
                              selected, group[idx], tinted)  # fmt: skip
             e.item.setVisible(v.shown)
         self.peaks_tab.refresh()
@@ -1561,7 +1751,14 @@ class SpectraWindow(QtWidgets.QMainWindow):
 
     def _painted(self, ms: float) -> None:
         self.timing.record(self.cause, ms, self.n_vertices)
-        self.timing_label.setText(f"redraw {ms:.0f} ms ({self.cause})")
+        if self._computed_new and self._computed:
+            per_plane = sum(self._computed.values()) / len(self._computed)
+            self._contour_note = f"contours {per_plane:.0f} ms/plane"
+            self._computed_new = False
+        elif self.cause not in ("other", "drawing"):  # a view change that computed nothing
+            self._contour_note = ""
+        self.timing_label.setText(" · ".join(t for t in (f"draw {ms:.0f} ms", self._contour_note)
+                                             if t))  # fmt: skip
         # a repaint not caused by a gesture (a tooltip, the window gaining focus) is "other",
         # not counted with the last gesture
         self.cause = "other"
@@ -1739,24 +1936,21 @@ class ContourTable(QtWidgets.QWidget):
         chosen = self.window_.selected()
         for e in chosen:
             setattr(e.settings, name, value)
-        self.window_.cause = "levels"
-        self.window_.redraw_contours(chosen)
+        self.window_.levels_changed(chosen)
         self.refresh()
 
     def _automatic(self) -> None:
         chosen = self.window_.selected()
         for e in chosen:
             e.settings.automatic(e.dataset)
-        self.window_.cause = "levels"
-        self.window_.redraw_contours(chosen)
+        self.window_.levels_changed(chosen)
         self.refresh()
 
     def _auto_contours(self) -> None:
         chosen = self.window_.selected()
         for e in chosen:
             e.settings.auto_contours(e.dataset)
-        self.window_.cause = "levels"
-        self.window_.redraw_contours(chosen)
+        self.window_.levels_changed(chosen)
         self.refresh()
 
     def same_as_current(self) -> None:
@@ -1770,8 +1964,7 @@ class ContourTable(QtWidgets.QWidget):
         chosen = self.window_.selected()
         for e in chosen:
             e.settings.level, e.settings.climb, e.settings.count = src.level, src.climb, src.count
-        self.window_.cause = "levels"
-        self.window_.redraw_contours(chosen)
+        self.window_.levels_changed(chosen)
         self.refresh()
 
     def rebuild(self) -> None:
@@ -1853,8 +2046,11 @@ class ContourTable(QtWidgets.QWidget):
             return
         # the current row, for "Same as current"
         self.grid.setCurrentCell(self.window_.entries.index(e), self.col("dataset"))
-        self.window_.cause = "levels"
-        self.window_.redraw_contours([e])
+        if name in ("level", "climb", "count"):  # spin boxes, which repeat when held
+            self.window_.levels_changed([e])
+        else:
+            self.window_.cause = "levels"
+            self.window_.redraw_contours([e])
         if name == "level":
             self.refresh()  # its "x noise" tooltip
 

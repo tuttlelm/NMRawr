@@ -67,16 +67,19 @@ def test_window_title_and_rename(qtbot, hub):
 
 def test_icon_follows_the_colours(qtbot, hub):
     w = _window(qtbot, hub, hsqc(), hsqc(seed=1))
-    first = w.windowIcon().cacheKey()
+    first = w.list_icon.cacheKey()
     assert list(w._icon_colors) == [e.settings.pos_color for e in w.entries]
     w.set_palette("titration")
     assert list(w._icon_colors) == [e.settings.pos_color for e in w.entries]
-    assert w.windowIcon().cacheKey() != first
-    image = w.windowIcon().pixmap(64).toImage()
+    assert w.list_icon.cacheKey() != first
+    image = w.list_icon.pixmap(64).toImage()
     assert all(_has(image, e.settings.pos_color) for e in w.entries)
-    key = w.windowIcon().cacheKey()
+    key = w.list_icon.cacheKey()
     w.redraw_contours()  # colours unchanged: not drawn again
-    assert w.windowIcon().cacheKey() == key
+    assert w.list_icon.cacheKey() == key
+    # the window itself keeps the program's icon (one for every window: GNOME's dock shows
+    # one icon for all of a program's windows)
+    assert w.windowIcon().cacheKey() != w.list_icon.cacheKey()
 
 
 def test_main_window_lists_and_renames(qtbot, hub, monkeypatch):

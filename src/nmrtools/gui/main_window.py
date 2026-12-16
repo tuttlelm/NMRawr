@@ -397,7 +397,7 @@ class MainWindow(QtWidgets.QMainWindow):
         row = self.windows.currentRow()
         self.windows.clear()
         for w in self.hub.windows:
-            self.windows.addItem(QtWidgets.QListWidgetItem(w.windowIcon(), w.windowTitle()))
+            self.windows.addItem(QtWidgets.QListWidgetItem(w.list_icon, w.windowTitle()))
         if 0 <= row < self.windows.count():
             self.windows.setCurrentRow(row)
 

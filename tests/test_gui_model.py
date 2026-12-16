@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """The viewer's parts without Qt: contour lines and their cache, dataset views and planes,
-crosshairs and their readout, the key map, and the redraw log."""
+crosshairs, the key map, and the redraw log."""
 
 import logging
 
@@ -10,7 +10,13 @@ import pytest
 pytest.importorskip("contourpy")
 
 from nmrtools.gui import keys  # noqa: E402
-from nmrtools.gui.contours import ContourCache, contour_lines, contour_lines_by_level  # noqa: E402
+from nmrtools.gui.contours import (  # noqa: E402
+    ContourCache,
+    contour_lines,
+    contour_lines_by_level,
+    estimate_vertices,
+    level_key,
+)
 from nmrtools.gui.model import (  # noqa: E402
     ContourSettings,
     Crosshairs,
@@ -23,7 +29,6 @@ from nmrtools.gui.model import (  # noqa: E402
     dim_number,
     level_exponent,
     power_of_ten,
-    readout,
 )
 from nmrtools.gui.timing import RedrawLog  # noqa: E402
 from nmrtools.spectrum import Axis, Spectrum  # noqa: E402
@@ -98,6 +103,18 @@ def test_cache_computes_only_missing_levels():
     cache.levels(("a",), s.levels(d), compute)
     assert [len(a) for a in asked] == [4, 1]
     assert not lines_up.empty
+    per_level = cache.level_lines(("a",), s.levels(d), compute)  # one Lines per level
+    assert len(per_level) == 4 and per_level[0].n_vertices >= per_level[-1].n_vertices
+
+
+def test_estimate_vertices_below_the_lowest_level():
+    counts = {level_key(v): n for v, n in ((4.0, 100), (8.0, 25), (16.0, 6))}
+    # drawn levels count as drawn; one step (half the level) below follows the growth: x4
+    assert estimate_vertices(counts, [4.0, 8.0, 16.0]) == pytest.approx(131)
+    assert estimate_vertices(counts, [2.0, 4.0, 8.0]) == pytest.approx(400 + 125)
+    assert estimate_vertices(counts, [1.0, 2.0, 4.0]) == pytest.approx(1600 + 400 + 100)
+    assert estimate_vertices(counts, [32.0]) == pytest.approx(6)  # above: the highest's count
+    assert estimate_vertices({}, [1.0]) == 0.0  # nothing drawn: nothing known
 
 
 def test_cache_bounded_by_vertices():
@@ -224,16 +241,12 @@ def test_workspace_reads_each_file_once(tmp_path, monkeypatch):
     assert c.name == "a (2)"
 
 
-def test_crosshairs_shared_by_nucleus_and_readout():
+def test_crosshairs_shared_by_nucleus():
     ch = Crosshairs()
     ch.place("black", {"1H": 8.2, "15N": 120.0})
     ch.place("red", {"1H": 8.0})
     assert ch.get("red", "15N") is None
-    text = readout(ch, (H, N), {"black": 10.0, "red": 5.0})
-    assert "black 8.200  120.000" in text and "red 8.000  -" in text
-    assert "-0.200 ppm / -120.0 Hz" in text and "red/black 0.5" in text
-    ch.place("red", {"15N": 118.0})
-    assert "-2.000 ppm / -121.6 Hz" in readout(ch, (H, N))
+    assert ch.get("black", "15N") == 120.0
     with pytest.raises(ValueError):
         ch.place("green", {"1H": 1.0})
 

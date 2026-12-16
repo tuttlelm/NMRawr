@@ -17,6 +17,8 @@ peak           Int64     peak number in the list
 label_<i>      str       label in dimension ``i`` as written ("" if none)
 ppm_<i>        float     shift in dimension ``i`` as written (folded peaks where seen)
 width_<i>      float     linewidth in dimension ``i`` in ppm (NaN if absent)
+bounds_<i>     float     width of the peak's box in dimension ``i`` in ppm (``.xpk`` ``.B``;
+                         NaN if absent)
 intensity      float     peak height (NaN if absent)
 volume         float     peak volume (NaN if absent)
 status         Int64     NMRViewJ ``stat`` field (NA if absent)
@@ -94,7 +96,8 @@ class PeakList:
             df["peak"] = range(n)
         df["peak"] = pd.to_numeric(df["peak"], errors="coerce").astype("Int64")
         for i in range(ndim):
-            for col, kind in ((f"label_{i}", str), (f"ppm_{i}", float), (f"width_{i}", float)):
+            for col, kind in ((f"label_{i}", str), (f"ppm_{i}", float), (f"width_{i}", float),
+                              (f"bounds_{i}", float)):
                 if col not in df.columns:
                     df[col] = "" if kind is str else np.nan
                 if kind is str:
@@ -110,7 +113,8 @@ class PeakList:
                 df[col] = pd.to_numeric(df[col], errors="coerce").astype("Int64")
             else:
                 df[col] = pd.to_numeric(df[col], errors="coerce").astype(float)
-        order = ["peak", *(f"{c}_{i}" for i in range(ndim) for c in ("label", "ppm", "width")),
+        order = ["peak", *(f"{c}_{i}" for i in range(ndim)
+                           for c in ("label", "ppm", "width", "bounds")),
                  *SHARED_COLUMNS]  # fmt: skip
         return df[order + [c for c in df.columns if c not in order]]
 
@@ -127,6 +131,12 @@ class PeakList:
 
     def width(self, dim: int) -> np.ndarray:
         return self.peaks[f"width_{dim}"].to_numpy(float)
+
+    def box(self, dim: int) -> np.ndarray:
+        """The width of each peak's box in ``dim`` (ppm): its bounds where the list has them,
+        else its linewidth (NaN where neither)."""
+        b = self.peaks[f"bounds_{dim}"].to_numpy(float)
+        return np.where(np.isfinite(b) & (b > 0), b, self.width(dim))
 
     def labels(self, dim: int) -> pd.Series:
         return self.peaks[f"label_{dim}"]

@@ -245,6 +245,7 @@ def read_xpk_peaklist(path: str | Path, peaklist: str | None = None) -> PeakList
         peaks[f"label_{i}"] = col(f"{d}.L", text=True)
         peaks[f"ppm_{i}"] = col(f"{d}.P")
         peaks[f"width_{i}"] = col(f"{d}.W")
+        peaks[f"bounds_{i}"] = col(f"{d}.B")
     peaks.update(intensity=col("int"), volume=col("vol"), status=col("stat"),
                  comment=col("comment", text=True))  # fmt: skip
     try:
@@ -323,6 +324,7 @@ def write_xpk_peaklist(pl: PeakList, path: str | Path) -> None:
             values[f"{d}.L"] = rec[f"label_{i}"]
             values[f"{d}.P"] = rec[f"ppm_{i}"]
             values[f"{d}.W"] = rec[f"width_{i}"]
+            values[f"{d}.B"] = rec[f"bounds_{i}"]
         values.update({"vol": rec["volume"], "int": rec["intensity"], "stat": rec["status"],
                        "comment": rec["comment"]})  # fmt: skip
         fields = []
@@ -333,7 +335,7 @@ def write_xpk_peaklist(pl: PeakList, path: str | Path) -> None:
                 suffix = c.rsplit(".", 1)[-1]
                 if c.endswith((".L",)) or c == "comment":
                     v = values[c] or ""
-                elif suffix in ("P", "W"):
+                elif suffix in ("P", "W", "B"):
                     v = number(values[c], ".5f", "0.0")
                 elif c == "stat":
                     v = number(values[c], ".0f", "0")

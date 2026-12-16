@@ -57,19 +57,22 @@ _ALTERNATES = ("#808080", "#e69f00", "#cc79a7", "#009e73", "#56b4e9")
 
 @dataclass
 class PeakListView:
-    """How one window shows one peak list. ``size``: the cross's arm in pixels (and the label
-    font's size in points less one); ``dims``: the list's dimensions on x, y and z chosen in
-    the Peaks tab (None: by nucleus); ``planes``: off-plane peaks shown up to this many planes
-    beyond the planes shown (0: on-plane peaks only). ``color_by`` sorts the peaks into groups
-    (`GROUPS`): the first is drawn in ``color``, the others in ``group_colors`` (by group name;
-    defaults where not set, off-plane ``off_color`` or a paler tint of ``color``), and a group
-    in ``hidden`` is not drawn."""
+    """How one window shows one peak list. ``size``: the cross's arm in pixels; ``label_size``:
+    the labels' font size in points (per list for now; a default for new lists goes in the
+    general settings when those are built, owner, 16 Dec 2026); ``dims``: the list's
+    dimensions on x, y and z chosen in the Peaks tab (None: by nucleus); ``planes``:
+    off-plane peaks shown up to this many planes beyond the planes shown (0: on-plane peaks
+    only). ``color_by`` sorts the peaks into groups (`GROUPS`): the first is drawn in
+    ``color``, the others in ``group_colors`` (by group name; defaults where not set,
+    off-plane ``off_color`` or a paler tint of ``color``), and a group in ``hidden`` is not
+    drawn."""
 
     shown: bool = True
     color: str = LIST_COLORS[0]
     mark: str = "cross"
     size: int = 6
     labels: str = "label"
+    label_size: float = 8.0
     dims: tuple[int, int, int | None] | None = None
     planes: int = 2
     off_color: str | None = None

@@ -131,8 +131,9 @@ def test_select_move_recentre_delete_undo(qtbot, hub):
     # Shift + drag moves the selected peak: its shape kept, the height read where it lands
     _drag(w, (8.0, 120.0), (8.1, 121.5), Qt.KeyboardModifier.ShiftModifier)
     r = pl.rows([first])[0]
-    assert pl.ppm(0)[r] == pytest.approx(8.1, abs=0.01)
-    assert pl.ppm(1)[r] == pytest.approx(121.5, abs=0.15)
+    px, py = (abs(v) for v in w.vb.viewPixelSize())  # mouse positions are whole pixels
+    assert pl.ppm(0)[r] == pytest.approx(8.1, abs=1.5 * px)
+    assert pl.ppm(1)[r] == pytest.approx(121.5, abs=1.5 * py)
     assert pl.width(0)[r] == width_before
     expected = w.entries[0].view.value_at_point(w.entries[0].dataset, pl.ppm(0)[r], pl.ppm(1)[r])
     assert pl.peaks.loc[r, "intensity"] == pytest.approx(expected)

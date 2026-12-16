@@ -29,8 +29,8 @@ __all__ = [
     "Crosshairs",
     "Dataset",
     "DatasetView",
+    "PlotSettings",
     "Workspace",
-    "readout",
 ]
 
 
@@ -392,6 +392,18 @@ class ContourSettings:
         return self.level / dataset.noise
 
 
+@dataclass
+class PlotSettings:
+    """How a Spectra window's plot is drawn, on the screen and in figures exported (owner, 16
+    Dec 2026: the same for both): an axis line on all four sides (``frame``), ticks on all
+    four (numbers on the bottom and left only), and ``padding`` pixels between the axis titles
+    and the window's edge. Set in the plot tab when it is built; these are the defaults."""
+
+    frame: bool = True
+    ticks_all: bool = True
+    padding: int = 12
+
+
 CROSSHAIRS = ("black", "red")
 
 
@@ -415,50 +427,6 @@ class Crosshairs:
     def clear(self, color: str | None = None) -> None:
         for c in CROSSHAIRS if color is None else (color,):
             self.positions[c].clear()
-
-
-def readout(
-    crosshairs: Crosshairs,
-    axes: tuple[Axis, Axis],
-    values: dict[str, float] | None = None,
-) -> str:
-    """One line for a window's status bar, with each crosshair's position taken by the nuclei of
-    ``axes`` (x, y); see `readout_text`."""
-    nuclei = [axis_name(ax) for ax in axes]
-    return readout_text({c: tuple(crosshairs.get(c, n) for n in nuclei) for c in CROSSHAIRS},
-                        axes, values)  # fmt: skip
-
-
-def readout_text(
-    positions: dict[str, tuple[float | None, float | None]],
-    axes: tuple[Axis, Axis],
-    values: dict[str, float] | None = None,
-) -> str:
-    """One line for a window's status bar: each crosshair's position (x, y) along ``axes``,
-    their difference in ppm and in Hz (with each axis' spectrometer frequency), and the values
-    at each crosshair and their ratio."""
-    parts = []
-    pos = {c: list(positions.get(c, (None, None))) for c in CROSSHAIRS}
-    for c in CROSSHAIRS:
-        if any(p is not None for p in pos[c]):
-            parts.append(f"{c} " + "  ".join("-" if p is None else f"{p:.3f}" for p in pos[c]))
-    diffs = []
-    for ax, b, r in zip(axes, pos["black"], pos["red"], strict=True):
-        if b is not None and r is not None:
-            d = r - b
-            diffs.append(f"{d:+.3f} ppm / {d * ax.sf:+.1f} Hz")
-    if diffs:
-        parts.append("d " + "  ".join(diffs))
-    if values:
-        vb, vr = values.get("black"), values.get("red")
-        shown = [f"{c} {v:.3g}" for c, v in (("black", vb), ("red", vr))
-                 if v is not None and np.isfinite(v)]  # fmt: skip
-        if shown:
-            text = "I " + "  ".join(shown)
-            if vb and vr and np.isfinite(vb) and np.isfinite(vr):
-                text += f"  red/black {vr / vb:.3g}"
-            parts.append(text)
-    return "    ".join(parts)
 
 
 class Workspace:

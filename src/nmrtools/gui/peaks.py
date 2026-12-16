@@ -10,6 +10,7 @@ Peaks are referred to by list name and peak number, never by row (docs/GUI.md, "
 from __future__ import annotations
 
 import logging
+import re
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
 
@@ -48,8 +49,9 @@ class PeakEntry:
 
 
 class PeakItem(pg.GraphicsObject):
-    """The peaks of one list in one window: a cross of fixed size on screen or a box as wide
-    as each peak's linewidths (a cross where they are not known), and a label beside it. Drawn
+    """The peaks of one list in one window: a cross of fixed size on screen or a box (the
+    peak's bounds from the list, else its linewidths; a square of the cross's size where
+    neither is known), and a label beside it. Drawn
     in screen coordinates, only for the peaks in view; each peak in its group's colour (the
     first group drawn over the others), off-plane peaks (when the groups are not the planes) in
     a paler tint of it, selected peaks heavier, with a ring."""
@@ -65,6 +67,7 @@ class PeakItem(pg.GraphicsObject):
         self.colors: list[str] = ["#000000"]
         self.mark = "cross"
         self.size = 6
+        self.label_size = 8.0
         self.labels_hidden = False  # too many in view to label
 
     def set_peaks(self, x, y, wx, wy, text: list[str], selected, group=None,
@@ -92,9 +95,11 @@ class PeakItem(pg.GraphicsObject):
         self.offset = (ox, oy)
         self.update()
 
-    def set_style(self, colors: list[str], mark: str, size: int) -> None:
-        """``colors``: one per colour group."""
+    def set_style(self, colors: list[str], mark: str, size: int,
+                  label_size: float = 8.0) -> None:  # fmt: skip
+        """``colors``: one per colour group; ``label_size`` in points."""
         self.colors, self.mark, self.size = list(colors), mark, int(size)
+        self.label_size = float(label_size)
         self.update()
 
     def boundingRect(self) -> QtCore.QRectF:  # noqa: N802 (Qt's name)
@@ -143,6 +148,8 @@ class PeakItem(pg.GraphicsObject):
                 if self.mark == "box" and np.isfinite(hw[i]) and np.isfinite(hh[i]) \
                         and hw[i] > 0 and hh[i] > 0:  # fmt: skip
                     painter.drawRect(QtCore.QRectF(cx - hw[i], cy - hh[i], 2 * hw[i], 2 * hh[i]))
+                elif self.mark == "box":  # no bounds or widths (tracker output): a square
+                    painter.drawRect(QtCore.QRectF(cx - s, cy - s, 2 * s, 2 * s))
                 else:
                     painter.drawLine(QtCore.QLineF(cx - s, cy, cx + s, cy))
                     painter.drawLine(QtCore.QLineF(cx, cy - s, cx, cy + s))
@@ -151,12 +158,15 @@ class PeakItem(pg.GraphicsObject):
         self.labels_hidden = len(idx) > MAX_LABELS
         if self.text and not self.labels_hidden:
             font = painter.font()
-            font.setPointSizeF(max(6.0, s + 1.0))
+            font.setPointSizeF(max(4.0, self.label_size))
             painter.setFont(font)
             for i in idx:
                 if self.text[i]:
                     painter.setPen(QtGui.QPen(colors[int(self.group[i]), bool(self.tinted[i])]))
-                    at = QtCore.QPointF(float(px[i]) + s + 2, float(py[i]) - s / 2)
+                    # beside the mark: right of the cross, or of the box when it is wider
+                    reach = max(s, float(hw[i])) if self.mark == "box" and np.isfinite(hw[i]) \
+                        else s  # fmt: skip
+                    at = QtCore.QPointF(float(px[i]) + reach + 2, float(py[i]) - s / 2)
                     painter.drawText(at, self.text[i])
         painter.restore()
 
@@ -175,7 +185,7 @@ class PeaksTab(QtWidgets.QWidget):
     them, picking and editing (docs/GUI.md, "Peak lists", step B)."""
 
     COLUMNS = ("shown", "edit", "list", "peaks", "colour by", "groups", "mark", "size",
-               "labels", "x", "y", "z", "planes ±")
+               "labels", "label size", "x", "y", "z", "planes ±")
 
     @classmethod
     def col(cls, name: str) -> int:
@@ -383,14 +393,15 @@ class PeaksTab(QtWidgets.QWidget):
             mark = QtWidgets.QComboBox()
             mark.addItems(MARKS)
             mark.setCurrentText(v.mark)
-            mark.setToolTip("cross: a fixed size on screen; box: the peak's linewidths (a cross "
-                            "where the list has none)")  # fmt: skip
+            mark.setToolTip("cross: a fixed size on screen; box: the peak's bounds from the "
+                            "list, else its linewidths (a square of the cross's size where it "
+                            "has neither, as in tracker output)")
             mark.currentTextChanged.connect(lambda text, e=e: self._set(e, "mark", text))
             self.grid.setCellWidget(row, self.col("mark"), mark)
             size = QtWidgets.QSpinBox()
             size.setRange(2, 30)
             size.setValue(v.size)
-            size.setToolTip("cross size in pixels (labels follow)")
+            size.setToolTip("cross size in pixels")
             size.valueChanged.connect(lambda n, e=e: self._set(e, "size", n))
             self.grid.setCellWidget(row, self.col("size"), size)
             labels = QtWidgets.QComboBox()
@@ -402,6 +413,15 @@ class PeaksTab(QtWidgets.QWidget):
                               "number")  # fmt: skip
             labels.currentTextChanged.connect(lambda text, e=e: self._set(e, "labels", text))
             self.grid.setCellWidget(row, self.col("labels"), labels)
+            font = QtWidgets.QDoubleSpinBox()
+            font.setRange(4.0, 36.0)
+            font.setDecimals(1)
+            font.setSingleStep(0.5)
+            font.setSuffix(" pt")
+            font.setValue(v.label_size)
+            font.setToolTip("label font size in points")
+            font.valueChanged.connect(lambda x, e=e: self._set(e, "label_size", float(x)))
+            self.grid.setCellWidget(row, self.col("label size"), font)
             for k, axis in enumerate("xyz"):
                 self.grid.setCellWidget(row, self.col(axis), self._dim_box(e, k))
             planes = QtWidgets.QSpinBox()
@@ -543,6 +563,24 @@ class PeaksTab(QtWidgets.QWidget):
             self.rebuild()
 
 
+_NUMBER = re.compile(r"(-?\d+)")
+_RESIDUE = re.compile(r"^([a-z]*)(-?\d+)(.*)$")
+
+
+def natural_key(text: str) -> str:
+    """A key that sorts labels by their numbers as numbers (``2.HN`` before ``10.HN``,
+    ``-5.HN`` before ``0.HN``, ``W103.HE1`` by 103), case aside; empty last."""
+    if not text:
+        return "\uffff"
+    text = text.lower()
+    m = _RESIDUE.match(text)
+    if m:  # a residue name before the number sorts after it
+        text = f"{m[2]}{m[3]} {m[1]}"
+    parts = _NUMBER.split(text)
+    return "".join(f"{int(p) + 1_000_000_000:011d}" if k % 2 else p
+                   for k, p in enumerate(parts))  # fmt: skip
+
+
 def save_dialog(parent: QtWidgets.QWidget, hub: Hub, pl: PeakList) -> str | None:
     """Ask where to save ``pl`` (as ``.xpk``): by default a new file beside the one read,
     ``<name>_edited.xpk``; choosing the file it was read from asks first, and a copy of the old
@@ -613,9 +651,9 @@ class PeakTableModel(QtCore.QAbstractTableModel):
         value = self.pl.peaks[col].iat[index.row()]
         missing = value is None or value is pd.NA or (isinstance(value, float) and np.isnan(value))
         if role == QtCore.Qt.ItemDataRole.UserRole:  # for sorting
-            if missing:
-                return float("inf")
-            return value if isinstance(value, str) else float(value)
+            if isinstance(value, str) or col.startswith("label_") or col == "comment":
+                return natural_key("" if missing else str(value))
+            return float("inf") if missing else float(value)
         if role != QtCore.Qt.ItemDataRole.DisplayRole:
             return None
         if missing:
@@ -694,6 +732,15 @@ class PeakTableWindow(QtWidgets.QMainWindow):
         top = QtWidgets.QHBoxLayout()
         top.addWidget(self.filter, 1)
         top.addWidget(self.count)
+        for arrow, step, tip in ((QtCore.Qt.ArrowType.UpArrow, -1, "previous peak"),
+                                 (QtCore.Qt.ArrowType.DownArrow, 1, "next peak")):  # fmt: skip
+            b = QtWidgets.QToolButton()
+            b.setArrowType(arrow)
+            b.setAutoRepeat(True)
+            b.setToolTip(f"go to the {tip} in the table's order: select it and centre the "
+                         "windows showing the list on it")  # fmt: skip
+            b.clicked.connect(lambda checked=False, s=step: self.go(s))
+            top.addWidget(b)
         central = QtWidgets.QWidget()
         lay = QtWidgets.QVBoxLayout(central)
         lay.addLayout(top)
@@ -743,6 +790,23 @@ class PeakTableWindow(QtWidgets.QMainWindow):
             self.view.selectionModel().select(sel, flags)
         finally:
             self._syncing = False
+
+    def go(self, step: int) -> int | None:
+        """Select the peak ``step`` rows on from the current one (in the order and filter
+        shown; the first or last when none is current) and centre the windows on it; its
+        number, or None."""
+        n = self.proxy.rowCount()
+        if not n:
+            return None
+        current = self.view.currentIndex()
+        row = (0 if step > 0 else n - 1) if not current.isValid() \
+            else min(max(current.row() + step, 0), n - 1)  # fmt: skip
+        index = self.proxy.index(row, 0)
+        self.view.setCurrentIndex(index)
+        self.view.selectRow(row)
+        self.view.scrollTo(index)
+        self._centre(index)
+        return self.model.peak_number(self.proxy.mapToSource(index).row())
 
     def _centre(self, index: QtCore.QModelIndex) -> None:
         row = self.proxy.mapToSource(index).row()

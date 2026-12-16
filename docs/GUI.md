@@ -103,8 +103,8 @@ from nmrtools' own rules:
 |               |  points, shift and height  |  +-----------------------------+
 |               |  against progress          |  | CBCANH strips from 298K.xpk |
 +--------------------------------------------+  +-----------------------------+
- Crosshair readout (separate small window, editable)
-  black  8.231  120.45     red  8.247  120.71     d  0.016 ppm / 12.8 Hz   0.26 ppm / 21.1 Hz
+ Crosshair fields in each Spectra window's status bar (black, red; typed in to move them)
+  [8.2310][120.4500] [8.2470][120.7100]  ΔX (Hz) 12.80  ΔY (Hz) 21.10  Int. 1.2e6 8.4e5  red/black 0.70
 ```
 
 - **Main window:**
@@ -138,7 +138,10 @@ from nmrtools' own rules:
     window's (also the application's) is "nmr tools" in two lines on a dark tile, squeezed at
     small sizes; it may change when the package name is settled (not "nt", owner). How much a
     desktop shows per window differs: GNOME groups one program's windows under one icon, and
-    macOS shows only the application's icon.
+    macOS shows only the application's icon. Changed 16 Dec 2026 (owner, after use on GNOME,
+    where the shared dock icon flipped to whichever window set it last): every window keeps
+    the program's icon; the coloured icons are shown only in the main window's list of
+    Spectra windows.
 - **Contour settings** per dataset per window, in a table with one row per dataset (as in the
   owner's screenshot): shown, selected, positive on and its colour and line weight, negative
   on and its colour and line weight, level (the lowest contour), number of contour lines,
@@ -177,9 +180,12 @@ and pan. Ranges belong to one window (linked axes, above, are the way to share t
 Each Spectra window has one settings panel with tabs (owner, 14 Dec 2026): Contours first,
 then view, plot, peaks and others as they are built. The tabs come with the view
 tab (viewer step 2, built 14 Dec 2026); the toolbar button "Settings" shows and hides the
-panel.
+panel. The border between the spectrum and the panel is drawn as a grey bar, darker under the
+mouse, so it can be seen to be dragged (owner, 16 Dec 2026).
 - **plot:** settings for figure export: fonts and their sizes, padding, axis line widths and
-  the like.
+  the like. They apply to the screen as well (owner, 16 Dec 2026). Defaults built before the
+  tab (`model.PlotSettings`): an axis line and ticks on all four sides (numbers on the bottom
+  and left only) and 12 pixels between the axis titles and the window's edge (owner).
 - **analysis** is not a tab (owner, 15 Dec 2026): it is a flyout panel at the right of each
   Spectra window, one per window, working on that window's datasets and lists; it can be
   moved, floated as its own window and docked again. Its contents (how the window works with
@@ -271,10 +277,17 @@ Names in the window (key layouts, modes, menus) do not refer to other programs (
   crosshair, starting from the mouse position (cursor mode).
 - Where there is no middle button (macOS trackpads, some mice), Option/Alt + left click
   places the red crosshair (owner).
-- **Readout window:** each crosshair's position in ppm per dimension, the
-  difference between them in ppm and in Hz, the intensity at each and their ratio. Positions
-  can be typed in and the crosshairs move there. Hz uses the spectrometer frequency of the
-  dataset under the crosshair (it differs between 600 and 800 MHz datasets).
+- **Crosshair fields** in the status bar of each Spectra window (owner's layout, 16 Dec 2026):
+  - black x, y and red x, y in boxes, the text in the crosshair's colour, 4 decimals in ppm;
+    a shift typed in (Enter, or leaving the box) moves the crosshair there, in every window
+    when the axis is linked, and the view follows (keeping the zoom) when it is outside; Esc
+    puts back the shown value;
+  - ΔX and ΔY (Hz), red minus black, with the spectrometer frequency of the first dataset
+    shown (it differs between 600 and 800 MHz datasets); the difference in ppm is in the
+    tooltip;
+  - Int.: the intensity at each crosshair in the first dataset shown, in the crosshair's
+    colour, and red/black;
+  - in a narrow window red/black goes first, then the intensities.
 - The two crosshairs together can set the zoom of this or another window.
 - **Shared by nucleus across windows (owner):** a crosshair placed in one window moves in
   every window that has that nucleus, in the dimensions it has (a 1H-15N position moves the
@@ -303,6 +316,35 @@ move the view. Changing a dataset's levels recomputes that dataset only (20-40 m
 enough to follow a slider. Lines are kept per level, so moving the levels one step (by the
 ratio between them) computes one new level per dataset. Redraw times measured with the
 prototype are under "Order of work", step 1.
+
+**Level steps** (owner, 16 Dec 2026: the mouse wheel on levels is where drawing got into the
+most trouble):
+- Each dataset and sign is one item holding a path per plane and level, so a step builds the
+  path of the level that changed only; paths of levels just left are kept for stepping back.
+  On the FimH overlay (8 spectra) a step up went from 150-240 ms to 40-63 ms (about the
+  repaint) and a step down from 165-416 ms to 94-216 ms. contourpy does not release Python's
+  lock, so computing the datasets in threads does not help (measured: slower).
+- A step (wheel, keys, the contour panel) changes the level at once and is drawn once the
+  input waiting has been read: while drawing keeps up every step is drawn (a 2D overlay at
+  usual levels, to watch peaks change); steps that come while a redraw runs are drawn
+  together, at the last level. No threshold: it follows the machine.
+- Contour work that would take longer than 150 ms (by the recent time per plane) goes to the
+  background from the start, with "drawing N of M planes" and Stop (Esc) in the status bar.
+- The wheel stops before the limit: a step down whose contours would pass 5 million points
+  (estimated from the points per level drawn now, with a 10% margin) is not taken, and the
+  status bar says why. When a level change meets the limit anyway (several fast steps from a
+  part-drawn stack), the levels go back to the last complete drawing, which is cached; after a
+  fast spin with no step drawn complete that is where the spin started. A typed level is not
+  held back (drawing stops at the limit).
+- Measured on the nAD + ABD1 CBCANH, all 48 15N planes, ten notches 30 ms apart from
+  4 x noise: the longest wait for input 0.17-0.36 s (it was 0.5-0.8 s), and the stack is
+  never left part drawn.
+
+The status bar shows the times measured on the machine in use (not estimates): "draw 12 ms",
+the last repaint of the whole plot (every dataset and plane shown, peaks and crosshairs), and,
+after contour work, "contours 35 ms/plane", the average time to compute one plane of one
+dataset in that work. The contour time stays until a view change that computes nothing (a
+cached plane, a pan). Every repaint and computation is also in the log.
 
 ## Sessions
 
@@ -357,8 +399,11 @@ to pair a list with a spectrum (PLAN.md, titration check): the user chooses, and
 can suggest the dataset whose picked maxima the list fits best.
 
 **Showing.** Peaks as marks with labels (label, number, or none), per list: colour, mark
-(owner, 15 Dec 2026: a choice per list between a cross of fixed size on screen and a box as
-wide as the peak's linewidths in ppm, a cross where the list has no widths), mark size,
+(owner, 15 Dec 2026: a choice per list between a cross of fixed size on screen and a box: the
+peak's bounds from the list (`.xpk` `.B`; owner, 16 Dec 2026, after half-height boxes hid
+inside the contours; about 1.5 times the half-height width in the lists under `nmrdata`), else
+its linewidths, a square of the mark size where it has neither, as tracker output has none),
+mark size,
 labels on or off. Peaks of lists whose fold is unknown are drawn where they are seen.
 
 **Built (step A, 15 Dec 2026):** showing and managing lists that exist.
@@ -384,6 +429,9 @@ labels on or off. Peaks of lists whose fold is unknown are drawn where they are 
   vermilion for negative; off-plane a paler tint), each changeable. Later groupings: picked by
   hand or by the picker, possible t1 ridge (with picking); tracker confidence and source; shift
   change or height as a colour scale (analysis).
+- **Label size** per list in points (owner, 16 Dec 2026: per list now, apart from the mark
+  size; a default for new lists in the general settings when they are built; figure fonts in
+  the plot tab).
 - **Labels:** the list's label (the 1H dimension's, else the first dimension labelled, so a
   label in the 15N column only shows), the label of the dimension on x or on y (in a 13C plane
   of an HNCACB, CA and CB: added 15 Dec 2026 after seeing only "52.hn" on both peaks of a
@@ -408,7 +456,9 @@ labels on or off. Peaks of lists whose fold is unknown are drawn where they are 
   left strong contours of neighbouring residues unmarked with half a plane; replaced the same
   day by the planes setting, which is what the owner is used to.)
 - **Peak table window** (one per list): number, then label, shift and width per dimension,
-  intensity, volume, comment; sorted by value, filtered by any text; selecting rows selects
+  intensity, volume, comment; sorted by value (labels by their residue numbers: 2.HN before
+  10.HN, W103 by 103, unlabelled last; owner, 16 Dec 2026), filtered by any text; up and down
+  arrows go to the previous or next peak in the table's order (selected and centred); selecting rows selects
   those peaks in every window (drawn heavier, with a ring) and selections elsewhere select the
   rows; double-click centres each window showing the list on the peak, keeping the zoom, and
   moves its planes there (keeping a stack's width).
@@ -844,7 +894,7 @@ the peak table column `sample` was renamed to `peaklist` ("Names").
      vertices) took 0.28 s the first time;
    - contours computed out of the way (14 Dec 2026, after a 3D froze the viewer): up to
      150 ms at once, the rest a slice at a time between window events, drawn as they come,
-     with progress ("contours: 12 of 48 planes") and Stop (or Esc) in the status bar; a newer
+     with progress ("drawing 12 of 48 planes") and Stop (or Esc) in the status bar; a newer
      request for a dataset (a level step, a plane step, a range) replaces its pending work,
      so scrolling does not queue up recomputes. Drawing stops at 5 million vertices and says
      so (raise the level or narrow the z range). contourpy holds the GIL, so a thread would
@@ -893,7 +943,7 @@ the peak table column `sample` was renamed to `peaklist` ("Names").
    level. To do: the owner's runs of `--bench` and of the window on macOS, Windows and a remote
    desktop; a real display here (the numbers above are offscreen).
 2. **Viewer:** the rest of it: open datasets, separate Spectra windows, linked axes, ranges
-   per nucleus, contour controls, crosshairs with the readout window, cursor and selection
+   per nucleus, contour controls, crosshairs with the status-bar fields, cursor and selection
    modes, the keys above, figure export, 3D planes, projections, stacks and strips, peak lists (read, show, edit, write),
    peak tables, the peak inspector, and saving and opening sessions (built; "Sessions")
    (library items 8-12).
@@ -915,10 +965,17 @@ Test series: FimH temperature (clean, assigned at all 7 points) first, then ABD1
 - Fits (phase 4): binding curves, pKa, temperature curvature, picked from the track view.
 - HDX review: traces, deconvolution groups, classes.
 - Assisted assignment on the strips (PLAN.md, "Later, not scheduled").
+- A quieter log (owner, 16 Dec 2026: very verbose): fewer INFO lines by default, such as the
+  redraw summary per gesture, with the detail kept at DEBUG.
 
 ## Questions for the owner
 
-None open.
+Raised by the owner after use (16 Dec 2026), to design:
+- **Status bar:** done. The crosshair fields follow the owner's layout (see "Crosshairs").
+  The draw time stays at the right end, since a sense of it is useful (owner), without its
+  cause: "draw 12 ms · contours 35 ms/plane" (see "Drawing").
+- **Keys help:** hard to read; to be laid out properly with the custom settings (key map
+  editing).
 
 Settled 14 Dec 2026 (owner): start now, with the prototype first and no separate speed test
 (PySide6-Essentials and pyqtgraph in the `gui` extra, pytest-qt in `dev`); Option/Alt + left click for the red crosshair; the split between

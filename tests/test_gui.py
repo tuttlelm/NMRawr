@@ -15,6 +15,7 @@ pytest.importorskip("pyqtgraph")
 from PySide6 import QtCore, QtGui, QtWidgets  # noqa: E402
 
 from nmrtools.gui.bench import bench_window  # noqa: E402
+from nmrtools.gui.contours import level_key  # noqa: E402
 from nmrtools.gui.main_window import MainWindow  # noqa: E402
 from nmrtools.gui.model import Dataset  # noqa: E402
 from nmrtools.gui.spectra_window import Hub, SpectraWindow  # noqa: E402
@@ -186,9 +187,10 @@ def test_crosshairs_by_mouse_shared_by_nucleus(qtbot, hub):
     qtbot.mouseClick(w2.plot.viewport(), Qt.MouseButton.LeftButton, Qt.KeyboardModifier.AltModifier,
                      pos=_viewport_pos(w2, 7.5, 115))  # fmt: skip
     assert ch.get("red", "1H") == pytest.approx(7.5, abs=0.02)
-    text = w2.readout_label.text()
-    assert text.startswith("black 8.4") or text.startswith("black 8.5")
-    assert "red 7." in text and "Hz" in text and "red/black" in text
+    text = w2.readout.text()
+    assert text.startswith("8.4") or text.startswith("8.5")
+    assert "  7.5" in text and "Hz" in text
+    assert w2.readout.ratio.text() and w2.readout.intensity["red"].text()
     # expand to the box between them
     qtbot.keyClick(w2.plot, Qt.Key.Key_E)
     x0, x1, y0, y1 = _ranges(w2)
@@ -507,7 +509,7 @@ def test_two_1h_axes_crosshairs_linked_per_axis(qtbot, hub):
         v, h = w.lines["black"]
         assert (v.value(), h.value()) == pytest.approx((8.0, 4.0))
         assert hsqc_w.lines["black"][0].value() == pytest.approx(8.0)  # the HSQC follows x
-        assert "black 8.000  4.000" in w.readout_label.text()
+        assert w.readout.text().startswith("8.0000 4.0000")
         # link y instead: it follows the shared 1H (the HSQC's), x keeps its place
         w.view_tab.linked["y"].setChecked(True)
         assert not w.axes.linked("x") and not w.view_tab.linked["x"].isChecked()
@@ -564,16 +566,22 @@ def test_contours_panel_comes_back_after_closing(qtbot, hub):
 
 def test_redraws_are_timed_and_summarised(qtbot, hub, caplog):
     w = _window(qtbot, hub, hsqc())
+    # the contours were computed for the first drawing: the time per plane until a view
+    # change computes none (a repaint no gesture caused keeps it)
+    w.plot.viewport().repaint()
+    text = w.timing_label.text()
+    assert text.startswith("draw ") and " ms · contours " in text and text.endswith("ms/plane")
     w.cause = "pan"
     w.plot.viewport().repaint()
     assert w.timing.history.get("pan")
+    assert "contours" not in w.timing_label.text() and "(" not in w.timing_label.text()
     w.plot.viewport().repaint()  # not a gesture (a tooltip, focus): not counted as a pan
     assert len(w.timing.history["pan"]) == 1 and w.timing.history.get("other")
     assert not any(it.acceptHoverEvents() and it.isVisible() for it in w.plot.scene().items())
     with caplog.at_level(logging.INFO, logger="nmrtools.gui.timing"):
         w.timing.flush()
     assert "pan:" in caplog.text and "redraws" in caplog.text
-    assert "redraw" in w.timing_label.text()
+    assert w.timing_label.text().startswith("draw ")
 
 
 def test_bench_steps(qtbot, hub):
@@ -773,3 +781,117 @@ def test_main_window_session_with_moved_files(qtbot, hub, tmp_path, monkeypatch)
     # the session still names the old folder; a.nv is asked for again and refused too
     assert windows[0].entries == []
     main.close()
+
+
+def test_crosshair_fields_typed_in_move_the_crosshairs(qtbot, hub):
+    w = _window(qtbot, hub, hsqc())
+    other = _window(qtbot, hub, hsqc())
+    bar = w.readout
+    assert "#d62728" in bar.fields["red", "x"].styleSheet()  # text in the crosshair's colour
+    # typed in and Enter: the crosshair goes there, in every window sharing the nucleus
+    field = bar.fields["black", "x"]
+    field.setFocus()
+    qtbot.keyClicks(field, "8.25")
+    qtbot.keyClick(field, Qt.Key.Key_Return)
+    assert hub.workspace.crosshairs.get("black", "1H") == pytest.approx(8.25)
+    assert other.lines["black"][0].value() == pytest.approx(8.25)
+    # outside the view: this window moves to it, keeping the zoom
+    w.vb.setRange(xRange=(7.0, 7.5), yRange=(110, 115), padding=0)
+    field = bar.fields["red", "y"]
+    field.setFocus()
+    field.selectAll()
+    qtbot.keyClicks(field, "121.5")
+    qtbot.keyClick(field, Qt.Key.Key_Return)
+    assert hub.workspace.crosshairs.get("red", "15N") == pytest.approx(121.5)
+    x0, x1, y0, y1 = _ranges(w)
+    assert (y0, y1) == pytest.approx((119.0, 124.0), abs=1e-6)
+    assert (x0, x1) == pytest.approx((7.0, 7.5), abs=1e-6)
+    # Esc puts back what is shown
+    field.selectAll()
+    qtbot.keyClicks(field, "99")
+    qtbot.keyClick(field, Qt.Key.Key_Escape)
+    assert field.text() == "121.5000"
+    assert hub.workspace.crosshairs.get("red", "15N") == pytest.approx(121.5)
+    # both crosshairs on both axes: Δ in Hz, the intensities and their ratio
+    w.place_crosshair("red", QtCore.QPointF(8.0, 121.5))
+    w.place_crosshair("black", QtCore.QPointF(8.25, 120.0))
+    sf = w.entries[0].view.x_axis(w.entries[0].dataset).sf
+    assert float(bar.delta["x"].text()) == pytest.approx(-0.25 * sf, abs=0.01)
+    assert "ppm" in bar.delta["x"].toolTip()
+    assert bar.intensity["black"].text() and bar.ratio.text()
+
+
+def test_crosshair_bar_text(qtbot):
+    from nmrtools.gui.readout import CrosshairBar
+    from tests.test_gui_model import H
+
+    bar = CrosshairBar(lambda *a: None)
+    qtbot.addWidget(bar)
+    pos = {"black": (8.2, 120.0), "red": (8.0, None)}
+    bar.show_state(pos, (H, N), {"black": 10.0, "red": 5.0}, "hsqc")
+    assert bar.text() == ("8.2000 120.0000  8.0000 -  Δx -120.00 Hz  Δy - Hz  Int. 10 5  "
+                          "red/black 0.5")
+    bar.show_state({"black": (8.2, 120.0), "red": (8.0, 118.0)}, (H, N))
+    assert bar.delta["y"].text() == "-121.60" and "-2.0000 ppm" in bar.delta["y"].toolTip()
+    assert bar.ratio.text() == "" and bar.intensity["black"].text() == ""
+
+
+def test_plane_step_shows_contour_time_only_when_computed(qtbot, hub):
+    w = _window(qtbot, hub, three_d())
+    w.step_planes(1)  # first visit: computed
+    w.plot.viewport().repaint()
+    assert "contours" in w.timing_label.text()
+    w.step_planes(-1)  # back: cached
+    w.plot.viewport().repaint()
+    assert "contours" not in w.timing_label.text()
+
+
+def test_level_steps_build_one_path_and_come_together(qtbot, hub):
+    w = _window(qtbot, hub, hsqc())
+    item = w.entries[0].items[1]
+    n_levels = len(item.level_vertices)
+    assert item.built == n_levels  # the first drawing: a path per level
+    w.do("levels_up")
+    w.finish_contours()
+    assert item.built <= 1  # a new top level at most; the others kept
+    w.do("levels_down")
+    w.finish_contours()
+    assert item.built == 0  # the lowest level's path was kept for stepping back
+    # steps that come before the redraw are drawn together, at the last level
+    calls = []
+    orig = w.redraw_contours
+    w.redraw_contours = lambda entries=None: (calls.append(1), orig(entries))
+    for _ in range(3):
+        w.do("levels_down")
+    assert w.drawing and not calls  # not drawn yet: the level waits for the input
+    qtbot.waitUntil(lambda: not w.drawing)
+    assert len(calls) == 1
+    assert item.key[-1][0] == pytest.approx(level_key(w.entries[0].settings.levels(
+        w.entries[0].dataset)[0]))  # fmt: skip
+
+
+def test_level_brake_and_back_at_the_limit(qtbot, hub, monkeypatch):
+    from nmrtools.gui import spectra_window as swm
+
+    w = _window(qtbot, hub, three_d())
+    w.set_axes("1H", "13C", "15N")
+    w.view_tab.quick_range("z", "full")
+    w.finish_contours()
+    e = w.entries[0]
+    level = e.settings.level
+    # the next step down would pass the limit: the wheel stops there and says why
+    monkeypatch.setattr(swm, "MAX_DRAWN_VERTICES", int(w.n_vertices * 1.05))
+    w.do("levels_down")
+    assert e.settings.level == level and not w.drawing
+    assert "levels not lowered" in w.statusBar().currentMessage()
+    # past the estimate (several steps, a part-drawn stack) the limit is met while drawing:
+    # the levels go back to the last complete drawing
+    monkeypatch.setattr(w, "_too_many_below", lambda chosen: "")
+    monkeypatch.setattr(swm, "INLINE_MS", 0)
+    monkeypatch.setattr(swm, "TICK_MS", 0)
+    for _ in range(4):
+        w.do("levels_down")
+    qtbot.waitUntil(lambda: not w.drawing, timeout=20000)
+    assert e.settings.level == pytest.approx(level)
+    assert "levels back to" in w.statusBar().currentMessage()
+    assert e.items[1].key is not None  # complete

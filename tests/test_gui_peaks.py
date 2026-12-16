@@ -431,3 +431,59 @@ def test_main_window_peak_lists_and_sessions(qtbot, qt_env, tmp_path, monkeypatc
     main.close_peaklists()  # nothing selected: nothing closed
     assert len(hub.workspace.peaklists) == 1
     main.close()
+
+
+def test_label_sort_is_numerical_and_arrows_go_to_peaks(qtbot, qt_env, tmp_path):
+    from PySide6 import QtCore
+
+    from nmrtools.gui.peaks import natural_key
+    from nmrtools.gui.spectra_window import Hub
+    from tests.test_gui_model import three_d
+
+    labels = ["10.HN", "2.HN", "-5.hn", "", "W103.HE1", "100.HN", "154", "154.n"]
+    assert sorted(labels, key=natural_key) == ["-5.hn", "2.HN", "10.HN", "100.HN",
+                                               "W103.HE1", "154", "154.n", ""]  # fmt: skip
+    hub = Hub()
+    w = _window(qtbot, hub, three_d())
+    p = _xpk_3d(tmp_path / "l.xpk", [(1, "10", 8.0, 55.0, 120.0), (2, "9", 8.5, 40.0, 110.0),
+                                     (3, "100", 7.5, 60.0, 120.05)])  # fmt: skip
+    (pl,) = hub.open_peaklists([p])
+    w.add_peaklist(pl)
+    t = hub.show_table(pl)
+    qtbot.addWidget(t)
+    t.view.sortByColumn(1, QtCore.Qt.SortOrder.AscendingOrder)  # HN label
+    assert [t.proxy.data(t.proxy.index(r, 1)) for r in range(3)] == ["9.hn", "10.hn", "100.hn"]
+    # the arrows: the first peak in the table's order, then the next, centred in the windows
+    assert t.go(1) == 2
+    assert w.axes.z_range[0] == pytest.approx(110.0)
+    assert t.go(1) == 1 and hub.selection == {pl.name: {1}}
+    assert t.go(1) == 3 and t.go(1) == 3  # stays on the last
+    assert t.go(-1) == 1
+
+
+def test_boxes_from_bounds_label_size_and_frame(qtbot, qt_env, tmp_path):
+    from nmrtools.gui.spectra_window import Hub
+    from tests.test_gui_model import hsqc
+    from tests.test_io import XPK
+
+    p = tmp_path / "a.xpk"
+    p.write_text(XPK)  # HN.W 0.05337, HN.B 0.05609 for peak 0
+    hub = Hub()
+    w = _window(qtbot, hub, hsqc())
+    (pl,) = hub.open_peaklists([p])
+    e = w.add_peaklist(pl)
+    assert pl.peaks.loc[0, "bounds_0"] == pytest.approx(0.05609)
+    # boxes as wide as the list's bounds; the linewidth where a peak has none
+    assert e.item.wx[0] == pytest.approx(0.05609)
+    pl.peaks.loc[0, "bounds_0"] = np.nan
+    w.update_peaks([e])
+    assert e.item.wx[0] == pytest.approx(0.05337)
+    # the label size is its own setting
+    tab = w.peaks_tab
+    tab.grid.cellWidget(0, tab.col("label size")).setValue(12.0)
+    assert e.view.label_size == 12.0 and e.item.label_size == 12.0 and e.item.size == 6
+    # a frame and ticks on all four sides, numbers on the bottom and left only
+    item = w.plot.getPlotItem()
+    assert all(item.getAxis(s).isVisible() for s in ("top", "right", "bottom", "left"))
+    assert not item.getAxis("top").style["showValues"]
+    assert item.getAxis("bottom").style["showValues"]
