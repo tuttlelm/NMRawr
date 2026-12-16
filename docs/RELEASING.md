@@ -33,7 +33,9 @@ the first publish from GitHub create the project.
 
 ## Notes
 
-- A version such as `0.0.1.dev1` is a pre-release: `pip install nmrawr` does not select it
-  unless `--pre` is given, so a snapshot is not installed by accident.
+- A version such as `0.0.1.dev1` is a pre-release. While no final release exists,
+  `pip install nmrawr` (and uv) still installs the newest snapshot, as the only versions there
+  are (checked with `0.0.1.dev0`, 16 Dec 2026); once a final release exists, snapshots need
+  `--pre`.
 - PyPI releases cannot be replaced: a version number can be used only once, and deleting a
   release does not free it. The next snapshot after `0.0.1.dev0` is `0.0.1.dev1`.
