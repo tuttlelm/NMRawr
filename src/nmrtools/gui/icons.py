@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Window icons, drawn in code (docs/GUI.md, "Windows"): the main window's is a dark tile with
-the package name; a Spectra window's is a white tile with one contoured peak per spectrum,
+the 'nmRAWR' wordmark; a Spectra window's is a white tile with one contoured peak per spectrum,
 stepping along a diagonal, in the window's own spectrum colours."""
 
 from __future__ import annotations
@@ -13,6 +13,10 @@ SIZES = (16, 24, 32, 48, 64, 128, 256)
 MAX_COLORS = 4
 _MAIN_FILL, _MAIN_EDGE = "#1f3a5f", "#0f1e33"
 _SPECTRA_FILL, _SPECTRA_EDGE = "#ffffff", "#9aa3ad"
+_WORD, _WORD_FAMILY = "nmRAWR", "DejaVu Sans"
+_WORD_NM, _WORD_RAWR = "#ffffff", "#f2b134"
+_NM, _FIRST_R = 0.40, 0.60  # letter sizes, as fractions of the last R
+WORD_FROM = 48  # smallest icon size (pixels) that shows the whole word
 
 _P = QtCore.QPointF
 
@@ -74,17 +78,49 @@ def spectra_icon(colors: Sequence[str]) -> QtGui.QIcon:
     return icon
 
 
-def main_pixmap(size: int, text: str = "nmr\ntools") -> QtGui.QPixmap:
-    """The main window (and application) icon: ``text`` in white on a dark tile. Small sizes
-    squeeze it (owner, 15 Dec 2026: acceptable while the package name is not settled)."""
+def main_text(size: int) -> str:
+    """The letters of the main icon at ``size`` pixels: the whole word from `WORD_FROM` up,
+    where it can be read, and its first three letters below."""
+    return _WORD if size >= WORD_FROM else _WORD[:3]
+
+
+def _letter_sizes(text: str) -> list[float]:
+    """Each letter's size as a fraction of the last R's: n and m at `_NM`, then R A W R
+    growing evenly (by the same factor each step) from `_FIRST_R` to 1."""
+    grow = [_FIRST_R * (1 / _FIRST_R) ** (k / 3) for k in range(4)]
+    return ([_NM, _NM] + grow)[: len(text)] if text == _WORD else [_NM, _NM, _FIRST_R]
+
+
+def main_pixmap(size: int) -> QtGui.QPixmap:
+    """The main window (and application) icon (owner, 16 Dec 2026): 'nmRAWR' growing from
+    left to right, each letter centred on the tile's midline, n and m white and RAWR amber,
+    on a dark tile; 'nmR' below `WORD_FROM` pixels. The font is condensed bold DejaVu Sans;
+    where it is missing Qt substitutes another, which changes the look but not the layout."""
     pm, p = _canvas(size, _MAIN_FILL, _MAIN_EDGE)
-    s = float(size)
-    font = QtGui.QFont()
-    font.setPixelSize(max(5, int(s * 0.24)))
-    font.setBold(True)
-    p.setFont(font)
-    p.setPen(QtGui.QColor("#ffffff"))
-    p.drawText(QtCore.QRectF(0, 0, s, s), QtCore.Qt.AlignmentFlag.AlignCenter, text)
+    text = main_text(size)
+    glyphs, x = [], 0.0
+    for ch, rel in zip(text, _letter_sizes(text), strict=True):
+        font = QtGui.QFont(_WORD_FAMILY)
+        font.setPixelSize(round(100 * rel))
+        font.setBold(True)
+        font.setStretch(QtGui.QFont.Stretch.Condensed)
+        path = QtGui.QPainterPath()
+        path.addText(_P(0, 0), font, ch)
+        path.translate(x, -path.boundingRect().center().y())
+        glyphs.append(path)
+        x += QtGui.QFontMetricsF(font).horizontalAdvance(ch) - 3 * rel  # slightly tight
+    whole = QtGui.QPainterPath()
+    for path in glyphs:
+        whole.addPath(path)
+    box = whole.boundingRect()
+    margin = 0.09 if text == _WORD else 0.12
+    k = size * (1 - 2 * margin) / max(box.width(), box.height())
+    to_tile = QtGui.QTransform(k, 0, 0, k, size / 2 - box.center().x() * k,
+                               size / 2 - box.center().y() * k)
+    p.setPen(QtCore.Qt.PenStyle.NoPen)
+    for i, path in enumerate(glyphs):
+        p.setBrush(QtGui.QColor(_WORD_NM if i < 2 else _WORD_RAWR))
+        p.drawPath(to_tile.map(path))
     p.end()
     return pm
 

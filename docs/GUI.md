@@ -140,8 +140,11 @@ from nmrtools' own rules:
     files. A Spectra window's icon is a white tile with one contoured peak per spectrum,
     stepping along a diagonal, in the window's own positive contour colours (at most four:
     first, last and evenly between), redrawn when its spectra or colours change. The main
-    window's (also the application's) is "nmr tools" in two lines on a dark tile, squeezed at
-    small sizes; it may change when the package name is settled (not "nt", owner). How much a
+    window's (also the application's) is the "nmRAWR" wordmark on a dark tile (owner, 16 Dec
+    2026, for the planned rename): one line, each letter centred on the tile's midline, n and
+    m white at 0.40 of the last R's size and RAWR amber growing from 0.60 to 1; below 48
+    pixels the whole word cannot be read and the icon shows "nmR" in the same sizes (not
+    "nt", owner). It replaced "nmr tools" in two lines. How much a
     desktop shows per window differs: GNOME groups one program's windows under one icon, and
     macOS shows only the application's icon. Changed 16 Dec 2026 (owner, after use on GNOME,
     where the shared dock icon flipped to whichever window set it last): every window keeps

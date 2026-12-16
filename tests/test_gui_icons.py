@@ -53,6 +53,19 @@ def test_spectra_icon_in_the_colours_given(qtbot):
     assert {s.width() for s in icons.main_icon().availableSizes()} == set(icons.SIZES)
 
 
+def test_main_icon_wordmark(qtbot):
+    """'nmRAWR' where it can be read, 'nmR' below; white nm and amber RAWR on the dark tile."""
+    assert icons.main_text(icons.WORD_FROM) == "nmRAWR"
+    assert icons.main_text(icons.WORD_FROM - 1) == "nmR"
+    for text in ("nmRAWR", "nmR"):
+        sizes = icons._letter_sizes(text)
+        assert len(sizes) == len(text) and sizes[0] == sizes[1] < sizes[2]
+    assert icons._letter_sizes("nmRAWR")[-1] == pytest.approx(1)
+    for size in (16, 64):
+        image = icons.main_pixmap(size).toImage()
+        assert _has(image, "#ffffff") and _has(image, "#f2b134")
+
+
 def test_window_title_and_rename(qtbot, hub):
     w = _window(qtbot, hub, hsqc())
     assert w.title == "Spectra 1" and w.windowTitle() == "Spectra 1: hsqc"
