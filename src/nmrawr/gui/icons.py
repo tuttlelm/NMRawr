@@ -30,16 +30,21 @@ def pick(colors: Sequence[str], k: int = MAX_COLORS) -> list[str]:
     return [colors[round(i * (len(colors) - 1) / (k - 1))] for i in range(k)]
 
 
-def _canvas(size: int, fill: str, edge: str) -> tuple[QtGui.QPixmap, QtGui.QPainter]:
-    pm = QtGui.QPixmap(size, size)
-    pm.fill(QtCore.Qt.GlobalColor.transparent)
-    p = QtGui.QPainter(pm)
+def _tile(p: QtGui.QPainter, size: int, fill: str, edge: str) -> None:
+    """The rounded tile every icon is drawn on, ``size`` pixels square."""
     p.setRenderHint(QtGui.QPainter.RenderHint.Antialiasing)
     s = float(size)
     p.setPen(QtGui.QPen(QtGui.QColor(edge), max(1.0, s / 32)))
     p.setBrush(QtGui.QColor(fill))
     m = s * 0.04
     p.drawRoundedRect(QtCore.QRectF(m, m, s - 2 * m, s - 2 * m), s * 0.16, s * 0.16)
+
+
+def _canvas(size: int, fill: str, edge: str) -> tuple[QtGui.QPixmap, QtGui.QPainter]:
+    pm = QtGui.QPixmap(size, size)
+    pm.fill(QtCore.Qt.GlobalColor.transparent)
+    p = QtGui.QPainter(pm)
+    _tile(p, size, fill, edge)
     return pm, p
 
 
@@ -91,13 +96,11 @@ def _letter_sizes(text: str) -> list[float]:
     return ([_NM, _NM] + grow)[: len(text)] if text == _WORD else [_NM, _NM, _FIRST_R]
 
 
-def main_pixmap(size: int) -> QtGui.QPixmap:
-    """The main window (and application) icon (owner, 16 Dec 2026): 'nmRAWR' growing from
-    left to right, each letter centred on the tile's midline, n and m white and RAWR amber,
-    on a dark tile; 'nmR' below `WORD_FROM` pixels. The font is condensed bold DejaVu Sans;
-    where it is missing Qt substitutes another, which changes the look but not the layout."""
-    pm, p = _canvas(size, _MAIN_FILL, _MAIN_EDGE)
-    text = main_text(size)
+def wordmark(text: str, box: QtCore.QRectF) -> list[tuple[QtGui.QPainterPath, str]]:
+    """The letters of ``text`` ('nmRAWR' or 'nmR') as outlines with their colours, as large as
+    fits in ``box`` and centred in it: sizes from `_letter_sizes`, each letter centred on the
+    box's midline, n and m white and RAWR amber. The font is condensed bold DejaVu Sans; where
+    it is missing Qt substitutes another, which changes the look but not the layout."""
     glyphs, x = [], 0.0
     for ch, rel in zip(text, _letter_sizes(text), strict=True):
         font = QtGui.QFont(_WORD_FAMILY)
@@ -112,15 +115,32 @@ def main_pixmap(size: int) -> QtGui.QPixmap:
     whole = QtGui.QPainterPath()
     for path in glyphs:
         whole.addPath(path)
-    box = whole.boundingRect()
-    margin = 0.09 if text == _WORD else 0.12
-    k = size * (1 - 2 * margin) / max(box.width(), box.height())
-    to_tile = QtGui.QTransform(k, 0, 0, k, size / 2 - box.center().x() * k,
-                               size / 2 - box.center().y() * k)
+    r = whole.boundingRect()
+    k = min(box.width() / r.width(), box.height() / r.height())
+    fit = QtGui.QTransform(k, 0, 0, k, box.center().x() - r.center().x() * k,
+                           box.center().y() - r.center().y() * k)
+    return [(fit.map(path), _WORD_NM if i < 2 else _WORD_RAWR)
+            for i, path in enumerate(glyphs)]
+
+
+def paint_main(p: QtGui.QPainter, size: int) -> None:
+    """Paint the main icon at ``size`` pixels with ``p`` (a pixmap, or an SVG file for the
+    docs): the `wordmark` on a dark tile, 'nmR' below `WORD_FROM` pixels."""
+    _tile(p, size, _MAIN_FILL, _MAIN_EDGE)
+    text = main_text(size)
+    m = size * (0.09 if text == _WORD else 0.12)
     p.setPen(QtCore.Qt.PenStyle.NoPen)
-    for i, path in enumerate(glyphs):
-        p.setBrush(QtGui.QColor(_WORD_NM if i < 2 else _WORD_RAWR))
-        p.drawPath(to_tile.map(path))
+    for path, color in wordmark(text, QtCore.QRectF(m, m, size - 2 * m, size - 2 * m)):
+        p.setBrush(QtGui.QColor(color))
+        p.drawPath(path)
+
+
+def main_pixmap(size: int) -> QtGui.QPixmap:
+    """The main window (and application) icon (owner, 16 Dec 2026), drawn by `paint_main`."""
+    pm = QtGui.QPixmap(size, size)
+    pm.fill(QtCore.Qt.GlobalColor.transparent)
+    p = QtGui.QPainter(pm)
+    paint_main(p, size)
     p.end()
     return pm
 

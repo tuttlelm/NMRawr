@@ -7,7 +7,7 @@ import pytest
 pytest.importorskip("PySide6")
 pytest.importorskip("pyqtgraph")
 
-from PySide6 import QtGui, QtWidgets  # noqa: E402
+from PySide6 import QtCore, QtGui, QtWidgets  # noqa: E402
 
 from nmrawr.gui import icons  # noqa: E402
 from nmrawr.gui.main_window import MainWindow  # noqa: E402
@@ -64,6 +64,21 @@ def test_main_icon_wordmark(qtbot):
     for size in (16, 64):
         image = icons.main_pixmap(size).toImage()
         assert _has(image, "#ffffff") and _has(image, "#f2b134")
+
+
+def test_wordmark_fits_any_box(qtbot):
+    """The wordmark (also drawn for the README and GitHub images, docs/images) fills a wide
+    box by its height, centred, inside it."""
+    box = QtCore.QRectF(100, 50, 800, 200)
+    letters = icons.wordmark("nmRAWR", box)
+    assert [c for _, c in letters] == ["#ffffff"] * 2 + ["#f2b134"] * 4
+    whole = QtGui.QPainterPath()
+    for path, _ in letters:
+        whole.addPath(path)
+    r = whole.boundingRect()
+    assert box.adjusted(-0.5, -0.5, 0.5, 0.5).contains(r)
+    assert r.height() == pytest.approx(box.height(), rel=1e-3)
+    assert r.center().x() == pytest.approx(box.center().x(), abs=0.5)
 
 
 def test_window_title_and_rename(qtbot, hub):

@@ -144,7 +144,9 @@ from NMRawr's own rules:
     2026, for the planned rename): one line, each letter centred on the tile's midline, n and
     m white at 0.40 of the last R's size and RAWR amber growing from 0.60 to 1; below 48
     pixels the whole word cannot be read and the icon shows "nmR" in the same sizes (not
-    "nt", owner). It replaced "nmr tools" in two lines. How much a
+    "nt", owner). It replaced "nmr tools" in two lines. The README's icon and GitHub's social
+    preview (`docs/images/`) are drawn by the same code (`icons.wordmark`, `paint_main`) with
+    `docs/images/make_images.py`; run it after changing the icon. How much a
     desktop shows per window differs: GNOME groups one program's windows under one icon, and
     macOS shows only the application's icon. Changed 16 Dec 2026 (owner, after use on GNOME,
     where the shared dock icon flipped to whichever window set it last): every window keeps
