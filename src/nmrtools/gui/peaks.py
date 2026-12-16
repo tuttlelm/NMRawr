@@ -9,6 +9,7 @@ Peaks are referred to by list name and peak number, never by row (docs/GUI.md, "
 
 from __future__ import annotations
 
+import itertools
 import logging
 import re
 from dataclasses import dataclass, field
@@ -47,6 +48,9 @@ class PeakEntry:
     counts: dict[str, int] = field(default_factory=dict)  # peaks per colour group in view
     # of the planes (hidden groups counted too)
     numbers: np.ndarray = field(default_factory=lambda: np.zeros(0, int))
+    # every peak's x, y and z as drawn (aliased or as written; z None without one), and folds
+    pos: list = field(default_factory=list)
+    folds: list = field(default_factory=list)
 
 
 class PeakItem(pg.GraphicsObject):
@@ -55,7 +59,8 @@ class PeakItem(pg.GraphicsObject):
     neither is known), and a label beside it. Drawn
     in screen coordinates, only for the peaks in view; each peak in its group's colour (the
     first group drawn over the others), off-plane peaks (when the groups are not the planes) in
-    a paler tint of it, selected peaks heavier, with a ring."""
+    a paler tint of it, selected peaks heavier, with a ring; peaks drawn aliased (``folded``)
+    with dashed marks."""
 
     def __init__(self) -> None:
         super().__init__()
@@ -65,6 +70,7 @@ class PeakItem(pg.GraphicsObject):
         self.group = np.zeros(0, int)
         self.offset = (np.zeros(0), np.zeros(0))
         self.tinted = np.zeros(0, bool)  # drawn in a paler tint of the group's colour
+        self.folded = np.zeros(0, bool)  # drawn where they alias: dashed marks
         self.colors: list[str] = ["#000000"]
         self.mark = "cross"
         self.size = 6
@@ -72,7 +78,7 @@ class PeakItem(pg.GraphicsObject):
         self.labels_hidden = False  # too many in view to label
 
     def set_peaks(self, x, y, wx, wy, text: list[str], selected, group=None,
-                  tinted=None) -> None:  # fmt: skip
+                  tinted=None, folded=None) -> None:  # fmt: skip
         """Peaks at ``x``, ``y`` (ppm) with linewidths ``wx``, ``wy``; ``group``: each peak's
         colour group (all the first, by default); ``tinted``: drawn in a paler tint of it (the
         off-plane peaks, when the groups are not the planes)."""
@@ -83,6 +89,8 @@ class PeakItem(pg.GraphicsObject):
         self.group = np.zeros(len(self.x), int) if group is None else np.asarray(group, int)
         self.tinted = np.zeros(len(self.x), bool) if tinted is None \
             else np.asarray(tinted, bool)  # fmt: skip
+        self.folded = np.zeros(len(self.x), bool) if folded is None \
+            else np.asarray(folded, bool)  # fmt: skip
         self.prepareGeometryChange()
         self.update()
 
@@ -137,13 +145,16 @@ class PeakItem(pg.GraphicsObject):
         # shown (on-plane, assigned...) is drawn over the others
         order = [(g, tint, heavy) for tint in (True, False)
                  for g in reversed(range(len(self.colors))) for heavy in (False, True)]  # fmt: skip
-        for g, tint, heavy in order:
+        folded = self.folded if len(self.folded) == len(self.x) else np.zeros(len(self.x), bool)
+        for (g, tint, heavy), dashed in itertools.product(order, (False, True)):
             pen = QtGui.QPen(colors[g, tint], 2.0 if heavy else 1.0)
             pen.setCosmetic(True)
+            if dashed:
+                pen.setDashPattern([2.0, 2.0])
             painter.setPen(pen)
             painter.setBrush(QtCore.Qt.BrushStyle.NoBrush)
             pick = (self.selected[idx] == heavy) & (self.group[idx] == g) \
-                & (self.tinted[idx] == tint)  # fmt: skip
+                & (self.tinted[idx] == tint) & (folded[idx] == dashed)  # fmt: skip
             for i in idx[pick]:
                 cx, cy = float(px[i]), float(py[i])
                 if self.mark == "box" and np.isfinite(hw[i]) and np.isfinite(hh[i]) \
@@ -186,7 +197,7 @@ class PeaksTab(QtWidgets.QWidget):
     them, picking and editing (docs/GUI.md, "Peak lists", step B)."""
 
     COLUMNS = ("shown", "edit", "list", "peaks", "colour by", "groups", "mark", "size",
-               "labels", "label size", "x", "y", "z", "planes ±")
+               "labels", "label size", "x", "y", "z", "planes ±", "alias")
 
     @classmethod
     def col(cls, name: str) -> int:
@@ -433,6 +444,13 @@ class PeaksTab(QtWidgets.QWidget):
                               "shown (0: on-plane only)")
             planes.valueChanged.connect(lambda n, e=e: self._set(e, "planes", n))
             self.grid.setCellWidget(row, self.col("planes ±"), planes)
+            alias = QtWidgets.QCheckBox()
+            alias.setChecked(v.alias)
+            alias.setToolTip("Peaks outside the spectrum drawn where they alias into it, dashed, "
+                             "with their folds after the label (off: where the list puts "
+                             "them)")  # fmt: skip
+            alias.toggled.connect(lambda on, e=e: self._set(e, "alias", on))
+            self.grid.setCellWidget(row, self.col("alias"), check_cell(alias))
             count = QtWidgets.QTableWidgetItem()
             count.setFlags(count.flags() & ~QtCore.Qt.ItemFlag.ItemIsEditable)
             self.grid.setItem(row, self.col("peaks"), count)

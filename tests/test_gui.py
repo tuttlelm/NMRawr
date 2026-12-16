@@ -69,8 +69,14 @@ def test_keys_zoom_full_and_pan(qtbot, hub):
     assert _ranges(w)[2] < before[2]
     qtbot.keyClick(w.plot, Qt.Key.Key_F)
     np.testing.assert_allclose(_ranges(w), full, atol=1e-6)
+    qtbot.keyClick(w.plot, Qt.Key.Key_Plus)
+    qtbot.keyClick(w.plot, Qt.Key.Key_Plus)
+    zoomed = _ranges(w)
     qtbot.keyClick(w.plot, Qt.Key.Key_Minus)
-    assert _ranges(w)[1] - _ranges(w)[0] > full[1] - full[0]
+    assert _ranges(w)[1] - _ranges(w)[0] > zoomed[1] - zoomed[0]
+    qtbot.keyClick(w.plot, Qt.Key.Key_Minus)
+    qtbot.keyClick(w.plot, Qt.Key.Key_Minus)  # no further out than the spectral widths
+    np.testing.assert_allclose(_ranges(w), full, atol=1e-6)
 
 
 def test_levels_keys_and_buttons(qtbot, hub):
@@ -144,6 +150,7 @@ def test_3d_planes_with_both_key_sets(qtbot, hub):
     assert plane() == p0 + 1
     qtbot.keyClick(w.plot, Qt.Key.Key_PageDown, Qt.KeyboardModifier.ShiftModifier)
     assert plane() == p0 - 9
+    qtbot.keyClick(w.plot, Qt.Key.Key_Plus)  # zoomed in: room to pan
     before = _ranges(w)
     qtbot.keyClick(w.plot, Qt.Key.Key_Up, Qt.KeyboardModifier.ShiftModifier)  # pans in Set 1
     assert plane() == p0 - 9 and _ranges(w)[2] < before[2]
@@ -223,6 +230,9 @@ def test_wheel_levels_pans_zooms_and_steps_planes(qtbot, hub):
         _wheel(w, -60)
     assert s.level == pytest.approx(level / s.climb)
     assert w.table._widgets[0]["level"].value() == pytest.approx(s.level, rel=1e-6)
+    w.do("zoom_in")  # room to pan
+    w.do("zoom_in")
+    w.do("pan_down")
     before = _ranges(w)
     _wheel(w, -120, Qt.KeyboardModifier.ShiftModifier)  # towards you: see lower down
     after = _ranges(w)
@@ -1053,3 +1063,19 @@ def test_main_window_sections_have_their_buttons(qtbot, hub):
     main.windows.setCurrentRow(0)
     main.close_window()
     assert hub.windows == []
+
+
+def test_view_stops_at_the_spectral_widths(qtbot, hub):
+    w = _window(qtbot, hub, hsqc())
+    (x0, x1), (y0, y1) = w.limits()
+    for _ in range(5):
+        w.do("zoom_out")
+    (a0, a1), (b0, b1) = w.vb.viewRange()
+    assert (a0, a1, b0, b1) == pytest.approx((x0, x1, y0, y1))
+    w.do("zoom_in")
+    w.do("zoom_in")
+    for _ in range(30):
+        w.do("pan_right")
+        w.do("pan_up")
+    (a0, a1), (b0, b1) = w.vb.viewRange()
+    assert x0 - 1e-9 <= a0 < a1 <= x1 + 1e-9 and y0 - 1e-9 <= b0 < b1 <= y1 + 1e-9

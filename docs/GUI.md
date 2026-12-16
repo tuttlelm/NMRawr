@@ -177,6 +177,12 @@ from nmrtools' own rules:
   keeps its colours when moved (the palette menu colours them again in the new order); one
   left alone after a removal is black and red.
 
+- **View limits** (owner, 16 Dec 2026): zooming out and panning stop at the spectral widths
+  of the window's datasets (all of them together) and the peaks of the lists shown, where
+  they are drawn; no space is shown beyond them. A list wider than the spectra (a reference
+  for folds, a BMRB or predicted list) can be seen whole; with Alias its peaks fall inside.
+  Full still shows the spectra.
+
 ### Axes across windows (owner)
 
 Zoom and contour levels are independent per window. The axes of chosen windows can be linked,
@@ -441,6 +447,15 @@ inside the contours; about 1.5 times the half-height width in the lists under `n
 its linewidths, a square of the mark size where it has neither, as tracker output has none),
 mark size,
 labels on or off. Peaks of lists whose fold is unknown are drawn where they are seen.
+- **Alias** (owner, 16 Dec 2026; per list in the Peaks tab, off by default): peaks outside
+  the spectrum's window are drawn where they alias into it (circular wrap by the spectral
+  width, as quadrature-detected spectra fold; `Axis.fold`), with dashed marks and their folds
+  after the label (written shift = drawn + fold x spectral width: Arg NE at 85 ppm in a
+  99-137 ppm window, "(-1)"). The window is that of the first dataset shown (x, y)
+  and of the 3D the window steps by (z). Off, peaks are drawn at the shifts the list writes.
+  Selecting, moving and re-centring work where the peaks are drawn; the list keeps its
+  shifts (a move changes them by as much, a re-centred folded peak keeps its fold). Mirror
+  folding (old real-only or TPPI data) is left out.
 
 **Built (step A, 15 Dec 2026):** showing and managing lists that exist.
 - **Main window:** a "Peak lists" pane (File > Open peak lists, or Open... under the pane):

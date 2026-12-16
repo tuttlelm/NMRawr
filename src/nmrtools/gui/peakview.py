@@ -65,7 +65,8 @@ class PeakListView:
     only). ``color_by`` sorts the peaks into groups (`GROUPS`): the first is drawn in
     ``color``, the others in ``group_colors`` (by group name; defaults where not set,
     off-plane ``off_color`` or a paler tint of ``color``), and a group in ``hidden`` is not
-    drawn."""
+    drawn. ``alias``: peaks outside the spectrum's window drawn where they alias into it (owner,
+    16 Dec 2026; off: where the list puts them)."""
 
     shown: bool = True
     color: str = LIST_COLORS[0]
@@ -79,6 +80,7 @@ class PeakListView:
     color_by: str = "planes"
     group_colors: dict[str, str] = field(default_factory=dict)
     hidden: list[str] = field(default_factory=list)
+    alias: bool = False
 
     @property
     def off(self) -> str:
@@ -169,20 +171,53 @@ def resolve_dims(pl: PeakList, axes: WindowAxes,
     return options[0] if options else None
 
 
+def shown_positions(pl: PeakList, dims: tuple[int, int, int | None], axes,
+                    alias: bool) -> tuple[list, list]:  # fmt: skip
+    """Where the peaks of ``pl`` are drawn on x, y and z (``dims``; None for no z), and their
+    folds there: as the list writes them (folds 0), or with ``alias``, aliased into the windows
+    of ``axes`` (a spectrum `nmrtools.spectrum.Axis` per window axis; None: not folded on it),
+    so that written = drawn + fold x the spectral width. Peaks with no shift stay NaN."""
+    pos, folds = [], []
+    for d, ax in zip(dims, axes, strict=True):
+        if d is None:
+            pos.append(None)
+            folds.append(None)
+            continue
+        p = pl.ppm(d).astype(float)
+        k = np.zeros(len(p), int)
+        if alias and ax is not None:
+            ok = np.isfinite(p)
+            p = p.copy()
+            p[ok], k[ok] = ax.fold(p[ok])
+        pos.append(p)
+        folds.append(k)
+    return pos, folds
+
+
+def fold_text(folds: list) -> list[str]:
+    """Per peak, its folds on the axes it was folded on (``"+1"``, ``"-1,+2"``), else ""."""
+    ks = [k for k in folds if k is not None]
+    if not ks:
+        return []
+    return [",".join(f"{int(k):+d}" for k in row if k) for row in zip(*ks, strict=True)]
+
+
 def plane_classes(pl: PeakList, dims: tuple[int, int, int | None],
                   z_range: tuple[float, float] | None, spacing: float = 0.0,
-                  planes: int = 0) -> tuple[np.ndarray, np.ndarray]:  # fmt: skip
+                  planes: int = 0, zs: np.ndarray | None = None,
+                  ) -> tuple[np.ndarray, np.ndarray]:  # fmt: skip
     """Which peaks of ``pl`` a window shows, and which of them are on-plane. ``z_range``: the
     shifts (low, high) of the first and last plane shown, None without planes. Shown: peaks
     with x and y shifts and, when the list has a dimension on z, a z shift within ``z_range``
     widened by half a plane spacing (``spacing``, ppm) plus ``planes`` planes. On-plane: within
-    it widened by half a plane only. Without a z dimension every peak shown is on-plane."""
+    it widened by half a plane only. Without a z dimension every peak shown is on-plane.
+    ``zs``: the z shifts drawn (aliased), else the list's."""
     x, y, z = dims
     shown = np.isfinite(pl.ppm(x)) & np.isfinite(pl.ppm(y))
     if z is None or z_range is None:
         return shown, shown.copy()
     low, high = z_range
-    zs = pl.ppm(z)
+    zs = pl.ppm(z) if zs is None else zs
     half = abs(spacing) / 2
     on = shown & (zs >= low - half) & (zs <= high + half)
     reach = half + max(0, int(planes)) * abs(spacing)

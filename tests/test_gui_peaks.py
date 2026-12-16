@@ -486,3 +486,36 @@ def test_boxes_from_bounds_label_size_and_frame(qtbot, qt_env, tmp_path):
     assert all(item.getAxis(s).isVisible() for s in ("top", "right", "bottom", "left"))
     assert not item.getAxis("top").style["showValues"]
     assert item.getAxis("bottom").style["showValues"]
+
+
+def test_alias_per_list_and_view_limits(qtbot, qt_env):
+    from nmrtools.gui.spectra_window import Hub
+    from tests.test_gui_model import hsqc
+
+    hub = Hub()
+    w = _window(qtbot, hub, hsqc())  # 1H 6.02-10, 15N 105.3-135
+    spectra = w.limits()
+    pl = hub.workspace.add_peaklist(_list(["1H", "15N"], [(8.0, 120.0), (8.0, 85.0)]))
+    e = w.add_peaklist(pl)
+    # as written: the peak at 85 ppm outside the spectrum, and the view reaches it
+    assert e.item.y.tolist() == [120.0, 85.0] and not e.item.folded.any()
+    assert w._limits[2] == 85.0 and w._limits[3] == spectra[1][1]
+    # aliased (the box in the Peaks tab): drawn where it aliases, dashed, its fold after the
+    # label; the view back to the spectral widths
+    tab = w.peaks_tab
+    tab.grid.cellWidget(0, tab.col("alias")).box.setChecked(True)
+    seen, k = w.fold_axes()[1].fold(85.0)
+    assert 105.0 < seen < 135.0 and k == -1
+    assert e.item.y == pytest.approx([120.0, seen]) and e.item.folded.tolist() == [False, True]
+    assert e.item.text[1] == "11.H (-1)" and e.item.text[0] == "10.H"
+    assert w._limits == (*spectra[0], *spectra[1])
+    # selected where it is drawn; moved: the list's shift moves by as much
+    w.editor.select_box(7.9, 8.1, seen - 0.5, seen + 0.5)
+    assert hub.selection == {"l": {11}}
+    w.editor.move_selected(0.0, 0.2)
+    assert pl.ppm(1).tolist() == pytest.approx([120.0, 85.2])
+    assert e.item.y[1] == pytest.approx(seen + 0.2)
+    # centred on it where it is drawn
+    assert w.centre_on(pl, 11)
+    (y0, y1) = w.vb.viewRange()[1]
+    assert y0 < seen + 0.2 < y1

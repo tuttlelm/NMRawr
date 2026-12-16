@@ -169,8 +169,8 @@ class PeakEditor:
         width_x, width_y = self._window_xy(de, picked["width_h"].to_numpy(),
                                            picked["width_x"].to_numpy())  # fmt: skip
         pl, (dx_, dy_, _) = te.peaklist, te.dims
-        # skip maxima within a linewidth of a peak the list has
-        ex, ey = pl.ppm(dx_), pl.ppm(dy_)
+        # skip maxima within a linewidth of a peak the list has (where it is drawn)
+        ex, ey = self.w.drawn_positions(te)[0][:2]
         sx = np.where(np.isfinite(width_x) & (width_x > 0), width_x,
                       2 * abs(de.view.x_axis(de.dataset).ppm_per_point))  # fmt: skip
         sy = np.where(np.isfinite(width_y) & (width_y > 0), width_y,
@@ -269,21 +269,23 @@ class PeakEditor:
 
     def move_selected(self, dx: float, dy: float) -> int:
         """Move the selected peaks by (``dx``, ``dy``) ppm along the window's axes: widths kept,
-        heights read from the spectrum at the new places."""
+        heights read from the spectrum at the new places (where they are drawn, for peaks
+        aliased into it)."""
         de = self.dataset_entry(quiet=True)
         moved = 0
         for e, numbers in self._selected_entries():
             pl, (x_, y_, z_) = e.peaklist, e.dims
             rows = pl.rows(numbers)
+            pos, _ = self.w.drawn_positions(e)
 
-            def change(pl=pl, rows=rows, x_=x_, y_=y_, z_=z_):
+            def change(pl=pl, rows=rows, x_=x_, y_=y_, z_=z_, pos=pos):
                 for r in rows:
                     n = int(pl.peaks["peak"].iat[r])
                     x = float(pl.peaks[f"ppm_{x_}"].iat[r]) + dx
                     y = float(pl.peaks[f"ppm_{y_}"].iat[r]) + dy
-                    z = float(pl.peaks[f"ppm_{z_}"].iat[r]) if z_ is not None else None
-                    pl.update(n, **{f"ppm_{x_}": x, f"ppm_{y_}": y,
-                                    "intensity": self._height(de, x, y, z)})  # fmt: skip
+                    z = float(pos[2][r]) if z_ is not None else None
+                    height = self._height(de, float(pos[0][r]) + dx, float(pos[1][r]) + dy, z)
+                    pl.update(n, **{f"ppm_{x_}": x, f"ppm_{y_}": y, "intensity": height})
 
             self.hub.edit(pl, f"moved peaks {_numbers(numbers)} by {dx:+.3f}, {dy:+.3f}", change)
             moved += len(rows)
@@ -308,11 +310,16 @@ class PeakEditor:
                           logging.WARNING)  # fmt: skip
                 continue
             rows = pl.rows(numbers)
-            xs, ys = pl.ppm(x_)[rows], pl.ppm(y_)[rows]
+            # where they are drawn (aliased into the spectrum, or as written); the folds are
+            # put back on the new places
+            pos, _ = self.w.drawn_positions(e)
+            xs, ys = pos[0][rows], pos[1][rows]
+            back_x, back_y = pl.ppm(x_)[rows] - xs, pl.ppm(y_)[rows] - ys
             ph, px = (xs, ys) if de.view.x == h_ax else (ys, xs)
             ids = pl.peaks["peak"].to_numpy()[rows]
             out = recentre(de.dataset.spectrum, ph, px, de.dataset.noise, ids=ids)
             nx, ny = self._window_xy(de, out["ppm_h"].to_numpy(), out["ppm_x"].to_numpy())
+            nx, ny = nx + back_x, ny + back_y
 
             def change(pl=pl, out=out, ids=ids, nx=nx, ny=ny, x_=x_, y_=y_):
                 for k, n in enumerate(ids):

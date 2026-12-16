@@ -65,9 +65,11 @@ from nmrtools.gui.peaks import (
 from nmrtools.gui.peakview import (
     LIST_COLORS,
     PeakListView,
+    fold_text,
     peak_groups,
     plane_classes,
     resolve_dims,
+    shown_positions,
 )
 from nmrtools.gui.readout import CROSSHAIR_COLORS, CrosshairBar
 from nmrtools.gui.session import DatasetRef, EntryState, PeakListState, Session, WindowState
@@ -1211,6 +1213,7 @@ class SpectraWindow(QtWidgets.QMainWindow):
         self.table.refresh()
 
     def _update_axes(self) -> None:
+        self._update_limits()
         if not self.entries:
             return
         shown = next((e for e in self.entries if e.view is not None), None)
@@ -1534,6 +1537,49 @@ class SpectraWindow(QtWidgets.QMainWindow):
             return None
         return (min(xs), max(xs)), (min(ys), max(ys))
 
+    def _update_limits(self) -> None:
+        """Zooming out and panning stop at the spectral widths of the window's datasets and
+        the peaks of the lists shown, where they are drawn (owner, 16 Dec 2026: no space beyond
+        them; a list wider than the spectra can be seen whole)."""
+        lim = self.limits()
+        xs = [lim[0]] if lim is not None else []
+        ys = [lim[1]] if lim is not None else []
+        for e in self.peak_entries:
+            if e.view.shown and e.dims is not None and e.pos:
+                ok = np.isfinite(e.pos[0]) & np.isfinite(e.pos[1])
+                xs.append(e.pos[0][ok])
+                ys.append(e.pos[1][ok])
+        x, y = np.concatenate([np.ravel(v) for v in xs] or [np.zeros(0)]), \
+            np.concatenate([np.ravel(v) for v in ys] or [np.zeros(0)])  # fmt: skip
+        new = None if not x.size else (float(x.min()), float(x.max()), float(y.min()),
+                                       float(y.max()))  # fmt: skip
+        if new == getattr(self, "_limits", "unset"):
+            return
+        self._limits = new
+        if new is None:
+            self.vb.setLimits(xMin=None, xMax=None, yMin=None, yMax=None, maxXRange=None,
+                              maxYRange=None)  # fmt: skip
+            return
+        x0, x1, y0, y1 = new
+        self.vb.setLimits(xMin=x0, xMax=x1, yMin=y0, yMax=y1, maxXRange=x1 - x0,
+                          maxYRange=y1 - y0)  # fmt: skip
+
+    def fold_axes(self) -> tuple:
+        """The spectrum axes peaks are aliased into (`PeakListView.alias`): x and y of the
+        first dataset shown, z of the 3D the window steps by; None where there is none."""
+        shown = [e for e in self.entries if e.view is not None]
+        e = next((e for e in shown if e.settings.shown), shown[0] if shown else None)
+        if e is None:
+            return None, None, None
+        t = self.first_3d()
+        z = t.view.plane_axis_obj(t.dataset) if t is not None else None
+        return e.view.x_axis(e.dataset), e.view.y_axis(e.dataset), z
+
+    def drawn_positions(self, e: PeakEntry) -> tuple[list, list]:
+        """Where the peaks of ``e`` are drawn now, and their folds (`shown_positions`),
+        computed afresh (the list may have changed since it was drawn)."""
+        return shown_positions(e.peaklist, e.dims, self.fold_axes(), e.view.alias)
+
     def z_limits(self) -> tuple[float, float] | None:
         """The z range covering every 3D shown."""
         zs = [v for e in self.entries if e.view is not None and e.view.plane_axis is not None
@@ -1736,6 +1782,7 @@ class SpectraWindow(QtWidgets.QMainWindow):
         if not hasattr(self, "peaks_tab"):
             return
         z_range, spacing = self._planes_shown()
+        axes = self.fold_axes()
         for e in self.peak_entries:
             if entries is not None and e not in entries:
                 continue
@@ -1747,9 +1794,11 @@ class SpectraWindow(QtWidgets.QMainWindow):
                 e.item.set_peaks([], [], [], [], [], [], [])
                 e.item.hide()
                 e.n_shown, e.counts, e.numbers = 0, {}, np.zeros(0, int)
+                e.pos, e.folds = [], []
                 continue
-            x, y, _ = e.dims
-            shown, on = plane_classes(pl, e.dims, z_range, spacing, v.planes)
+            e.pos, e.folds = shown_positions(pl, e.dims, axes, v.alias)
+            xs, ys, zs = e.pos
+            shown, on = plane_classes(pl, e.dims, z_range, spacing, v.planes, zs=zs)
             group = peak_groups(pl, v.color_by, on)
             e.counts = {g: int(np.count_nonzero(shown & (group == k)))
                         for k, g in enumerate(groups)}  # fmt: skip
@@ -1758,13 +1807,19 @@ class SpectraWindow(QtWidgets.QMainWindow):
             e.numbers = pl.peaks["peak"].to_numpy()[idx]
             e.n_shown = len(idx)
             text = peak_text(pl, v.labels, e.dims)
+            folds = fold_text(e.folds) if v.alias else []
+            if text and folds:  # the folds after the label, e.g. "85.NE (+1)"
+                text = [f"{t} ({f})" if f else t for t, f in zip(text, folds, strict=True)]
+            folded = np.array([bool(f) for f in folds], bool)[idx] if folds else None
             selected = np.isin(e.numbers, list(self.hub.selection.get(pl.name, ())))
             # off-plane peaks, when not grouped by planes: a paler tint of their group's colour
             tinted = ~on[idx] if v.color_by != "planes" else None
-            e.item.set_peaks(pl.ppm(x)[idx], pl.ppm(y)[idx], pl.box(x)[idx],
-                             pl.box(y)[idx], [text[i] for i in idx] if text else [],
-                             selected, group[idx], tinted)  # fmt: skip
+            x, y, _ = e.dims
+            e.item.set_peaks(xs[idx], ys[idx], pl.box(x)[idx], pl.box(y)[idx],
+                             [text[i] for i in idx] if text else [], selected, group[idx],
+                             tinted, folded)  # fmt: skip
             e.item.setVisible(v.shown)
+        self._update_limits()
         self.peaks_tab.refresh()
 
     def centre_on(self, pl: PeakList, number: int) -> bool:
@@ -1779,12 +1834,13 @@ class SpectraWindow(QtWidgets.QMainWindow):
             return False
         r = int(rows[0])
         x, y, z = e.dims
-        px, py = pl.ppm(x)[r], pl.ppm(y)[r]
+        pos, _ = self.drawn_positions(e)  # where it is drawn (aliased or not)
+        px, py = pos[0][r], pos[1][r]
         if not (np.isfinite(px) and np.isfinite(py)):
             return False
-        if z is not None and self.axes.z_range is not None and np.isfinite(pl.ppm(z)[r]):
+        if z is not None and self.axes.z_range is not None and np.isfinite(pos[2][r]):
             low, high = self.axes.z_range
-            pz, half = float(pl.ppm(z)[r]), (high - low) / 2
+            pz, half = float(pos[2][r]), (high - low) / 2
             self.set_z_range(pz - half, pz + half)
         (x0, x1), (y0, y1) = self.vb.viewRange()
         hx, hy = (x1 - x0) / 2, (y1 - y0) / 2
