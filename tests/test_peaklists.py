@@ -118,13 +118,14 @@ def test_sparky_dimension_of_mixed_atoms_has_no_nucleus(tmp_path, caplog):
     assert pl.table is None  # no heteronucleus dimension known
 
 
-def test_star_and_nef_lists_as_two_dimensions(tmp_path):
+def test_star_lists_as_two_dimensions_and_nef_shifts(tmp_path):
     pls = io.read_peaklists_nd(_write(tmp_path, "prot.str", STAR))
     assert [p.ndim for p in pls] == [2] * len(pls)
     t = io.read_peaklist(tmp_path / "prot.str")
     assert sum(len(p.peaks) for p in pls) == len(t)
     nef = io.read_peaklists_nd(_write(tmp_path, "x.nef", NEF))
-    assert {p.name for p in nef} == {"x_shifts_default", "x_hsqc"}
+    # the shifts as expected peaks; the one peak list whole, named after the file (tests/test_nef)
+    assert [p.name for p in nef] == ["x_shifts_default", "x"]
 
 
 def test_from_table_keeps_raw_labels():
@@ -249,3 +250,32 @@ def test_real_lists_written_back_as_read(tmp_path):
             pd.testing.assert_frame_equal(pl.to_table(), pl.table)
         n += 1
     assert n > 300
+
+
+def test_sparky_written_whole_and_what_it_leaves_out(tmp_path):
+    """`io.write_sparky_peaklist`: every dimension in Sparky's order (the direct one last;
+    a list read from Sparky as read), assignments in Sparky's form, heights; `sparky_not_kept`
+    names what is left out (docs/GUI.md, "Peak lists", "Writing")."""
+    (pl,) = io.read_peaklists_nd(_write(tmp_path, "h.xpk", XPK_3D))
+    pl.update(3, fixed=True)
+    lost = io.sparky_not_kept(pl)
+    assert lost == ["1 fixed peak", "1 comment", "linewidths and box sizes",
+                    "peak numbers (Sparky lists number peaks by line, from 0)"]  # fmt: skip
+    out = tmp_path / "h.list"
+    io.write_sparky_peaklist(pl, out)
+    lines = out.read_text().splitlines()
+    assert lines[0].split() == ["Assignment", "w1", "w2", "w3", "Data", "Height"]
+    assert lines[2].split() == ["12N-CA-H", "120.3000", "56.1000", "8.2000", "5.5"]
+    assert lines[3].split()[0] == "13N-?-?"  # labelled in 15N only
+    (back,) = io.read_peaklists_nd(out)
+    assert back.nuclei == ("15N", "13C", "1H")
+    np.testing.assert_allclose(back.ppm(2), pl.ppm(0))
+    assert back.labels(0).tolist() == ["12.N", "13.N"] and back.labels(2).tolist() == ["12.H", ""]
+    # read from Sparky: written back in the order read; nothing left out of it
+    io.write_sparky_peaklist(back, tmp_path / "again.list")
+    (again,) = io.read_peaklists_nd(tmp_path / "again.list")
+    pd.testing.assert_frame_equal(again.peaks, back.peaks)
+    assert io.sparky_not_kept(back) == []
+    # labels that are not a residue and an atom: written as ?, and said so
+    back.update(0, label_2="sc1")
+    assert "1 label not of a residue and atom (written as ?)" in io.sparky_not_kept(back)

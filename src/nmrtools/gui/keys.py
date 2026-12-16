@@ -39,6 +39,7 @@ ACTIONS: dict[str, str] = {
     "add_peak": "add a peak at the black crosshair",
     "delete_peaks": "delete the selected peaks",
     "recentre_peaks": "re-centre the selected peaks on their maxima",
+    "fix_peaks": "fix the selected peaks (re-centring leaves them), or free them",
     "undo": "undo the last peak edit",
 }
 
@@ -58,6 +59,7 @@ _COMMON: dict[str, tuple[str, ...]] = {
     "add_peak": ("A",),
     "delete_peaks": ("Del", "Backspace"),
     "recentre_peaks": ("R",),
+    "fix_peaks": ("L",),
     "undo": ("Ctrl+Z",),
     "plane_next_10": ("Shift+PgUp",),
     "plane_prev_10": ("Shift+PgDown",),

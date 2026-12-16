@@ -360,7 +360,7 @@ class MainWindow(QtWidgets.QMainWindow):
             self.hub.show_table(pl)
 
     def save_peaklists(self) -> None:
-        """Save each list selected (as ``.xpk``, by default under a new name)."""
+        """Save each list selected (NEF, ``.xpk`` or Sparky, by default under a new name)."""
         chosen = self.selected_lists()
         if not chosen:
             self.statusBar().showMessage("select peak lists first", 3000)
@@ -641,10 +641,11 @@ class MainWindow(QtWidgets.QMainWindow):
         return not save_session or self.save_session() is not None
 
     def _save_list(self, pl) -> bool:
-        """Save ``pl`` to the ``.xpk`` it was read from or last saved to (the old file kept as
-        ``.bak``; a file changed by another program since asks first); a list without one (new, or
-        read from another format) asks where."""
-        if pl.path and Path(pl.path).suffix.lower() == ".xpk":
+        """Save ``pl`` to the NEF, ``.xpk`` or Sparky file it was read from or last saved to
+        (the old file kept as ``.bak``; a file changed by another program since asks first, as
+        does one whose format leaves something out); a list without one (new, or read from
+        another format) asks where."""
+        if pl.path and Path(pl.path).suffix.lower() in self.hub.SAVE_SUFFIXES:
             return save_to(self, self.hub, pl, pl.path) is not None
         return save_dialog(self, self.hub, pl) is not None
 

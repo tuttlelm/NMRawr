@@ -18,8 +18,9 @@ from nmrtools import peaks as pk  # noqa: E402
 @pytest.fixture(autouse=True)
 def _no_unsaved_question(monkeypatch):
     """Closing the viewer in a test does not wait on the unsaved-work question (Discard all),
-    and a peak-list file changed on disk is neither reloaded nor saved over; the tests of
-    those questions set their own answers."""
+    a peak-list file changed on disk is neither reloaded nor saved over, and a list is not
+    saved in a format that would leave something out; the tests of those questions set their
+    own answers."""
     try:
         from nmrtools.gui.main_window import MainWindow
     except ImportError:  # no Qt: nothing to answer
@@ -27,6 +28,7 @@ def _no_unsaved_question(monkeypatch):
     monkeypatch.setattr(MainWindow, "ask_unsaved", lambda self, *args: (False, []))
     monkeypatch.setattr(MainWindow, "ask_reload", lambda self, *args: False)
     monkeypatch.setattr("nmrtools.gui.peaks.ask_changed_on_disk", lambda *args: None)
+    monkeypatch.setattr("nmrtools.gui.peaks.ask_not_kept", lambda *args: None)
 
 
 @pytest.fixture(autouse=True)

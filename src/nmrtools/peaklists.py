@@ -23,6 +23,8 @@ intensity      float     peak height (NaN if absent)
 volume         float     peak volume (NaN if absent)
 status         Int64     NMRViewJ ``stat`` field (NA if absent)
 comment        str       comment ("" if absent)
+fixed          bool      kept where it is by re-centring (docs/GUI.md, "Fixed peaks"); saved
+                         in NEF, not in ``.xpk`` or Sparky
 =============  ========  ===============================================================
 
 Dimensions are numbered from 0 in the list's order (for ``.xpk``, the order of its dataset's
@@ -50,7 +52,8 @@ log = logging.getLogger(__name__)
 
 __all__ = ["ListDim", "PeakList", "SHARED_COLUMNS"]
 
-SHARED_COLUMNS = {"intensity": float, "volume": float, "status": "Int64", "comment": str}
+SHARED_COLUMNS = {"intensity": float, "volume": float, "status": "Int64", "comment": str,
+                  "fixed": bool}
 
 
 @dataclass(frozen=True)
@@ -106,9 +109,11 @@ class PeakList:
                     df[col] = pd.to_numeric(df[col], errors="coerce").astype(float)
         for col, kind in SHARED_COLUMNS.items():
             if col not in df.columns:
-                df[col] = "" if kind is str else np.nan
+                df[col] = "" if kind is str else False if kind is bool else np.nan
             if kind is str:
                 df[col] = df[col].fillna("").astype(str)
+            elif kind is bool:
+                df[col] = df[col].astype(object).where(df[col].notna(), False).astype(bool)
             elif kind == "Int64":
                 df[col] = pd.to_numeric(df[col], errors="coerce").astype("Int64")
             else:

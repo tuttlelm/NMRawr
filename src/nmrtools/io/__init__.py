@@ -4,7 +4,8 @@
 Peak lists: NMRViewJ ``.xpk`` (`xpk`), Sparky ``.list`` (`sparky`), and NMR-STAR v2.1 and v3,
 BMRB entries and NEF (`star`, assigned shifts as HSQC-type peak tables). `read_peaklists_nd`
 keeps every dimension of a list (`nmrtools.peaklists.PeakList`), for showing lists over 3D
-spectra.
+spectra. NEF is also nmrtools' own list format (`nef`: `read_nef_peaklists`,
+`write_nef_peaklist`), holding what nmrtools adds to a list.
 
 Spectra (`spectra`): NMRViewJ ``.nv`` with its ``.par`` (`nmrview`), NMRPipe and Sparky
 ``.ucsf`` (through nmrglue).
@@ -20,8 +21,15 @@ import pandas as pd
 from nmrtools import peaks as pk
 from nmrtools._deprecation import renamed_kwargs
 from nmrtools.checks import report_duplicate_labels
+from nmrtools.io.nef import NefSource, read_nef_peaklists, write_nef_peaklist
 from nmrtools.io.nmrview import read_nv
-from nmrtools.io.sparky import read_sparky, read_sparky_peaklist, write_sparky
+from nmrtools.io.sparky import (
+    read_sparky,
+    read_sparky_peaklist,
+    sparky_not_kept,
+    write_sparky,
+    write_sparky_peaklist,
+)
 from nmrtools.io.spectra import read_pipe, read_spectrum, read_ucsf
 from nmrtools.io.star import StarData, hsqc_from_shifts, read_bmrb, read_nef, read_nmrstar
 from nmrtools.io.xpk import (
@@ -36,12 +44,14 @@ from nmrtools.io.xpk import (
 from nmrtools.peaklists import PeakList
 
 __all__ = [
+    "NefSource",
     "StarData",
     "XpkFile",
     "XpkHeader",
     "hsqc_from_shifts",
     "read_bmrb",
     "read_nef",
+    "read_nef_peaklists",
     "read_nmrstar",
     "read_nv",
     "read_pipe",
@@ -55,7 +65,10 @@ __all__ = [
     "read_xpk",
     "read_xpk_file",
     "read_xpk_peaklist",
+    "write_nef_peaklist",
+    "sparky_not_kept",
     "write_sparky",
+    "write_sparky_peaklist",
     "write_xpk",
     "write_xpk_peaklist",
 ]
@@ -84,14 +97,24 @@ def read_peaklist(path: str | Path, peaklist: str | None = None) -> pd.DataFrame
 def read_peaklists_nd(path: str | Path, peaklist: str | None = None) -> list[PeakList]:
     """Read the peak lists of a file with every dimension kept (`nmrtools.peaklists.PeakList`),
     choosing the reader by suffix as `read_peaklist` does. ``.xpk`` and Sparky ``.list`` files
-    hold one list, kept with all its dimensions. NMR-STAR and NEF files can hold several; their
-    lists are read as peak tables, so two dimensions each for now (1H and the heteronucleus)."""
+    hold one list, kept with all its dimensions, as are the peak lists of a NEF file
+    (`read_nef_peaklists`; its shift lists come as expected peaks, as from `read_nef`, before
+    them). NMR-STAR files can hold several; their lists are read as peak
+    tables, so two dimensions each for now (1H and the heteronucleus)."""
     path = Path(path)
     suffix = path.suffix.lower()
     if suffix == ".xpk":
         return [read_xpk_peaklist(path, peaklist)]
     if suffix == ".list":
         return [read_sparky_peaklist(path, peaklist)]
+    if suffix == ".nef":
+        # the peak lists whole, and the shift lists as expected peaks (two dimensions)
+        prefix = peaklist or path.stem
+        shifts = read_nef(path, peaklist).table
+        shifts = shifts[shifts["peaklist"].astype(str).str.startswith(f"{prefix}_shifts_")]
+        return [*(PeakList.from_table(rows, str(name), str(path))
+                  for name, rows in shifts.groupby("peaklist", sort=False)),
+                *read_nef_peaklists(path, peaklist)]  # fmt: skip
     table = read_peaklist(path, peaklist)
     return [PeakList.from_table(rows, str(name), str(path))
             for name, rows in table.groupby("peaklist", sort=False)]  # fmt: skip

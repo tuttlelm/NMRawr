@@ -56,7 +56,11 @@ in the middle of a series and come back.
   by BMRB; NEF uses STAR syntax and NEF-Pipelines is built on it); NMR-STAR 2.1, which the
   owner's older NMRViewJ exports use, with a small parser of our own. Assigned shifts become
   peak tables (one peak list per shift list), peak lists become peak tables, and the sequence comes
-  with them. Writing STAR/NEF later.
+  with them. Writing STAR later.
+- **NEF is nmrtools' own peak-list format** (owner, 16 Dec 2026): standard NEF tags plus
+  `nmrtools_`-prefixed ones for what nmrtools adds (labels as written, comments, fixed peaks,
+  the dataset, later the tracker's fields). `.xpk` stays a compatible exchange format without
+  those. Design: GUI.md, "Peak lists", "Writing".
 
 - **Heteronucleus.** Every peak table records it (`nucleus_x`: 15N or 13C, from `.xpk` dimension
   names, STAR/NEF axis types; Sparky lists default to 15N). The heteronucleus weighting is a
@@ -576,7 +580,8 @@ needs discussion first.
     placeholders and deliberate positions. The BARD1 script chose them by the owner's
     label-confidence convention, which is specific to the owner and must not go into
     nmrtools. The library needs a general mechanism: an `ids` set to skip, or a per-peak
-    flag that the GUI can set and that is saved with the list. No such flag exists yet.
+    flag that the GUI can set and that is saved with the list. Built (16 Dec 2026): a per-peak
+    flag (`PeakList` column `fixed`), saved in NEF (GUI.md, "Peak lists", "Fixed peaks").
   - **Reach:** decide the default `radius`, and whether it should be per axis (as now) or a
     combined distance.
 - **Chaining transfers through a titration** (`124-270/idr124.py`): transfer the reference

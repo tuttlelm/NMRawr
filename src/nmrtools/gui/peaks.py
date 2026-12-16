@@ -56,7 +56,7 @@ class PeakEntry:
 class PeakItem(pg.GraphicsObject):
     """The peaks of one list in one window: a cross of fixed size on screen or a box (the
     peak's bounds from the list, else its linewidths; a square of the cross's size where
-    neither is known), and a label beside it. Drawn
+    neither is known) with lines through its centre, and a label beside it. Drawn
     in screen coordinates, only for the peaks in view; each peak in its group's colour (the
     first group drawn over the others), off-plane peaks (when the groups are not the planes) in
     a paler tint of it, selected peaks heavier, with a ring; peaks drawn aliased (``folded``)
@@ -71,6 +71,7 @@ class PeakItem(pg.GraphicsObject):
         self.offset = (np.zeros(0), np.zeros(0))
         self.tinted = np.zeros(0, bool)  # drawn in a paler tint of the group's colour
         self.folded = np.zeros(0, bool)  # drawn where they alias: dashed marks
+        self.fixed = np.zeros(0, bool)  # kept in place by re-centring: a lock beside the mark
         self.colors: list[str] = ["#000000"]
         self.mark = "cross"
         self.size = 6
@@ -78,7 +79,7 @@ class PeakItem(pg.GraphicsObject):
         self.labels_hidden = False  # too many in view to label
 
     def set_peaks(self, x, y, wx, wy, text: list[str], selected, group=None,
-                  tinted=None, folded=None) -> None:  # fmt: skip
+                  tinted=None, folded=None, fixed=None) -> None:  # fmt: skip
         """Peaks at ``x``, ``y`` (ppm) with linewidths ``wx``, ``wy``; ``group``: each peak's
         colour group (all the first, by default); ``tinted``: drawn in a paler tint of it (the
         off-plane peaks, when the groups are not the planes)."""
@@ -91,6 +92,8 @@ class PeakItem(pg.GraphicsObject):
             else np.asarray(tinted, bool)  # fmt: skip
         self.folded = np.zeros(len(self.x), bool) if folded is None \
             else np.asarray(folded, bool)  # fmt: skip
+        self.fixed = np.zeros(len(self.x), bool) if fixed is None \
+            else np.asarray(fixed, bool)  # fmt: skip
         self.prepareGeometryChange()
         self.update()
 
@@ -146,6 +149,7 @@ class PeakItem(pg.GraphicsObject):
         order = [(g, tint, heavy) for tint in (True, False)
                  for g in reversed(range(len(self.colors))) for heavy in (False, True)]  # fmt: skip
         folded = self.folded if len(self.folded) == len(self.x) else np.zeros(len(self.x), bool)
+        fixed = self.fixed if len(self.fixed) == len(self.x) else np.zeros(len(self.x), bool)
         for (g, tint, heavy), dashed in itertools.product(order, (False, True)):
             pen = QtGui.QPen(colors[g, tint], 2.0 if heavy else 1.0)
             pen.setCosmetic(True)
@@ -157,16 +161,25 @@ class PeakItem(pg.GraphicsObject):
                 & (self.tinted[idx] == tint) & (folded[idx] == dashed)  # fmt: skip
             for i in idx[pick]:
                 cx, cy = float(px[i]), float(py[i])
-                if self.mark == "box" and np.isfinite(hw[i]) and np.isfinite(hh[i]) \
-                        and hw[i] > 0 and hh[i] > 0:  # fmt: skip
-                    painter.drawRect(QtCore.QRectF(cx - hw[i], cy - hh[i], 2 * hw[i], 2 * hh[i]))
-                elif self.mark == "box":  # no bounds or widths (tracker output): a square
-                    painter.drawRect(QtCore.QRectF(cx - s, cy - s, 2 * s, 2 * s))
+                if self.mark == "box":
+                    # the bounds (or widths) with lines through the centre across it (owner,
+                    # 16 Dec 2026: the centre is seen); a square where neither is known
+                    known = np.isfinite(hw[i]) and np.isfinite(hh[i]) and hw[i] > 0 and hh[i] > 0
+                    bx, by = (float(hw[i]), float(hh[i])) if known else (s, s)
+                    painter.drawRect(QtCore.QRectF(cx - bx, cy - by, 2 * bx, 2 * by))
+                    painter.drawLine(QtCore.QLineF(cx - bx, cy, cx + bx, cy))
+                    painter.drawLine(QtCore.QLineF(cx, cy - by, cx, cy + by))
                 else:
                     painter.drawLine(QtCore.QLineF(cx - s, cy, cx + s, cy))
                     painter.drawLine(QtCore.QLineF(cx, cy - s, cx, cy + s))
                 if heavy:
                     painter.drawEllipse(QtCore.QPointF(cx, cy), s + 3, s + 3)
+                if fixed[i]:
+                    reach = max(s, float(hw[i])) if self.mark == "box" and np.isfinite(hw[i]) \
+                        else s  # fmt: skip
+                    low = max(s, float(hh[i])) if self.mark == "box" and np.isfinite(hh[i]) \
+                        else s  # fmt: skip
+                    draw_lock(painter, cx - reach - 2, cy + low + 2)
         self.labels_hidden = len(idx) > MAX_LABELS
         if self.text and not self.labels_hidden:
             font = painter.font()
@@ -181,6 +194,32 @@ class PeakItem(pg.GraphicsObject):
                     at = QtCore.QPointF(float(px[i]) + reach + 2, float(py[i]) - s / 2)
                     painter.drawText(at, self.text[i])
         painter.restore()
+
+
+def draw_lock(painter: QtGui.QPainter, right: float, top: float, size: float = 10.0) -> None:
+    """A small padlock (fixed peaks; owner, 16 Dec 2026) ``size`` pixels high with its top right
+    corner at (``right``, ``top``), in the painter's pen colour: a filled body and a shackle
+    (two legs and an arch), drawn as shapes so it looks the same on every system (no font has to
+    have the sign)."""
+    w, h = size * 0.8, size * 0.5
+    body = QtCore.QRectF(right - w, top + size - h, w, h)
+    sw = w * 0.56  # the shackle's width
+    left = right - w + (w - sw) / 2
+    shackle = QtGui.QPainterPath()
+    shackle.moveTo(left, body.top())
+    shackle.lineTo(left, top + sw / 2)
+    shackle.arcTo(QtCore.QRectF(left, top, sw, sw), 180, -180)
+    shackle.lineTo(left + sw, body.top())
+    painter.save()
+    pen = QtGui.QPen(painter.pen().color(), 1.5)
+    pen.setCosmetic(True)
+    painter.setPen(pen)
+    painter.setBrush(QtCore.Qt.BrushStyle.NoBrush)
+    painter.drawPath(shackle)
+    painter.setPen(QtCore.Qt.PenStyle.NoPen)
+    painter.setBrush(pen.color())
+    painter.drawRect(body)
+    painter.restore()
 
 
 def dim_text(pl: PeakList, dim: int) -> str:
@@ -265,8 +304,11 @@ class PeaksTab(QtWidgets.QWidget):
         edit = QtWidgets.QHBoxLayout()
         for name, text in (("pick_peak", "Pick one"), ("add_peak", "Add at crosshair"),
                            ("delete_peaks", "Delete"), ("recentre_peaks", "Re-centre"),
-                           ("undo", "Undo")):  # fmt: skip
+                           ("fix_peaks", "Fix"), ("undo", "Undo")):  # fmt: skip
             b = QtWidgets.QPushButton(text)
+            if name == "fix_peaks":
+                b.setToolTip("Fix the selected peaks: re-centring leaves them where they are "
+                             "(a lock beside the mark); when all are fixed, free them")  # fmt: skip
             b.clicked.connect(lambda checked=False, n=name: window.do(n))
             self.pick_buttons[name] = b
             edit.addWidget(b)
@@ -621,23 +663,51 @@ def natural_key(text: str) -> str:
                    for k, p in enumerate(parts))  # fmt: skip
 
 
-def save_dialog(parent: QtWidgets.QWidget, hub: Hub, pl: PeakList) -> str | None:
-    """Ask where to save ``pl`` (as ``.xpk``): by default a new file beside the one read,
-    ``<name>_edited.xpk``; choosing a file that exists asks first (saying so when another
-    program changed it since it was read or saved here), and a copy of the old one is kept.
-    Returns the path saved, or None."""
+SAVE_FILTERS = {".nef": "NEF, everything kept (*.nef)",
+                ".xpk": "NMRViewJ (*.xpk)",
+                ".list": "Sparky (*.list)"}  # fmt: skip
+
+
+def not_kept(pl: PeakList, suffix: str) -> list[str]:
+    """What saving ``pl`` as ``suffix`` would leave out, as words ("3 fixed peaks"); NEF keeps
+    everything (docs/GUI.md, "Peak lists", "Writing")."""
+    from nmrtools import io
+
+    suffix = suffix.lower()
+    if suffix == ".nef":
+        return []
+    if suffix == ".list":
+        return io.sparky_not_kept(pl)
+    n = int(pl.peaks["fixed"].sum())
+    return [f"{n} fixed peak" + ("s" if n != 1 else "")] if n else []
+
+
+def save_dialog(parent: QtWidgets.QWidget, hub: Hub, pl: PeakList,
+                suffix: str | None = None) -> str | None:  # fmt: skip
+    """Ask where to save ``pl``: by default a new file beside the one read,
+    ``<name>_edited`` in the list's format while it holds nothing that format leaves out, else
+    (and for a new list) NEF; ``suffix`` chooses. Choosing a file that exists asks first
+    (saying so when another program changed it since it was read or saved here), and a copy of
+    the old one is kept. Returns the path saved, or None."""
     from pathlib import Path
 
+    own = Path(pl.path).suffix.lower() if pl.path else ""
+    if suffix is None:
+        suffix = own if own in SAVE_FILTERS and not not_kept(pl, own) else ".nef"
     if pl.path:
         old = Path(pl.path)
-        start = old.with_name(f"{old.stem}_edited.xpk")
+        start = old.with_name(f"{old.stem}_edited{suffix}")
     else:
-        start = Path(f"{pl.name.replace(' ', '_')}.xpk")
-    chosen, _ = QtWidgets.QFileDialog.getSaveFileName(
-        parent, f"Save {pl.name}", str(start), "NMRViewJ peak lists (*.xpk)")  # fmt: skip
+        start = Path(f"{pl.name.replace(' ', '_')}{suffix}")
+    filters = [SAVE_FILTERS[suffix]] + [f for s, f in SAVE_FILTERS.items() if s != suffix]
+    chosen, chosen_filter = QtWidgets.QFileDialog.getSaveFileName(
+        parent, f"Save {pl.name}", str(start), ";;".join(filters))  # fmt: skip
     if not chosen:
         return None
-    target = Path(chosen).with_suffix(".xpk")
+    target = Path(chosen)
+    if target.suffix.lower() not in SAVE_FILTERS:
+        by_filter = {f: s for s, f in SAVE_FILTERS.items()}
+        target = target.with_name(target.name + by_filter.get(chosen_filter, suffix))
     if target.exists():
         changed = hub.files.state(target) == "changed"
         answer = QtWidgets.QMessageBox.question(
@@ -654,10 +724,20 @@ def save_dialog(parent: QtWidgets.QWidget, hub: Hub, pl: PeakList) -> str | None
 
 def save_to(parent: QtWidgets.QWidget, hub: Hub, pl: PeakList, path,
             overwrite: bool = False) -> str | None:  # fmt: skip
-    """Save ``pl`` to ``path``; when another program changed the file since it was read or
-    saved here (and not ``overwrite``), ask (`ask_changed_on_disk`): save to another file,
-    overwrite (a copy of the other version kept), or not save. Returns the path saved, or
-    None."""
+    """Save ``pl`` to ``path``. When its format leaves out something the list holds (fixed
+    peaks in ``.xpk``), ask first (`ask_not_kept`): save as NEF instead, save without it, or
+    not save. When another program changed the file since it was read or saved here (and not
+    ``overwrite``), ask (`ask_changed_on_disk`): save to another file, overwrite (a copy of
+    the other version kept), or not save. Returns the path saved, or None."""
+    from pathlib import Path
+
+    lost = not_kept(pl, Path(path).suffix)
+    if lost:
+        answer = ask_not_kept(parent, pl, path, lost)
+        if answer == "nef":
+            return save_dialog(parent, hub, pl, suffix=".nef")
+        if answer != "without":
+            return None
     try:
         return str(hub.save_peaklist(pl, path, overwrite=overwrite))
     except ChangedOnDisk:
@@ -665,11 +745,40 @@ def save_to(parent: QtWidgets.QWidget, hub: Hub, pl: PeakList, path,
         if answer == "save as":
             return save_dialog(parent, hub, pl)
         if answer == "overwrite":
-            return save_to(parent, hub, pl, path, overwrite=True)
+            return _save_over(parent, hub, pl, path)
         return None
     except OSError as exc:
         QtWidgets.QMessageBox.warning(parent, "Save peak list", f"{path}\n\n{exc}")
         return None
+
+
+def _save_over(parent, hub: Hub, pl: PeakList, path) -> str | None:
+    try:
+        return str(hub.save_peaklist(pl, path, overwrite=True))
+    except OSError as exc:
+        QtWidgets.QMessageBox.warning(parent, "Save peak list", f"{path}\n\n{exc}")
+        return None
+
+
+def ask_not_kept(parent: QtWidgets.QWidget, pl: PeakList, path, lost: list[str]) -> str | None:
+    """Saving ``pl`` as ``path``, whose format leaves out ``lost``: "nef" (Save as NEF...),
+    "without" (save, leaving them out) or None (cancel)."""
+    from pathlib import Path
+
+    suffix = Path(path).suffix
+    box = QtWidgets.QMessageBox(parent)
+    box.setIcon(QtWidgets.QMessageBox.Icon.Question)
+    box.setWindowTitle("Save peak list")
+    box.setText(f"Saving {pl.name} as {suffix} leaves out:")
+    box.setInformativeText("\n".join(f"\u2022 {w}" for w in lost)
+                           + "\n\nNEF, nmrtools' own list format, keeps everything.")  # fmt: skip
+    nef = box.addButton("Save as NEF...", QtWidgets.QMessageBox.ButtonRole.AcceptRole)
+    without = box.addButton(f"Save {suffix} without them",
+                            QtWidgets.QMessageBox.ButtonRole.DestructiveRole)  # fmt: skip
+    box.addButton(QtWidgets.QMessageBox.StandardButton.Cancel)
+    box.setDefaultButton(nef)
+    box.exec()
+    return {id(nef): "nef", id(without): "without"}.get(id(box.clickedButton()))
 
 
 def ask_changed_on_disk(parent: QtWidgets.QWidget, pl: PeakList, path) -> str | None:
@@ -751,7 +860,7 @@ class PeakTableModel(QtCore.QAbstractTableModel):
             for part in ("label", "ppm", "width"):
                 self.columns.append((f"{part}_{i}", f"{d.name} {part}"))
         self.columns += [("intensity", "intensity"), ("volume", "volume"),
-                         ("comment", "comment")]  # fmt: skip
+                         ("comment", "comment"), ("fixed", "fixed")]  # fmt: skip
 
     def rowCount(self, parent=QtCore.QModelIndex()) -> int:  # noqa: N802, B008
         return 0 if parent.isValid() else len(self.pl.peaks)
@@ -771,6 +880,12 @@ class PeakTableModel(QtCore.QAbstractTableModel):
         col = self.columns[index.column()][0]
         value = self.pl.peaks[col].iat[index.row()]
         missing = value is None or value is pd.NA or (isinstance(value, float) and np.isnan(value))
+        if col == "fixed":  # a tick box
+            if role == QtCore.Qt.ItemDataRole.CheckStateRole:
+                return QtCore.Qt.CheckState.Checked if value else QtCore.Qt.CheckState.Unchecked
+            if role == QtCore.Qt.ItemDataRole.UserRole:
+                return float(bool(value))
+            return None
         if role == QtCore.Qt.ItemDataRole.UserRole:  # for sorting
             if isinstance(value, str) or col.startswith("label_") or col == "comment":
                 return natural_key("" if missing else str(value))
@@ -790,13 +905,26 @@ class PeakTableModel(QtCore.QAbstractTableModel):
 
     def flags(self, index):
         f = super().flags(index)
+        if index.isValid() and self.columns[index.column()][0] == "fixed":
+            if self.hub is not None:
+                f |= QtCore.Qt.ItemFlag.ItemIsUserCheckable
+            return f
         if index.isValid() and self.hub is not None \
                 and self.columns[index.column()][0].startswith(self.EDITABLE):  # fmt: skip
             f |= QtCore.Qt.ItemFlag.ItemIsEditable
         return f
 
     def setData(self, index, value, role=QtCore.Qt.ItemDataRole.EditRole) -> bool:  # noqa: N802
-        if role != QtCore.Qt.ItemDataRole.EditRole or not index.isValid() or self.hub is None:
+        if not index.isValid() or self.hub is None:
+            return False
+        if role == QtCore.Qt.ItemDataRole.CheckStateRole \
+                and self.columns[index.column()][0] == "fixed":  # fmt: skip
+            n = self.peak_number(index.row())
+            on = QtCore.Qt.CheckState(value) == QtCore.Qt.CheckState.Checked
+            self.hub.edit(self.pl, f"{'fixed' if on else 'freed'} peak {n}",
+                          lambda: self.pl.update(n, fixed=on))  # fmt: skip
+            return True
+        if role != QtCore.Qt.ItemDataRole.EditRole:
             return False
         col, title = self.columns[index.column()]
         if not col.startswith(self.EDITABLE):

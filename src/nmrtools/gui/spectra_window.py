@@ -259,14 +259,18 @@ class Hub(QtCore.QObject):
     def is_modified(self, pl: PeakList) -> bool:
         return id(pl) in self.modified
 
+    SAVE_SUFFIXES = (".nef", ".xpk", ".list")
+
     def save_peaklist(self, pl: PeakList, path: str | Path, overwrite: bool = False) -> Path:
-        """Write ``pl`` as ``.xpk`` to ``path``; the list refers to that file from then on.
-        Overwriting a file keeps a copy of it first (``<name>.xpk.bak``, numbered when one
+        """Write ``pl`` to ``path``: NEF (nmrtools' own format, everything kept), ``.xpk`` or
+        Sparky ``.list`` by its suffix (another suffix: NEF; what ``.xpk`` and Sparky leave out
+        is asked about before, `peaks.not_kept`); the list refers to that file from then on.
+        Overwriting a file keeps a copy of it first (``<name>.bak``, numbered when one
         exists). A file another program changed since it was read or saved here raises
         `ChangedOnDisk`, unless ``overwrite``."""
         path = Path(path)
-        if path.suffix.lower() != ".xpk":
-            path = path.with_suffix(".xpk")
+        if path.suffix.lower() not in self.SAVE_SUFFIXES:
+            path = path.with_suffix(".nef")
         if not overwrite and self.files.state(path) == "changed":
             raise ChangedOnDisk(path)
         if path.exists():
@@ -277,7 +281,12 @@ class Hub(QtCore.QObject):
                 backup = path.with_name(f"{path.name}.bak{n}")
             shutil.copy2(path, backup)
             log.info("%s: kept a copy as %s", path.name, backup.name)
-        io.write_xpk_peaklist(pl, path)
+        if path.suffix.lower() == ".xpk":
+            io.write_xpk_peaklist(pl, path)
+        elif path.suffix.lower() == ".list":
+            io.write_sparky_peaklist(pl, path)
+        else:
+            io.write_nef_peaklist(pl, path)
         old, pl.path = pl.path, str(path)
         self.files.track(path)
         if old and self.files.key(old) != self.files.key(path):
@@ -1013,6 +1022,8 @@ class SpectraWindow(QtWidgets.QMainWindow):
             self.editor.delete_selected()
         elif action == "recentre_peaks":
             self.editor.recentre_selected()
+        elif action == "fix_peaks":
+            self.editor.fix_selected()
         elif action == "undo":
             what = self.hub.undo()
             self.statusBar().showMessage(f"undone: {what}" if what else "nothing to undo", 4000)
@@ -1885,7 +1896,7 @@ class SpectraWindow(QtWidgets.QMainWindow):
             x, y, _ = e.dims
             e.item.set_peaks(xs[idx], ys[idx], pl.box(x)[idx], pl.box(y)[idx],
                              [text[i] for i in idx] if text else [], selected, group[idx],
-                             tinted, folded)  # fmt: skip
+                             tinted, folded, pl.peaks["fixed"].to_numpy(bool)[idx])  # fmt: skip
             e.item.setVisible(v.shown)
         self._update_limits()
         self.peaks_tab.refresh()

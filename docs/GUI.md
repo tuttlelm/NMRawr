@@ -454,7 +454,8 @@ can suggest the dataset whose picked maxima the list fits best.
 (owner, 15 Dec 2026: a choice per list between a cross of fixed size on screen and a box: the
 peak's bounds from the list (`.xpk` `.B`; owner, 16 Dec 2026, after half-height boxes hid
 inside the contours; about 1.5 times the half-height width in the lists under `nmrdata`), else
-its linewidths, a square of the mark size where it has neither, as tracker output has none),
+its linewidths, a square of the mark size where it has neither, as tracker output has none;
+with lines through the centre across the box, owner, 16 Dec 2026, so the centre is seen),
 mark size,
 labels on or off. Peaks of lists whose fold is unknown are drawn where they are seen.
 - **Alias** (owner, 16 Dec 2026; per list in the Peaks tab, off by default): peaks outside
@@ -570,13 +571,16 @@ contours, NMR-STAR and NEF lists with more than two dimensions.
   others stay and the log says why, as does a peak with no maximum near (a placeholder is not
   moved onto the noise). On the FimH 283K hand list: 140 of 154 moved (median 0.001 ppm), 11
   left on a maximum another peak took, 3 with none near. 2D lists only for now.
+- **Fixing** (L, or Fix in the Peaks tab): the selected peaks are fixed, and re-centring leaves
+  them (a lock beside the mark; "Fixed peaks" below); with all of them fixed, L frees them.
 - **Deleting** (Del, Backspace), and **labels and comments** edited in the peak table
   (double click or F2 on the cell).
 - **Undo** (Ctrl+Z, in a Spectra window or a table, or the Undo button): every change, the
   latest first, whichever list it changed (200 kept).
-- **Saving** (Save... in the Peaks tab or under the main window's list): `.xpk`, by default a
-  new file beside the one read (`<name>_edited.xpk`); choosing an existing file asks, and a
-  copy of it is kept (`<name>.xpk.bak`, numbered when one exists). The list refers to the file
+- **Saving** (Save... in the Peaks tab or under the main window's list): NEF or `.xpk` (see
+  "Writing"), by default a new file beside the one read (`<name>_edited.xpk` or `.nef`);
+  choosing an existing file asks, and a copy of it is kept (`<name>.xpk.bak`, numbered when one
+  exists). The list refers to the file
   saved from then on. Lists changed since read or saved are marked * (main window, Peaks tab,
   table title); closing one or quitting with changes asks first, and saving a session says
   which lists have changes it does not hold.
@@ -598,8 +602,7 @@ contours, NMR-STAR and NEF lists with more than two dimensions.
   the highest), `to_table` (equal to the reader's table for every list under `nmrdata` tried),
   `io.write_xpk_peaklist` (item 10).
 
-Not yet (step B): marking peaks fixed (so re-centring a whole list leaves them; the to-do in
-PLAN.md); 3D picking and re-centring; Sparky, NMR-STAR and NEF writing of edited lists.
+Not yet (step B): 3D picking and re-centring; NMR-STAR writing of edited lists.
 
 **Editing** (selection mode; each change can be undone):
 - pick in the zoomed region or the crosshair box (threshold in x noise), into a list;
@@ -608,10 +611,65 @@ PLAN.md); 3D picking and re-centring; Sparky, NMR-STAR and NEF writing of edited
 - peaks marked as fixed are never moved by re-centring (the "re-centring a hand list" to-do
   item in PLAN.md).
 
-**Writing.** `.xpk` and Sparky (writers exist); NMR-STAR and NEF later (PLAN.md). An edited list
-is saved under a new name by default; overwriting the original asks first and keeps a copy.
+**Writing.** NEF, `.xpk` and Sparky from the viewer (below); NMR-STAR later (PLAN.md). An edited list is saved under a new name by default;
+overwriting the original asks first and keeps a copy.
 For `.xpk`, an edited list keeps the fields of unchanged peaks as read (couplings, bounds, user
 fields, flags). `io.write_xpk` writes those with defaults now (library item 10).
+
+**NEF as nmrtools' own list format** (owner, 16 Dec 2026; built the same day, `io.nef`). nmrtools may replace NMRViewJ for most work, so lists need a format that holds what
+nmrtools adds to them; `.xpk` stays compatible with NMRViewJ without having to carry it.
+- **NEF with nmrtools' own columns.** A list is written as a NEF `nef_nmr_spectrum` saveframe:
+  the standard tags (dimensions with frequency, spectral width and folding; per peak the
+  height, volume, positions, and the assignment as chain, sequence code, residue name and
+  atom), and tags prefixed `nmrtools_` for the rest, which other programs skip:
+  - per dimension of a peak: `nmrtools_label_<i>` (the label as written, which nmrtools reads
+    back in preference to the split assignment), `nmrtools_width_<i>`, `nmrtools_bounds_<i>`;
+  - per peak: `nmrtools_comment`, `nmrtools_status` (the `.xpk` `stat` of a list read from one),
+    `nmrtools_fixed`, and later the tracker's fields;
+  - per list: `nmrtools_dataset` (the spectrum it was picked in or belongs to; "Not yet
+    (step A)" above).
+- **Assignments** are split where the label is a residue and atom (`11.H`, `A11.HN`, with the
+  nomenclature rules nmrtools already reads labels by); a label that is not (`?`, `sc1`,
+  free text) leaves the standard fields empty (`.`) and is kept in `nmrtools_label_<i>`. Chain
+  code empty (`.`) unless the label names one (owner, 16 Dec 2026: it matters for PyMOL
+  selections later); residue name from the label's letter, else empty.
+- **Reading:** NEF peak lists are read whole (every dimension, `PeakList`), with the
+  `nmrtools_` tags where present; a NEF from another program reads from its standard tags
+  (labels from the assignment). A file's shift lists come as lists of expected peaks, as
+  before. A file with one peak list names it after the file (as `.xpk`), one with several
+  `<file>_<saveframe>`.
+- **One list per file** when nmrtools writes a new one (files are tracked and reloaded per
+  list). A list read from a NEF file holding several is saved back into that file: its
+  saveframe replaced, every other saveframe (other lists, shifts, sequence, restraints) kept as
+  read, as for the `.xpk` round trip.
+- **Which format Save writes:** the list's own (an `.xpk` list stays `.xpk`, compatible) while
+  it holds nothing `.xpk` cannot; when it does, Save asks first (owner, 16 Dec 2026): "Save as
+  NEF..." (the list follows the new file), "Save .xpk without them" (naming what is left out:
+  "3 fixed peaks"), Cancel. New lists (picked here) are NEF. Save as... offers the list's
+  format first while nothing would be left out, else NEF; then the others.
+- **Sparky** (owner, 16 Dec 2026: Sparky does not read NEF, so it stays, but never loses
+  information silently): `io.write_sparky_peaklist` writes every dimension in Sparky's order
+  (the direct one last; a list read from Sparky as read), the assignment in Sparky's form
+  (`11.HN` as `11N-H`; a label that is not a residue and an atom as `?`) and the height.
+  Saving as Sparky asks first, as for `.xpk`, listing what it leaves out
+  (`io.sparky_not_kept`): fixed peaks, comments, labels written as `?`, linewidths and box
+  sizes, volumes, and peak numbers (Sparky numbers peaks by line). Sparky and POKY read NEF
+  only through a conversion (POKY's format menu, or NEF-Pipelines).
+- **Not written:** a molecular system (nmrtools does not know a list's sequence); programs
+  that require one may refuse a list-only NEF file.
+- **Library:** `io.write_nef_peaklist`, `io.read_nef_peaklists` (pynmrstar, already used for
+  reading: no new dependency); `io.read_peaklists_nd` reads NEF lists whole. Every readable
+  `.xpk` among the first 150 under `nmrdata` comes back from NEF field for field. NMR-STAR v3 writing for deposition
+  stays with the sample records (library item 15).
+
+**Fixed peaks** (built 16 Dec 2026, on the NEF format): a per-peak `fixed` flag in `PeakList`
+(default false), set on the selected peaks with L or the Peaks tab's Fix (freed when all are
+fixed already), a tick box in the peak table, and drawn with a small lock below left of the mark (owner, 16 Dec 2026: a lock or an anchor is the
+usual sign; drawn as a shape, not a font character, so it looks the same on every system).
+Re-centring (`picking.recentre`) leaves fixed peaks in place and says so; moving by hand and
+deleting still work on them. Saved in NEF (`nmrtools_fixed`); not in `.xpk` or Sparky (Save
+asks, above). The library takes the flag, not the owner's label conventions (PLAN.md, "To do",
+re-centring a hand list).
 
 ## Peak tables and the peak inspector
 
@@ -887,7 +945,8 @@ None of this needs Qt. Each piece can be built and tested before the window.
     sample record file, suggestions from `acqus` and `.par`.
 14. **Shift lists per sample + conditions:** made from several lists, with the source of each
     value and the disagreements flagged.
-15. **NMR-STAR v3 and NEF writing** from the sample records (the deposition helper, later).
+15. **NMR-STAR v3 writing** from the sample records (the deposition helper, later). NEF
+    peak-list writing comes first, as nmrtools' own list format ("Peak lists", "Writing").
 16. **Titration table:** volumes and concentrations per point with dilution, planned and
     actual, and the fraction bound for assumed Kd values (1:1); the samples of a series made
     from it.

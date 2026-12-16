@@ -262,3 +262,137 @@ def test_table_edits_save_and_sessions(qtbot, hub, tmp_path, monkeypatch):
     d.cancel_button.click()
     assert d.choice() is None
     assert sessions  # imported for the session classes above
+
+
+def test_fixed_peaks_left_by_recentring(qtbot, hub):
+    """Fixed peaks (L, the Fix button, the table's tick box): re-centring leaves them, a lock
+    is drawn beside them; moving by hand still works (docs/GUI.md, "Fixed peaks")."""
+    w = _window(qtbot, hub, hsqc(PEAKS))
+    ed = w.editor
+    ed.pick_region()
+    pl = ed.target
+    a = int(pl.peaks.loc[np.argmin(np.abs(pl.ppm(0) - 8.0)), "peak"])
+    b = int(pl.peaks.loc[np.argmin(np.abs(pl.ppm(0) - 7.0)), "peak"])
+    pl.update(a, ppm_0=8.04, ppm_1=120.6)  # both off their maxima
+    pl.update(b, ppm_0=7.04, ppm_1=110.6)
+    hub.select_peaks(pl, [a])
+    qtbot.keyClick(w.plot, Qt.Key.Key_L)
+    assert pl.peaks.set_index("peak").loc[a, "fixed"] and hub.is_modified(pl)
+    assert "fixed" in w.statusBar().currentMessage()
+    e = w.peak_entries[0]
+    assert e.item.fixed[list(e.numbers).index(a)] and not e.item.fixed.all()
+    w.grab()  # the lock drawn without error
+    hub.select_peaks(pl, [a, b])
+    assert ed.recentre_selected() == 1
+    assert _near(pl, a, 0) == pytest.approx(8.04)
+    assert _near(pl, b, 0) == pytest.approx(7.0, abs=0.01)
+    assert "1 fixed left in place" in w.statusBar().currentMessage()
+    # Fix with some fixed: all fixed; again: all freed; undo brings them back
+    w.peaks_tab.pick_buttons["fix_peaks"].click()
+    assert pl.peaks["fixed"].sum() == 2
+    w.do("fix_peaks")
+    assert not pl.peaks["fixed"].any() and "freed" in w.statusBar().currentMessage()
+    hub.undo()
+    assert pl.peaks["fixed"].sum() == 2
+    # the table's tick box, through the hub
+    t = hub.show_table(pl)
+    qtbot.addWidget(t)
+    col = [c for c, _ in t.model.columns].index("fixed")
+    index = t.model.index(pl.rows([b])[0], col)
+    assert t.model.flags(index) & Qt.ItemFlag.ItemIsUserCheckable
+    assert t.model.data(index, Qt.ItemDataRole.CheckStateRole) == Qt.CheckState.Checked
+    assert t.model.setData(index, Qt.CheckState.Unchecked.value, Qt.ItemDataRole.CheckStateRole)
+    assert not pl.peaks.set_index("peak").loc[b, "fixed"]
+    assert hub.undo() == f"a picked: freed peak {b}"
+
+
+def test_saving_nef_and_xpk_with_fixed_peaks(qtbot, hub, tmp_path, monkeypatch):
+    from nmrtools.gui import peaks
+    from nmrtools.gui.main_window import MainWindow
+    from tests.test_io import XPK
+
+    dialogs = []
+
+    def save_name(*a, **k):
+        start = k.get("dir", a[2] if len(a) > 2 else "")
+        dialogs.append((start, (k.get("filter") or a[3]).split(";;")[0]))
+        return start, ""
+
+    monkeypatch.setattr(QtWidgets.QFileDialog, "getSaveFileName", save_name)
+    w = _window(qtbot, hub, hsqc(PEAKS))
+    # a list picked here: NEF by default, everything kept
+    w.editor.pick_region()
+    new = w.editor.target
+    new.update(int(new.peaks["peak"].iloc[0]), fixed=True)
+    monkeypatch.chdir(tmp_path)
+    saved = peaks.save_dialog(w, hub, new)
+    assert saved == "a_picked.nef" and dialogs[-1][1].startswith("NEF")
+    (back,) = io.read_peaklists_nd(tmp_path / saved)
+    assert back.peaks["fixed"].tolist() == new.peaks["fixed"].tolist()
+    # an .xpk list: its own format while nothing is lost
+    src = tmp_path / "a.xpk"
+    src.write_text(XPK)
+    (pl,) = hub.open_peaklists([src])
+    main = MainWindow(hub)
+    qtbot.addWidget(main)
+    pl.update(0, comment="checked")
+    hub.modified.add(id(pl))
+    assert main._save_list(pl) and "checked" in src.read_text()
+    assert peaks.save_dialog(w, hub, pl) == str(tmp_path / "a_edited.xpk")
+    cur = tmp_path / "a_edited.xpk"  # the list follows the file saved
+    # with a fixed peak: Save asks; Cancel writes nothing
+    pl.update(1, fixed=True)
+    hub.modified.add(id(pl))
+    asked = []
+    monkeypatch.setattr(peaks, "ask_not_kept", lambda *a: asked.append(a[3]))
+    before = cur.read_text()
+    assert not main._save_list(pl) and cur.read_text() == before and hub.is_modified(pl)
+    assert asked == [["1 fixed peak"]] and not cur.with_name("a_edited.xpk.bak").exists()
+    # without them: .xpk written (compatible; the same text, as only the mark changed)
+    monkeypatch.setattr(peaks, "ask_not_kept", lambda *a: "without")
+    assert main._save_list(pl) and not hub.is_modified(pl)
+    assert cur.read_text() == before and cur.with_name("a_edited.xpk.bak").exists()
+    # Save as NEF: the dialog starts at NEF; the list follows the new file, saved in place next
+    monkeypatch.setattr(peaks, "ask_not_kept", lambda *a: "nef")
+    hub.modified.add(id(pl))
+    assert main._save_list(pl)
+    assert dialogs[-1][0] == str(tmp_path / "a_edited_edited.nef") and pl.path == dialogs[-1][0]
+    assert dialogs[-1][1].startswith("NEF")
+    pl.update(0, comment="in nef")
+    hub.modified.add(id(pl))
+    n = len(dialogs)
+    assert main._save_list(pl) and len(dialogs) == n  # no dialog: saved to its NEF file
+    (back,) = io.read_peaklists_nd(pl.path)
+    assert back.peaks.set_index("peak").loc[0, "comment"] == "in nef"
+    assert back.peaks.set_index("peak").loc[1, "fixed"]
+
+
+def test_saving_sparky_says_what_is_left_out(qtbot, hub, tmp_path, monkeypatch):
+    from nmrtools.gui import peaks
+    from nmrtools.gui.main_window import MainWindow
+    from tests.test_io import XPK
+
+    monkeypatch.setattr(QtWidgets.QFileDialog, "getSaveFileName",
+                        lambda *a, **k: (str(tmp_path / "s.list"), ""))  # fmt: skip
+    src = tmp_path / "a.xpk"
+    src.write_text(XPK)
+    (pl,) = hub.open_peaklists([src])
+    w = _window(qtbot, hub, hsqc(PEAKS))
+    asked = []
+    monkeypatch.setattr(peaks, "ask_not_kept", lambda *a: asked.append(a[3]))
+    assert peaks.save_dialog(w, hub, pl, suffix=".list") is None  # Cancel: not written
+    assert not (tmp_path / "s.list").exists()
+    assert asked[0][0] == "1 comment" and "volumes" in asked[0]
+    monkeypatch.setattr(peaks, "ask_not_kept", lambda *a: "without")
+    assert peaks.save_dialog(w, hub, pl, suffix=".list") == str(tmp_path / "s.list")
+    assert pl.path == str(tmp_path / "s.list") and "119N-H" in (tmp_path / "s.list").read_text()
+    # a list read from Sparky (a copy: s.list is the list above): saved to its file, nothing
+    # to ask
+    (tmp_path / "t.list").write_text((tmp_path / "s.list").read_text())
+    (sp,) = hub.open_peaklists([tmp_path / "t.list"])
+    sp.update(0, ppm_0=sp.ppm(0)[0] + 0.5)
+    hub.modified.add(id(sp))
+    monkeypatch.setattr(peaks, "ask_not_kept", lambda *a: pytest.fail("asked"))
+    main = MainWindow(hub)
+    qtbot.addWidget(main)
+    assert main._save_list(sp) and not hub.is_modified(sp)

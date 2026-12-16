@@ -229,3 +229,89 @@ def write_sparky(table: pd.DataFrame, path: str | Path, intensity: bool = False)
             line += f"{(row.intensity if pd.notna(row.intensity) else 0):>15.0f}"
         out.append(line)
     Path(path).write_text("\n".join(out) + "\n")
+
+
+def _sparky_order(pl: PeakList) -> list[int]:
+    """The list's dimensions in Sparky's order: as read for a list read from Sparky (``w1``,
+    ``w2``...), else reversed (the direct dimension last, as Sparky writes w1 = 15N, w2 = 1H
+    for an HSQC; lists from ``.xpk`` and those picked here have it first)."""
+    names = [d.name for d in pl.dims]
+    if names == [f"w{i + 1}" for i in range(pl.ndim)]:
+        return list(range(pl.ndim))
+    return list(reversed(range(pl.ndim)))
+
+
+def _sparky_atom(label: str) -> tuple[str, str] | None:
+    """(residue part, atom) of a label in Sparky's form (``G12``, ``N``; ``HN`` as ``H``), or
+    None when the label is not a residue and an atom."""
+    parts = pk.split_label(label)
+    if parts.resid is None or not parts.atom or not re.fullmatch(r"[A-Za-z][A-Za-z0-9']*",
+                                                                 parts.atom):  # fmt: skip
+        return None
+    atom = parts.atom.upper()
+    atom = "H" if atom in ("HN", "NH") else atom
+    return f"{parts.resname or ''}{parts.resid}{parts.state or ''}", atom
+
+
+def sparky_peaklist_assignment(labels: list[str]) -> str:
+    """The Sparky assignment of one peak from its labels in Sparky's dimension order: one atom
+    per dimension joined by ``-``, the residue left out where it repeats the one before
+    (``G12N-H``), ``?`` for a dimension without a residue-and-atom label."""
+    out, last = [], None
+    for lab in labels:
+        got = _sparky_atom(lab)
+        if got is None:
+            out.append("?")
+            continue
+        residue, atom = got
+        out.append(atom if residue == last else residue + atom)
+        last = residue
+    return "-".join(out)
+
+
+def sparky_not_kept(pl: PeakList) -> list[str]:
+    """What a Sparky list leaves out of ``pl``, as words ("3 comments"): Sparky lists hold an
+    assignment, the shifts and the height. Labels are written in Sparky's form (``11.HN`` as
+    ``11N-H`` for an HSQC); those that are not a residue and an atom are written as ``?``."""
+    d = pl.peaks
+    out = []
+
+    def count(n: int, what: str, plural: str | None = None) -> None:
+        if n:
+            out.append(f"{n} {what if n == 1 else plural or what + 's'}")
+
+    count(int(d["fixed"].sum()), "fixed peak")
+    count(int((d["comment"] != "").sum()), "comment")
+    bad = sum(1 for i in range(pl.ndim) for lab in d[f"label_{i}"]
+              if lab and _sparky_atom(lab) is None)  # fmt: skip
+    count(bad, "label not of a residue and atom (written as ?)",
+          "labels not of a residue and atom (written as ?)")  # fmt: skip
+    if any(d[f"{c}_{i}"].notna().any() for i in range(pl.ndim) for c in ("width", "bounds")):
+        out.append("linewidths and box sizes")
+    if (d["volume"].notna() & (d["volume"] != 0)).any():  # .xpk writes 0 for none
+        out.append("volumes")
+    numbers = d["peak"].dropna().astype(int).tolist()
+    if numbers != list(range(len(d))):
+        out.append("peak numbers (Sparky lists number peaks by line, from 0)")
+    return out
+
+
+def write_sparky_peaklist(pl: PeakList, path: str | Path) -> None:
+    """Write a peak list with all its dimensions as a Sparky ``.list``: the assignment
+    (`sparky_peaklist_assignment`), a shift per dimension in Sparky's order (`_sparky_order`)
+    and the height where the list has heights. `sparky_not_kept` says what is left out."""
+    order = _sparky_order(pl)
+    heights = pl.peaks["intensity"].notna().any()
+    head = f"{'Assignment':>17}" + "".join(f"{f'w{k + 1}':>11}" for k in range(pl.ndim))
+    if heights:
+        head += f"{'Data Height':>15}"
+    out = [head, ""]
+    for rec in pl.peaks.to_dict("records"):
+        assignment = sparky_peaklist_assignment([rec[f"label_{i}"] for i in order])
+        line = f"{assignment:>17}" + "".join(f"{rec[f'ppm_{i}']:>11.4f}" for i in order)
+        if heights:
+            h = rec["intensity"]
+            line += f"{(h if pd.notna(h) else 0):>15.6g}"
+        out.append(line)
+    Path(path).write_text("\n".join(out) + "\n")
+    log.info("%s: %d peaks written (Sparky)", path, len(pl.peaks))

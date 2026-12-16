@@ -267,6 +267,32 @@ class PeakEditor:
         self._say(f"{done} peaks deleted" if done else "no peaks selected")
         return done
 
+    def fix_selected(self) -> int:
+        """Fix the selected peaks (re-centring leaves them where they are), or free them when
+        all of them are fixed already; returns how many changed."""
+        done, freed = 0, False
+        for e, numbers in self._selected_entries():
+            pl = e.peaklist
+            rows = pl.rows(numbers)
+            fixed = pl.peaks["fixed"].to_numpy(bool)[rows]
+            on = not fixed.all()
+            freed = freed or not on
+            change = [int(n) for n, f in zip(pl.peaks["peak"].to_numpy()[rows], fixed,
+                                              strict=True) if f != on]  # fmt: skip
+
+            def apply(pl=pl, change=change, on=on):
+                for n in change:
+                    pl.update(n, fixed=on)
+
+            what = "fixed" if on else "freed"
+            self.hub.edit(pl, f"{what} peaks {_numbers(change)}", apply)
+            done += len(change)
+        if not done:
+            self._say("no peaks selected")
+        else:
+            self._say(f"{done} peaks " + ("freed" if freed else "fixed (re-centring leaves them)"))
+        return done
+
     def move_selected(self, dx: float, dy: float) -> int:
         """Move the selected peaks by (``dx``, ``dy``) ppm along the window's axes: widths kept,
         heights read from the spectrum at the new places (where they are drawn, for peaks
@@ -302,7 +328,7 @@ class PeakEditor:
             self._say("no peaks selected")
             return 0
         h_ax, _ = de.dataset.spectrum.hsqc_axes()
-        moved = left = 0
+        moved = left = kept = 0
         for e, numbers in sel:
             pl, (x_, y_, z_) = e.peaklist, e.dims
             if z_ is not None:
@@ -310,6 +336,14 @@ class PeakEditor:
                           logging.WARNING)  # fmt: skip
                 continue
             rows = pl.rows(numbers)
+            fixed = pl.peaks["fixed"].to_numpy(bool)[rows]
+            if fixed.any():  # fixed peaks stay where they are (docs/GUI.md, "Fixed peaks")
+                kept += int(fixed.sum())
+                log.info("%s peaks %s fixed: not re-centred", pl.name,
+                         _numbers(pl.peaks["peak"].to_numpy()[rows[fixed]]))  # fmt: skip
+                rows = rows[~fixed]
+            if not len(rows):
+                continue
             # where they are drawn (aliased into the spectrum, or as written); the folds are
             # put back on the new places
             pos, _ = self.w.drawn_positions(e)
@@ -333,8 +367,9 @@ class PeakEditor:
                 if note:
                     left += 1
                     log.info("%s peak %d not moved: %s", pl.name, int(ids[k]), note)
-        self._say(f"{moved} peaks re-centred" + (f"; {left} left in place (see the log)"
-                                                 if left else ""))  # fmt: skip
+        self._say(f"{moved} peaks re-centred"
+                  + (f"; {kept} fixed left in place" if kept else "")
+                  + (f"; {left} left in place (see the log)" if left else ""))  # fmt: skip
         return moved
 
     # ---------------------------------------------------------------- selecting
