@@ -1,9 +1,9 @@
-# NMRawr
-
+<h1>
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/tuttlelm/NMRawr/main/docs/images/nmrawr_wordmark_dark.png">
   <img src="https://raw.githubusercontent.com/tuttlelm/NMRawr/main/docs/images/nmrawr_wordmark.png" alt="NMRawr" width="320">
 </picture>
+</h1>
 
 Comparison of NMR peak lists — assigned chemical shift perturbations (CSP) and assignment-free
 chemical shift distances (CSD) — and, in later phases, automatic tracking of peaks through
