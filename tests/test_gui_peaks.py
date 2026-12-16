@@ -519,3 +519,20 @@ def test_alias_per_list_and_view_limits(qtbot, qt_env):
     assert w.centre_on(pl, 11)
     (y0, y1) = w.vb.viewRange()[1]
     assert y0 < seen + 0.2 < y1
+
+
+def test_peaks_tab_tick_columns(qtbot, qt_env):
+    from nmrtools.gui.spectra_window import Hub
+    from tests.test_gui_model import hsqc
+
+    hub = Hub()
+    w = _window(qtbot, hub, hsqc())
+    for name in ("a", "b"):
+        w.add_peaklist(hub.workspace.add_peaklist(_list(["1H", "15N"], [(8.0, 85.0)], name)))
+    tab = w.peaks_tab
+    tab.set_all("alias", True)
+    assert all(e.view.alias and e.item.folded.all() for e in w.peak_entries)
+    assert all(tab.grid.cellWidget(r, tab.col("alias")).box.isChecked() for r in range(2))
+    tab.set_all("shown", False)
+    assert not any(e.item.isVisible() for e in w.peak_entries)
+    assert not any(tab.grid.cellWidget(r, tab.col("shown")).box.isChecked() for r in range(2))

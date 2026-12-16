@@ -176,6 +176,8 @@ from nmrtools' own rules:
   row highlighted (owner, 16 Dec 2026). Later rows are drawn over earlier ones. Each spectrum
   keeps its colours when moved (the palette menu colours them again in the new order); one
   left alone after a removal is black and red.
+  Tick-box columns (Contours: shown, selected, +, -; Peaks tab: shown, alias) take Select all
+  and Select none on a right click on their header or a cell (owner, 16 Dec 2026).
 
 - **View limits** (owner, 16 Dec 2026): zooming out and panning stop at the spectral widths
   of the window's datasets (all of them together) and the peaks of the lists shown, where

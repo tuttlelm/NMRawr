@@ -1079,3 +1079,23 @@ def test_view_stops_at_the_spectral_widths(qtbot, hub):
         w.do("pan_up")
     (a0, a1), (b0, b1) = w.vb.viewRange()
     assert x0 - 1e-9 <= a0 < a1 <= x1 + 1e-9 and y0 - 1e-9 <= b0 < b1 <= y1 + 1e-9
+
+
+def test_tick_columns_select_all_and_none(qtbot, hub):
+    w = _window(qtbot, hub, hsqc(), hsqc(seed=1), hsqc(seed=2))
+    t = w.table
+    header = t.grid.horizontalHeader()
+    assert header.contextMenuPolicy() == QtCore.Qt.ContextMenuPolicy.CustomContextMenu
+    t.set_all("shown", False)
+    w.finish_contours()
+    assert not any(e.settings.shown for e in w.entries) and w.n_vertices == 0
+    assert not any(wd["shown"].isChecked() for wd in t._widgets)
+    t.set_all("shown", True)
+    t.set_all("-", False)
+    w.finish_contours()
+    assert all(e.settings.shown and not e.settings.negative for e in w.entries)
+    assert w.n_vertices > 0 and not any(wd["neg"].isChecked() for wd in t._widgets)
+    t.set_all("selected", False)
+    assert w.selected() == [] and not t.controls["count"].isEnabled()
+    t.set_all("selected", True)
+    assert w.selected() == w.entries

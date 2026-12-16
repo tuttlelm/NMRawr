@@ -198,6 +198,7 @@ class PeaksTab(QtWidgets.QWidget):
 
     COLUMNS = ("shown", "edit", "list", "peaks", "colour by", "groups", "mark", "size",
                "labels", "label size", "x", "y", "z", "planes ±", "alias")
+    TICKS = ("shown", "alias")  # tick-box columns that take Select all and Select none
 
     @classmethod
     def col(cls, name: str) -> int:
@@ -279,6 +280,9 @@ class PeaksTab(QtWidgets.QWidget):
         self.grid.verticalHeader().hide()
         self.grid.setSelectionBehavior(QtWidgets.QAbstractItemView.SelectionBehavior.SelectRows)
         self.grid.setSelectionMode(QtWidgets.QAbstractItemView.SelectionMode.SingleSelection)
+        tick_header(self.grid, self.COLUMNS, self.TICKS, self.set_all)
+        self.grid.setContextMenuPolicy(QtCore.Qt.ContextMenuPolicy.CustomContextMenu)
+        self.grid.customContextMenuRequested.connect(self._cell_menu)
         lay.addWidget(self.grid)
         self.note = QtWidgets.QLabel()
         lay.addWidget(self.note)
@@ -574,6 +578,22 @@ class PeaksTab(QtWidgets.QWidget):
         setattr(e.view, name, value)
         self.window_.update_peaks([e])
 
+    def set_all(self, name: str, on: bool) -> None:
+        """Tick (or untick) the column ``name`` (`TICKS`) for every list."""
+        for e in self.window_.peak_entries:
+            setattr(e.view, name, on)
+        self.window_.update_peaks()
+        self.rebuild()
+
+    def _cell_menu(self, pos: QtCore.QPoint) -> None:
+        col = self.grid.columnAt(pos.x())
+        if self.grid.rowAt(pos.y()) < 0 or not 0 <= col < len(self.COLUMNS) \
+                or self.COLUMNS[col] not in self.TICKS:  # fmt: skip
+            return
+        menu = QtWidgets.QMenu(self)
+        tick_actions(menu, self.COLUMNS[col], self.set_all, prefix=True)
+        menu.exec(self.grid.viewport().mapToGlobal(pos))
+
     def _pick_color(self, e: PeakEntry, group: str) -> None:
         c = QtWidgets.QColorDialog.getColor(QtGui.QColor(e.view.group_color(group)), self,
                                             f"{e.peaklist.name}: {group}")  # fmt: skip
@@ -681,6 +701,35 @@ def check_cell(box: QtWidgets.QCheckBox) -> QtWidgets.QWidget:
     lay.addWidget(box, 0, QtCore.Qt.AlignmentFlag.AlignCenter)
     holder.box = box
     return holder
+
+
+def tick_actions(menu: QtWidgets.QMenu, column: str, set_all, prefix: bool = False) -> None:
+    """Add "Select all" and "Select none" for the tick-box column ``column`` to ``menu``
+    (``set_all(column, on)``); with ``prefix``, named after the column."""
+    lead = f"{column}: " if prefix else ""
+    menu.addAction(f"{lead}Select all", lambda: set_all(column, True))
+    menu.addAction(f"{lead}Select none", lambda: set_all(column, False))
+
+
+def tick_header(grid: QtWidgets.QTableWidget, columns, ticks, set_all) -> None:
+    """A right click on the header of a tick-box column of ``grid`` (``ticks``, by name in
+    ``columns``): Select all, Select none."""
+    header = grid.horizontalHeader()
+    header.setContextMenuPolicy(QtCore.Qt.ContextMenuPolicy.CustomContextMenu)
+
+    def menu_at(pos: QtCore.QPoint) -> None:
+        col = header.logicalIndexAt(pos)
+        if not 0 <= col < len(columns) or columns[col] not in ticks:
+            return
+        menu = QtWidgets.QMenu(grid)
+        tick_actions(menu, columns[col], set_all)
+        menu.exec(header.mapToGlobal(pos))
+
+    header.customContextMenuRequested.connect(menu_at)
+    for name in ticks:
+        item = grid.horizontalHeaderItem(columns.index(name))
+        tip = item.toolTip()
+        item.setToolTip((tip + "\n" if tip else "") + "Right click: select all or none")
 
 
 PEAKLIST_FILTER = ("Peak lists (*.xpk *.list *.str *.nef);;NMRViewJ (*.xpk);;Sparky (*.list);;"

@@ -61,6 +61,8 @@ from nmrtools.gui.peaks import (
     PeakTableWindow,
     check_cell,
     peak_text,
+    tick_actions,
+    tick_header,
 )
 from nmrtools.gui.peakview import (
     LIST_COLORS,
@@ -2019,6 +2021,8 @@ class ContourTable(QtWidgets.QWidget):
 
     COLUMNS = ("shown", "selected", "dataset", "+", "+ colour", "-", "- colour", "level",
                "lines", "climb", "width")  # fmt: skip
+    TICKS = ("shown", "selected", "+", "-")  # tick-box columns: Select all, Select none
+    _TICK_ATTRS = {"shown": "shown", "selected": "selected", "+": "positive", "-": "negative"}
 
     @classmethod
     def col(cls, name: str) -> int:
@@ -2048,6 +2052,7 @@ class ContourTable(QtWidgets.QWidget):
         self.grid.setSelectionMode(QtWidgets.QAbstractItemView.SelectionMode.SingleSelection)
         self.grid.setContextMenuPolicy(QtCore.Qt.ContextMenuPolicy.CustomContextMenu)
         self.grid.customContextMenuRequested.connect(self._row_menu)
+        tick_header(self.grid, self.COLUMNS, self.TICKS, self.set_all)
         # the row highlighted (the one last clicked or edited): moved or removed
         self.row_actions = (
             ("Up", lambda: self.move_current(-1),
@@ -2152,7 +2157,23 @@ class ContourTable(QtWidgets.QWidget):
         menu = QtWidgets.QMenu(self)
         for text, slot, tip in self.row_actions:
             menu.addAction(text, slot).setToolTip(tip)
+        col = self.grid.columnAt(pos.x())
+        if 0 <= col < len(self.COLUMNS) and self.COLUMNS[col] in self.TICKS:
+            menu.addSeparator()
+            tick_actions(menu, self.COLUMNS[col], self.set_all, prefix=True)
         menu.exec(self.grid.viewport().mapToGlobal(pos))
+
+    def set_all(self, name: str, on: bool) -> None:
+        """Tick (or untick) the column ``name`` (`TICKS`) for every dataset."""
+        w = self.window_
+        for e in w.entries:
+            setattr(e.settings, self._TICK_ATTRS[name], on)
+        if name == "selected":
+            w._update_plane_controls()
+        else:
+            w.cause = "levels"
+            w.redraw_contours()
+        self.refresh()
 
     def palette_preview(self, name: str) -> list[str]:
         """The colours palette ``name`` gives this window's spectra (the whole palette for
