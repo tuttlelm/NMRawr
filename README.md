@@ -4,9 +4,13 @@ Comparison of NMR peak lists — assigned chemical shift perturbations (CSP) and
 chemical shift distances (CSD) — and, in later phases, automatic tracking of peaks through
 titration and temperature series of 2D spectra, with a GUI.
 
-Early development. Phase 0 (the analysis library ported from the CSD notebooks) is in progress;
-the plan and decisions are in [docs/PLAN.md](docs/PLAN.md). The earlier scripts and notebooks
-are kept unchanged in [old_scripts/](old_scripts/).
+Early development: phase 0 (the analysis library ported from the CSD notebooks) is done and
+phase 1 (spectra and peak picking) is in progress; the plan and decisions are in
+[docs/PLAN.md](https://github.com/tuttlelm/NMRawr/blob/main/docs/PLAN.md). The earlier scripts
+and notebooks are kept unchanged in
+[old_scripts/](https://github.com/tuttlelm/NMRawr/tree/main/old_scripts). The development
+versions on PyPI are snapshots, not releases; install from the
+[repository](https://github.com/tuttlelm/NMRawr) for now.
 
 ## Install (development)
 
@@ -46,7 +50,8 @@ Peaks are picked into the list ticked "edit" (or a new one): P picks the peak at
 Pick view and Pick box every peak above a threshold; A adds one at the black crosshair. In
 selection mode (M) a click, a box or Ctrl selects peaks, Shift + drag moves them, R re-centres
 them, Del deletes them; labels and comments are edited in the table; Ctrl+Z undoes. Save...
-writes `.xpk` (a new file by default), keeping unchanged fields as read.
+writes NEF (NMRawr's own list format, everything kept), `.xpk` or Sparky `.list` (a new file by
+default), and asks first when `.xpk` or `.list` cannot keep something.
 
 ## Example
 
