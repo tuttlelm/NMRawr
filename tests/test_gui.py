@@ -189,7 +189,8 @@ def test_crosshairs_by_mouse_shared_by_nucleus(qtbot, hub):
     assert ch.get("red", "1H") == pytest.approx(7.5, abs=0.02)
     text = w2.readout.text()
     assert text.startswith("8.4") or text.startswith("8.5")
-    assert "  7.5" in text and "Hz" in text
+    assert float(w2.readout.fields["red", "x"].text()) == pytest.approx(7.5, abs=0.02)
+    assert "Hz" in text
     assert w2.readout.ratio.text() and w2.readout.intensity["red"].text()
     # expand to the box between them
     qtbot.keyClick(w2.plot, Qt.Key.Key_E)
@@ -1005,3 +1006,50 @@ def test_save_window_and_add_session(qtbot, hub, tmp_path, monkeypatch):
     for w in opened:
         qtbot.addWidget(w)
     assert main.session_path == saved and not main.session_unsaved
+
+
+def test_datasets_moved_and_removed_in_the_contours_table(qtbot, hub):
+    w = _window(qtbot, hub, hsqc(), hsqc(seed=1), hsqc(seed=2))
+    a, b, c = w.entries
+    colours = {id(e): e.settings.pos_color for e in w.entries}
+    t = w.table
+    # the highlighted row moves; colours stay with the spectra; later rows drawn over
+    t.grid.selectRow(0)
+    t.move_current(1)
+    assert w.entries == [b, a, c] and t.grid.currentRow() == 1
+    assert all(e.settings.pos_color == colours[id(e)] for e in w.entries)
+    assert [e.items[1].zValue() for e in w.entries] == [0, 1, 2]
+    assert [t.grid.item(r, t.col("dataset")).text() for r in range(3)] == [
+        e.dataset.name for e in w.entries]
+    assert w.windowTitle().endswith(", ".join(e.dataset.name for e in w.entries))
+    t.move_current(5)  # no further than the last row
+    assert w.entries == [b, c, a]
+    t.grid.selectRow(0)
+    t.move_current(-1)
+    assert w.entries == [b, c, a]
+    # removed: out of the window and the plot, still open; one left is black and red
+    items = list(a.items.values())
+    t.grid.selectRow(2)
+    t.remove_current()
+    assert w.entries == [b, c] and all(i.scene() is None for i in items)
+    assert a.dataset in hub.workspace.datasets and t.grid.rowCount() == 2
+    assert t.grid.currentRow() == 1
+    t.remove_current()
+    assert w.entries == [b] and b.settings.pos_color == "#000000"
+    w.finish_contours()
+    assert w.n_vertices > 0
+
+
+def test_main_window_sections_have_their_buttons(qtbot, hub):
+    main = MainWindow(hub)
+    qtbot.addWidget(main)
+    boxes = {g.title(): [b.text() for b in g.findChildren(QtWidgets.QPushButton)]
+             for g in main.findChildren(QtWidgets.QGroupBox)}  # fmt: skip
+    assert boxes["Spectra windows"] == ["Show", "Rename...", "Save as session...", "Close"]
+    assert "Reload" in boxes["Peak lists"] and "New window" in boxes["Datasets"]
+    for view in (main.datasets, main.peaklists, main.windows):
+        assert view.contextMenuPolicy() == QtCore.Qt.ContextMenuPolicy.CustomContextMenu
+    _window(qtbot, hub, hsqc())
+    main.windows.setCurrentRow(0)
+    main.close_window()
+    assert hub.windows == []

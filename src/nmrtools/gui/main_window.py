@@ -133,19 +133,9 @@ class MainWindow(QtWidgets.QMainWindow):
         self.datasets.setRootIsDecorated(False)
         self.datasets.itemDoubleClicked.connect(lambda *_: self.new_window())
 
-        buttons = QtWidgets.QHBoxLayout()
-        for text, slot in (("Open...", self.open_dialog), ("New window", self.new_window),
-                           ("Add to window", self.add_to_window)):  # fmt: skip
-            b = QtWidgets.QPushButton(text)
-            b.clicked.connect(slot)
-            buttons.addWidget(b)
-        buttons.addStretch(1)
         self.windows = QtWidgets.QListWidget()
         self.windows.itemDoubleClicked.connect(self._raise_window)
-        self.windows.setToolTip("Double-click: bring the window to the front; F2 or right "
-                                "click: rename it")  # fmt: skip
-        self.windows.setContextMenuPolicy(QtCore.Qt.ContextMenuPolicy.CustomContextMenu)
-        self.windows.customContextMenuRequested.connect(self._window_menu)
+        self.windows.setToolTip("Double-click: bring the window to the front; F2: rename it")
         rename = QtGui.QAction("Rename...", self.windows)
         rename.setShortcut(QtGui.QKeySequence(QtCore.Qt.Key.Key_F2))
         rename.setShortcutContext(QtCore.Qt.ShortcutContext.WidgetShortcut)
@@ -160,26 +150,54 @@ class MainWindow(QtWidgets.QMainWindow):
         self.peaklists.setRootIsDecorated(False)
         self.peaklists.setToolTip("Double-click: the list's peak table")
         self.peaklists.itemDoubleClicked.connect(lambda *_: self.show_tables())
-        list_buttons = QtWidgets.QHBoxLayout()
-        for text, slot in (("Open...", self.open_peaklists_dialog),
-                           ("Add to window", self.add_lists_to_window),
-                           ("Table", self.show_tables), ("Save...", self.save_peaklists),
-                           ("Reload", self.reload_peaklists), ("Close", self.close_peaklists)):
-            b = QtWidgets.QPushButton(text)
-            b.clicked.connect(slot)
-            list_buttons.addWidget(b)
-        list_buttons.addStretch(1)
 
+        # each section: its list, and the buttons for it inside its frame, the same actions
+        # on a right click in the list
+        sections = (
+            ("Datasets", self.datasets, 3, (
+                ("Open...", self.open_dialog, "Read spectra"),
+                ("New window", self.new_window, "A Spectra window with the datasets selected"),
+                ("Add to window", self.add_to_window,
+                 "Add the datasets selected to a Spectra window"),
+            )),
+            ("Peak lists", self.peaklists, 2, (
+                ("Open...", self.open_peaklists_dialog, "Read peak lists"),
+                ("Add to window", self.add_lists_to_window,
+                 "Show the lists selected in a Spectra window"),
+                ("Table", self.show_tables, "The peak table of each list selected"),
+                ("Save...", self.save_peaklists, "Save each list selected as .xpk"),
+                ("Reload", self.reload_peaklists,
+                 "Read the files of the lists selected again"),
+                ("Close", self.close_peaklists, "Close the lists selected"),
+            )),
+            ("Spectra windows", self.windows, 1, (
+                ("Show", self.show_window, "Bring the window selected to the front"),
+                ("Rename...", lambda: self.rename_window(), "Rename the window selected (F2)"),
+                ("Save as session...", lambda: self.save_window(),
+                 "Save the window selected on its own as a session"),
+                ("Close", self.close_window, "Close the window selected"),
+            )),
+        )  # fmt: skip
         left = QtWidgets.QWidget()
         lay = QtWidgets.QVBoxLayout(left)
-        lay.addWidget(QtWidgets.QLabel("Datasets"))
-        lay.addWidget(self.datasets, 3)
-        lay.addLayout(buttons)
-        lay.addWidget(QtWidgets.QLabel("Peak lists"))
-        lay.addWidget(self.peaklists, 2)
-        lay.addLayout(list_buttons)
-        lay.addWidget(QtWidgets.QLabel("Spectra windows"))
-        lay.addWidget(self.windows, 1)
+        lay.setContentsMargins(4, 4, 4, 4)
+        for title, view, stretch, actions in sections:
+            box = QtWidgets.QGroupBox(title)
+            inner = QtWidgets.QVBoxLayout(box)
+            inner.setContentsMargins(6, 6, 6, 6)
+            inner.addWidget(view, 1)
+            row = QtWidgets.QHBoxLayout()
+            for text, slot, tip in actions:
+                b = QtWidgets.QPushButton(text)
+                b.setToolTip(tip)
+                b.clicked.connect(slot)
+                row.addWidget(b)
+            row.addStretch(1)
+            inner.addLayout(row)
+            lay.addWidget(box, stretch)
+            view.setContextMenuPolicy(QtCore.Qt.ContextMenuPolicy.CustomContextMenu)
+            view.customContextMenuRequested.connect(
+                lambda pos, v=view, a=actions: self._section_menu(v, a, pos))  # fmt: skip
         split = QtWidgets.QSplitter(QtCore.Qt.Orientation.Vertical)
         split.addWidget(left)
         split.addWidget(self.log_pane)
@@ -724,15 +742,34 @@ class MainWindow(QtWidgets.QMainWindow):
         if 0 <= row < self.windows.count():
             self.windows.setCurrentRow(row)
 
-    def _window_menu(self, pos: QtCore.QPoint) -> None:
-        item = self.windows.itemAt(pos)
-        if item is None:
-            return
-        w = self.hub.windows[self.windows.row(item)]
+    def _section_menu(self, view, actions, pos: QtCore.QPoint) -> None:
+        """A right click in a section's list: the item under it chosen (alone, unless it is
+        selected already), and the section's buttons as a menu."""
+        item = view.itemAt(pos)
+        if item is not None and not item.isSelected():
+            view.clearSelection()
+            item.setSelected(True)
+        if item is not None:
+            view.setCurrentItem(item)
         menu = QtWidgets.QMenu(self)
-        menu.addAction("Rename...", lambda: self.rename_window(w))
-        menu.addAction("Save as session...", lambda: self.save_window(w))
-        menu.exec(self.windows.mapToGlobal(pos))
+        for text, slot, tip in actions:
+            act = menu.addAction(text, slot)
+            act.setToolTip(tip)
+        menu.exec(view.viewport().mapToGlobal(pos))
+
+    def show_window(self) -> None:
+        """Bring the Spectra window selected in the list to the front."""
+        w = self._chosen_window()
+        if w is not None:
+            w.show()
+            w.raise_()
+            w.activateWindow()
+
+    def close_window(self) -> None:
+        """Close the Spectra window selected in the list."""
+        w = self._chosen_window()
+        if w is not None:
+            w.close()
 
     def _chosen_window(self) -> SpectraWindow | None:
         """The Spectra window selected in the list, or the only one open (else says so)."""
@@ -756,10 +793,8 @@ class MainWindow(QtWidgets.QMainWindow):
             window.rename(name)
 
     def _raise_window(self, item) -> None:
-        w = self.hub.windows[self.windows.row(item)]
-        w.show()
-        w.raise_()
-        w.activateWindow()
+        self.windows.setCurrentItem(item)
+        self.show_window()
 
     def show_keys(self) -> None:
         text = "\n".join(f"{keys:28s} {what}" for keys, what in describe(self.hub.keymap))

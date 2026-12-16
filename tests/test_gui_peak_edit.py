@@ -75,7 +75,7 @@ def test_pick_region_into_a_new_list_then_skip_repeats(qtbot, hub):
     assert e.peaklist is pl and e.dims == (0, 1, None)
     np.testing.assert_allclose(sorted(pl.ppm(0)), [7.0, 8.0], atol=0.01)
     assert np.all(pl.width(0) > 0) and np.all(pl.width(1) > 0)
-    assert w.peaks_tab.grid.cellWidget(0, w.peaks_tab.col("edit")).isChecked()
+    assert w.peaks_tab.grid.cellWidget(0, w.peaks_tab.col("edit")).box.isChecked()
     # again: nothing new (each maximum is within a linewidth of a peak of the list)
     assert ed.pick_region() == 0
     assert "2 skipped" in w.statusBar().currentMessage()

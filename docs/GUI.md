@@ -114,6 +114,11 @@ from nmrtools' own rules:
     two small plots, shift against progress and height against progress (a wrong link usually
     shows as a kink);
   - all tracks as a sortable table (curvature, departure from progress, shift).
+
+  Built so far (owner, 16 Dec 2026: the windows' actions were on a right click only, and the
+  buttons under the peak lists did not read as theirs): Datasets, Peak lists and Spectra
+  windows, each in a frame with its list and its buttons; a right click in a list gives the
+  same actions. Spectra windows: Show, Rename... (F2), Save as session..., Close.
 - **Spectra windows** (owner: any number, separate): each is a top-level window with its
   own datasets, contour settings per dataset, colours and zoom. A dataset can be in several
   windows with different views. A window can also hold a grid of panels (in the owner's
@@ -128,8 +133,8 @@ from nmrtools' own rules:
     and their levels shared by default, and how the grid is laid out (rows and columns).
   - **Name** (owner, 15 Dec 2026; built): "Spectra" windows, even with one dataset; the
     title is "Spectra N: " and the window's dataset names. A window can be renamed (for
-    organisation), in the "name" field of its view tab or from the main window's list (F2,
-    right click, or Window menu); the name replaces "Spectra N", and clearing it goes back.
+    organisation), in the "name" field of its view tab or from the main window's list
+    (Rename..., F2, right click, or Window menu); the name replaces "Spectra N", and clearing it goes back.
     Sessions keep the name; "Spectrum N" in sessions saved before reads as "Spectra N".
   - **Icons** (owner, 15 Dec 2026; built in `gui/icons.py`), drawn in code so they need no
     files. A Spectra window's icon is a white tile with one contoured peak per spectrum,
@@ -166,6 +171,11 @@ from nmrtools' own rules:
   Temperature (blue cold to red hot, neighbours contrasting; spread along) and Titration (the
   owner's: black, red, green, blue, orange-yellow, cyan, then purple, magenta and more,
   in order); single colours can still be set per dataset.
+  Rows can be moved (Up, Down) and a dataset taken out of the window (Remove; it stays open
+  for other windows), with the buttons left of the table or a right click on a row, for the
+  row highlighted (owner, 16 Dec 2026). Later rows are drawn over earlier ones. Each spectrum
+  keeps its colours when moved (the palette menu colours them again in the new order); one
+  left alone after a removal is black and red.
 
 ### Axes across windows (owner)
 
@@ -391,7 +401,7 @@ a session. Module `nmrtools.gui.session` (no Qt).
   edits included); the crosshairs stay where they are; a window number in use takes the next,
   a name in use gets " (2)". The session open stays the one saved to, now with unsaved
   changes. With no windows open it is Open session.
-- **Save window as session** (Window menu, or right click in the main window's list): one
+- **Save window as session** (Window menu, or the main window's Spectra windows section): one
   window saved on its own, as a session of that window (its datasets, peak lists, contours,
   view). Opened, it is a session of its own; added, it joins the windows open. The session
   open is not changed.

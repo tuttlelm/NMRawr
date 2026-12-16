@@ -320,8 +320,9 @@ class PeaksTab(QtWidgets.QWidget):
         """Tick the list edited (its row's box), untick the others."""
         target = self.window_.editor.target
         for row, e in enumerate(self.window_.peak_entries):
-            box = self.grid.cellWidget(row, self.col("edit"))
-            if box is not None:
+            cell = self.grid.cellWidget(row, self.col("edit"))
+            if cell is not None:
+                box = cell.box
                 box.blockSignals(True)
                 box.setChecked(e.peaklist is target)
                 box.blockSignals(False)
@@ -368,13 +369,13 @@ class PeaksTab(QtWidgets.QWidget):
             box = QtWidgets.QCheckBox()
             box.setChecked(v.shown)
             box.toggled.connect(lambda on, e=e: self._set(e, "shown", on))
-            self.grid.setCellWidget(row, self.col("shown"), box)
+            self.grid.setCellWidget(row, self.col("shown"), check_cell(box))
             target = QtWidgets.QCheckBox()
             target.setChecked(pl is w.editor.target)
             target.setToolTip("the list edited: picked and added peaks go here (one per window; "
                               "none: a new list for the dataset picked)")  # fmt: skip
             target.toggled.connect(lambda on, e=e: self._set_target(e, on))
-            self.grid.setCellWidget(row, self.col("edit"), target)
+            self.grid.setCellWidget(row, self.col("edit"), check_cell(target))
             name = pl.name + (" *" if w.hub.is_modified(pl) else "")
             item = QtWidgets.QTableWidgetItem(name)
             item.setFlags(item.flags() & ~QtCore.Qt.ItemFlag.ItemIsEditable)
@@ -651,6 +652,17 @@ def ask_changed_on_disk(parent: QtWidgets.QWidget, pl: PeakList, path) -> str | 
     box.setDefaultButton(save_as)
     box.exec()
     return {id(save_as): "save as", id(over): "overwrite"}.get(id(box.clickedButton()))
+
+
+def check_cell(box: QtWidgets.QCheckBox) -> QtWidgets.QWidget:
+    """``box`` centred in a table cell: a holder to set as the cell widget, with the box as
+    ``holder.box``."""
+    holder = QtWidgets.QWidget()
+    lay = QtWidgets.QHBoxLayout(holder)
+    lay.setContentsMargins(0, 0, 0, 0)
+    lay.addWidget(box, 0, QtCore.Qt.AlignmentFlag.AlignCenter)
+    holder.box = box
+    return holder
 
 
 PEAKLIST_FILTER = ("Peak lists (*.xpk *.list *.str *.nef);;NMRViewJ (*.xpk);;Sparky (*.list);;"

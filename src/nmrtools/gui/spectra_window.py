@@ -54,7 +54,14 @@ from nmrtools.gui.model import (
     power_of_ten,
 )
 from nmrtools.gui.peak_edit import PeakEditor
-from nmrtools.gui.peaks import PeakEntry, PeakItem, PeaksTab, PeakTableWindow, peak_text
+from nmrtools.gui.peaks import (
+    PeakEntry,
+    PeakItem,
+    PeaksTab,
+    PeakTableWindow,
+    check_cell,
+    peak_text,
+)
 from nmrtools.gui.peakview import (
     LIST_COLORS,
     PeakListView,
@@ -1039,6 +1046,43 @@ class SpectraWindow(QtWidgets.QMainWindow):
         self.peaks_tab.rebuild()
         return entry
 
+    def _datasets_changed(self) -> None:
+        """Everything that follows the window's datasets and their order."""
+        self._update_axes()
+        self.redraw_contours()  # the drawing order: later rows over earlier ones
+        self.table.rebuild()
+        self.view_tab.rebuild()
+        self._update_plane_controls()
+        self.update_crosshairs()
+        self._update_title()
+        self.update_peaks()
+        self.peaks_tab.rebuild()
+
+    def move_dataset(self, e: Entry, step: int) -> None:
+        """Move ``e`` ``step`` rows down (negative: up) in the window's list. Later rows are
+        drawn over earlier ones; each spectrum keeps its colours (the palette menu colours
+        them again in the new order)."""
+        i = self.entries.index(e)
+        j = max(0, min(len(self.entries) - 1, i + step))
+        if i == j:
+            return
+        self.entries.insert(j, self.entries.pop(i))
+        log.info("%s: %s moved to row %d", self.title, e.dataset.name, j + 1)
+        self._datasets_changed()
+
+    def remove_dataset(self, e: Entry) -> None:
+        """Take ``e``'s dataset out of the window (it stays open, for other windows). The
+        others keep their colours; one left alone is black and red."""
+        self._queue = [t for t in self._queue if t[0] is not e]
+        for item in e.items.values():
+            self.vb.removeItem(item)
+        self.entries.remove(e)
+        self._ready = {k: v for k, v in self._ready.items() if k[0] != id(e)}
+        if len(self.entries) == 1:
+            self._recolor()
+        log.info("%s: %s removed", self.title, e.dataset.name)
+        self._datasets_changed()
+
     def _not_shown(self, e: Entry) -> None:
         a = self.axes
         wanted = " x ".join(n for n in (a.x, a.y, a.z) if n)
@@ -1944,8 +1988,29 @@ class ContourTable(QtWidgets.QWidget):
             if name in tips:
                 self.grid.horizontalHeaderItem(col).setToolTip(tips[name])
         self.grid.verticalHeader().hide()
+        self.grid.setSelectionBehavior(QtWidgets.QAbstractItemView.SelectionBehavior.SelectRows)
+        self.grid.setSelectionMode(QtWidgets.QAbstractItemView.SelectionMode.SingleSelection)
+        self.grid.setContextMenuPolicy(QtCore.Qt.ContextMenuPolicy.CustomContextMenu)
+        self.grid.customContextMenuRequested.connect(self._row_menu)
+        # the row highlighted (the one last clicked or edited): moved or removed
+        self.row_actions = (
+            ("Up", lambda: self.move_current(-1),
+             "Move the highlighted dataset up a row (later rows are drawn over earlier ones; "
+             "colours stay with the spectra)"),
+            ("Down", lambda: self.move_current(1),
+             "Move the highlighted dataset down a row (drawn over the rows above it)"),
+            ("Remove", self.remove_current,
+             "Take the highlighted dataset out of this window (it stays open)"),
+        )  # fmt: skip
+        row_buttons = self._row_buttons = QtWidgets.QVBoxLayout()
+        for text, slot, tip in self.row_actions:
+            b = QtWidgets.QPushButton(text)
+            b.clicked.connect(slot)
+            b.setToolTip(tip)
+            b.setFocusPolicy(QtCore.Qt.FocusPolicy.NoFocus)
+            row_buttons.addWidget(b)
+        row_buttons.addStretch(1)
         buttons = QtWidgets.QHBoxLayout()
-        buttons.addWidget(QtWidgets.QLabel("selected:"))
         for text, slot, tip in (
             ("Automatic level", self._automatic,
              f"Each selected dataset's level to {AUTO_LEVEL:g} x its own noise"),
@@ -1978,7 +2043,6 @@ class ContourTable(QtWidgets.QWidget):
         buttons.addWidget(self.palette)
         # lines, climb and width for all the selected datasets at once
         controls = QtWidgets.QHBoxLayout()
-        controls.addWidget(QtWidgets.QLabel("selected:"))
         self.controls = {"count": _lines_box(), "climb": _climb_box(), "width": _width_box()}
         for (name, box), label in zip(self.controls.items(), ("lines", "climb", "width"),
                                       strict=True):  # fmt: skip
@@ -1987,12 +2051,52 @@ class ContourTable(QtWidgets.QWidget):
             controls.addWidget(QtWidgets.QLabel(label))
             controls.addWidget(box)
         controls.addStretch(1)
-        lay = QtWidgets.QVBoxLayout(self)
+        # the row buttons left of the table, and under them one "selected:" for the line of
+        # buttons and the line of controls, which start at the table's left edge
+        lay = QtWidgets.QGridLayout(self)
         lay.setContentsMargins(4, 4, 4, 4)
-        lay.addWidget(self.grid)
-        lay.addLayout(buttons)
-        lay.addLayout(controls)
+        lay.addLayout(row_buttons, 0, 0)
+        lay.addWidget(self.grid, 0, 1)
+        right = QtCore.Qt.AlignmentFlag.AlignRight | QtCore.Qt.AlignmentFlag.AlignVCenter
+        lay.addWidget(QtWidgets.QLabel("selected:"), 1, 0, 2, 1, right)
+        lay.addLayout(buttons, 1, 1)
+        lay.addLayout(controls, 2, 1)
+        lay.setColumnStretch(1, 1)
+        lay.setRowStretch(0, 1)
         self._widgets: list[dict[str, QtWidgets.QWidget]] = []
+
+    def current_entry(self) -> Entry | None:
+        """The dataset of the highlighted row (else says so)."""
+        row = self.grid.currentRow()
+        entries = self.window_.entries
+        if 0 <= row < len(entries):
+            return entries[row]
+        self.window_.statusBar().showMessage("click a dataset's row first", 3000)
+        return None
+
+    def move_current(self, step: int) -> None:
+        e = self.current_entry()
+        if e is not None:
+            self.window_.move_dataset(e, step)
+            self.grid.selectRow(self.window_.entries.index(e))
+
+    def remove_current(self) -> None:
+        e = self.current_entry()
+        if e is not None:
+            row = self.window_.entries.index(e)
+            self.window_.remove_dataset(e)
+            if self.window_.entries:
+                self.grid.selectRow(min(row, len(self.window_.entries) - 1))
+
+    def _row_menu(self, pos: QtCore.QPoint) -> None:
+        row = self.grid.rowAt(pos.y())
+        if row < 0:
+            return
+        self.grid.selectRow(row)
+        menu = QtWidgets.QMenu(self)
+        for text, slot, tip in self.row_actions:
+            menu.addAction(text, slot).setToolTip(tip)
+        menu.exec(self.grid.viewport().mapToGlobal(pos))
 
     def palette_preview(self, name: str) -> list[str]:
         """The colours palette ``name`` gives this window's spectra (the whole palette for
@@ -2059,7 +2163,7 @@ class ContourTable(QtWidgets.QWidget):
                               ("neg", "-")):  # fmt: skip
                 cb = QtWidgets.QCheckBox()
                 cb.toggled.connect(lambda v, e=e, n=name: self._set(e, n, v))
-                self.grid.setCellWidget(row, self.col(col), cb)
+                self.grid.setCellWidget(row, self.col(col), check_cell(cb))
                 w[name] = cb
             self.grid.setItem(row, self.col("dataset"), QtWidgets.QTableWidgetItem(e.dataset.name))
             for name, col in (("pos_color", "+ colour"), ("neg_color", "- colour")):
@@ -2083,6 +2187,9 @@ class ContourTable(QtWidgets.QWidget):
             self._widgets.append(w)
         self.refresh()
         self.grid.resizeColumnsToContents()
+        # the row buttons start level with the first row, under the column headers
+        top = self.grid.horizontalHeader().sizeHint().height() + self.grid.frameWidth()
+        self._row_buttons.setContentsMargins(0, top, 0, 0)
 
     def refresh(self) -> None:
         """Show the current settings (after keys or buttons changed them)."""
@@ -2192,7 +2299,7 @@ class ViewTab(QtWidgets.QWidget):
                                "showing its nucleus; unticked, this window keeps its own (one "
                                "axis per nucleus is linked)")  # fmt: skip
                 box.toggled.connect(lambda on, n=name: self.window_.set_linked(n, on))
-                grid.addWidget(box, row, 5)
+                grid.addWidget(box, row, 5, QtCore.Qt.AlignmentFlag.AlignCenter)
                 self.linked[name] = box
         self.planes_label = QtWidgets.QLabel()
         grid.addWidget(self.planes_label, 4, 1, 1, 4)
