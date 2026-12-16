@@ -83,7 +83,7 @@ own neighbouring points. A straight line through the whole series is not assumed
 
 Positions are kept in each track's own frame: true shifts where the seed's fold is known.
 Peaks are compared at the image the prediction's fold gives, or across the window edge at an
-extra cost (`nmrtools.folding`). So a peak that moves across the window edge is followed, and
+extra cost (`nmrawr.folding`). So a peak that moves across the window edge is followed, and
 the spectra of a series may have different spectral widths. Linking a picked peak to a track
 whose fold is known sets the peak's fold. See "Folding and spectral widths" under "Status".
 
@@ -341,7 +341,7 @@ the binding fit in phase 4).
 6. Synthetic series: crossing tracks, a track crossing the window edge (folding), a peak that
    vanishes and returns.
 
-## Status (first implementation, `nmrtools.tracking`)
+## Status (first implementation, `nmrawr.tracking`)
 
 Built: seeds (assigned list or picked peaks of the reference), shared progress, local
 prediction, per-point optimal assignment with gaps and shared peaks, re-picking near
@@ -699,7 +699,7 @@ combined with the track's prediction at its point (inverse-variance), standing i
 interpolation where the track is not linked, and counted in path comparisons (swap tests,
 offshoots), so it never fixes a link. `anchors_from_template` also takes a residue `mapping` (a template
 numbered differently) and `sites` where the constructs differ (mutations, ends, junctions;
-`nmrtools.sites`): anchors within 4 residues get 4 times the spread. On cnAD a site at 100.5
+`nmrawr.sites`): anchors within 4 residues get 4 times the spread. On cnAD a site at 100.5
 (nAD's end) loosens 4 anchors and changes the end-point score within noise (79% against 81%,
 no confident errors either way).
 

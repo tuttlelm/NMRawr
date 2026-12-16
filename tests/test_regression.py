@@ -1,16 +1,16 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""nmrtools against the notebook code (tests/reference/csd_analysis_ref.py) on real peak lists.
+"""nmrawr against the notebook code (tests/reference/csd_analysis_ref.py) on real peak lists.
 
 The peak lists are research data and are not in the repository. They are read from
-``$NMRTOOLS_TESTDATA`` (default ``/data/tuttle/nmrdata``); the tests are skipped when a dataset
+``$NMRAWR_TESTDATA`` (default ``/data/tuttle/nmrdata``); the tests are skipped when a dataset
 is not there.
 
 Deliberate differences are applied to the reference's input before it runs: a proton label
 written with an N atom (``98.n``, a typo for ``98.hn`` in three FimH lists) is read as the amide,
-as nmrtools does. Peaks entered twice at one position (overlapped residues) make the optimal
+as nmrawr does. Peaks entered twice at one position (overlapped residues) make the optimal
 pairing ambiguous, so pairings and paired distances are compared by peak position.
 
-The reference names each list in its column ``sample``; nmrtools calls that column ``peaklist``.
+The reference names each list in its column ``sample``; nmrawr calls that column ``peaklist``.
 
 The reference was checked once to give the same pairings (by peak number) and scores under the
 notebooks' pandas 1.5.3 as under the pandas used here (docs/PLAN.md, "Phase 0").
@@ -26,9 +26,9 @@ import numpy as np
 import pytest
 from scipy.stats import linregress
 
-from nmrtools import compare, io, tcoeff
+from nmrawr import compare, io, tcoeff
 
-DATA = Path(os.environ.get("NMRTOOLS_TESTDATA", "/data/tuttle/nmrdata"))
+DATA = Path(os.environ.get("NMRAWR_TESTDATA", "/data/tuttle/nmrdata"))
 DATASETS = {
     "fimh_temperature": "FimH/10-24-20_15NLDK12_TempStudy/15NK12LD",
     "ube2w": "Nicole/peaklists_Ube2W",
@@ -76,7 +76,7 @@ def _peak_ids(xpks, sample):
 
 
 def _positions(table, sample):
-    """Peak number -> (ppm_h, ppm_x) for one peak list of an nmrtools table."""
+    """Peak number -> (ppm_h, ppm_x) for one peak list of an nmrawr table."""
     rows = table[table["peaklist"] == sample]
     return dict(zip(rows["peak"], zip(rows["ppm_h"], rows["ppm_x"], strict=True), strict=True))
 

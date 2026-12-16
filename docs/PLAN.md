@@ -1,4 +1,4 @@
-# nmrtools plan
+# NMRawr plan
 
 ## Goal
 
@@ -10,6 +10,11 @@ in the middle of a series and come back.
 
 ## Decisions
 
+- **Name: NMRawr** (owner, 16 Dec 2026; package `nmrawr`, formerly `nmrtools`). "NMR Tools"
+  is a company's name and `nmrtools` is taken on PyPI. Every stored form of the name changed
+  with it (session format, NEF tag prefix, settings, the `NMRAWR_*` test variables); files
+  written under the old name are converted rather than read under both names, as there are no
+  other users yet.
 - The former repository contents are kept unchanged in `old_scripts/`.
 - CSD uses Euclidean distances only. The squared-Euclidean cost in the repository's old
   `compare_peaks.py` was an error (it changes which peaks are paired), not an option to keep.
@@ -19,7 +24,7 @@ in the middle of a series and come back.
 - Peak tables are pandas DataFrames (small, mixed-type, label-keyed tables; the GUI will show
   them as tables). This differs from hxex, which keeps pandas out of its core.
 - Research data stays out of the repository (it is public). Regression tests read it from
-  `$NMRTOOLS_TESTDATA` (default `/data/tuttle/nmrdata`) and skip when it is absent.
+  `$NMRAWR_TESTDATA` (default `/data/tuttle/nmrdata`) and skip when it is absent.
 - GUI framework (owner, 14 Dec 2026): PySide6 (as hxex) with pyqtgraph for the spectrum
   windows, as the optional `gui` extra (`PySide6-Essentials>=6.8,!=6.12.0` as in hxex,
   `pyqtgraph>=0.13.7`, `contourpy>=1.2`; `dev` adds pytest-qt and the extra). `.xpk` round
@@ -34,22 +39,22 @@ in the middle of a series and come back.
   `peaklist=`, `peaklists=`; `TrackResult.peaklists`, `CsdResult.peaklists`, `Pairing.peaklist`
   and `n_peaklist`, `NumberingCheck.peaklist`, `TransferResult.target_peaklist`; output columns
   of the CSP, duplicate-label and tracker tables). The old names still work with an
-  `NmrtoolsDeprecationWarning` (a FutureWarning, shown by default): tables with a `sample`
-  column and no `peaklist` are renamed where nmrtools receives them (peak, fixed-link, anchor,
-  CSP and link tables). Not covered: scripts reading `["sample"]` from tables nmrtools returns
+  `NmrawrDeprecationWarning` (a FutureWarning, shown by default): tables with a `sample`
+  column and no `peaklist` are renamed where NMRawr receives them (peak, fixed-link, anchor,
+  CSP and link tables). Not covered: scripts reading `["sample"]` from tables NMRawr returns
   (KeyError). A table with both columns warns on every use, since such a table most likely
   comes from a script that sets `sample` to name the list; when sample labels become a column
   (GUI.md, "Order of work", step 3), that warning goes. The tests turn these warnings into
-  errors, so nmrtools and its tests use only the new names.
+  errors, so NMRawr and its tests use only the new names.
 
-- PyMOL 3 is the target for structure output (`/usr/software/pymol/bin/pymol`). nmrtools writes
+- PyMOL 3 is the target for structure output (`/usr/software/pymol/bin/pymol`). NMRawr writes
   self-contained `.pml` scripts and does not import PyMOL, so it keeps its own environment
-  (PyMOL 3 bundles Python 3.10; nmrtools requires 3.11). PyMOL 3's Python already has
-  `ipykernel`, so a notebook kernel with both is possible later (nmrtools would then need to
+  (PyMOL 3 bundles Python 3.10; NMRawr requires 3.11). PyMOL 3's Python already has
+  `ipykernel`, so a notebook kernel with both is possible later (NMRawr would then need to
   support 3.10).
 
 - Spectra are read with **nmrglue** (BSD; 0.12 tested with NumPy 2.4 and Python 3.11 on the
-  FimH NMRPipe spectra) behind nmrtools' own reading functions. nmrglue has no NMRViewJ `.nv`
+  FimH NMRPipe spectra) behind NMRawr's own reading functions. nmrglue has no NMRViewJ `.nv`
   reader, so that one is written here. The fork nmrglue-ng is not used (it installs under the
   same import name and changes processing results).
 - NMR-STAR v3 files, BMRB entries and NEF files are read with **pynmrstar** (MIT, maintained
@@ -57,8 +62,8 @@ in the middle of a series and come back.
   owner's older NMRViewJ exports use, with a small parser of our own. Assigned shifts become
   peak tables (one peak list per shift list), peak lists become peak tables, and the sequence comes
   with them. Writing STAR later.
-- **NEF is nmrtools' own peak-list format** (owner, 16 Dec 2026): standard NEF tags plus
-  `nmrtools_`-prefixed ones for what nmrtools adds (labels as written, comments, fixed peaks,
+- **NEF is NMRawr's own peak-list format** (owner, 16 Dec 2026): standard NEF tags plus
+  `nmrawr_`-prefixed ones for what NMRawr adds (labels as written, comments, fixed peaks,
   the dataset, later the tracker's fields). `.xpk` stays a compatible exchange format without
   those. Design: GUI.md, "Peak lists", "Writing".
 
@@ -122,7 +127,7 @@ in the middle of a series and come back.
    Design, decisions and open questions: `docs/GUI.md` (separate Spectra windows, 3D planes,
    projections and strips, peak lists and tables, a peak inspector, sessions, and samples with
    their conditions and shift lists, towards an NMR-STAR writer for BMRB deposition).
-   Status (Dec 2026): the prototype is in `nmrtools.gui` (`nmrtools-gui`; GUI.md, "Order of
+   Status (Dec 2026): the prototype is in `nmrawr.gui` (`nmrawr-gui`; GUI.md, "Order of
    work", step 1). On this workstation the 7-spectrum FimH overlay pans at about 20 ms per
    redraw offscreen, which is live. Measurements on macOS, Windows and a remote desktop are
    still to come.
@@ -177,7 +182,7 @@ Done: `peaks` (with renumbering), `nomenclature`, `sequence`, `io` (`.xpk`, Spar
 The regression tests (`tests/test_regression.py`) run the notebook functions
 (`tests/reference/csd_analysis_ref.py`, a copy of
 `/data/tuttle/jupyter_notebooks/compare_peaks/csd_analysis.py`, identical to the function block of
-`compare_peaks.ipynb`, Apr 2026) and nmrtools on the FimH temperature lists (7) and the Ube2W
+`compare_peaks.ipynb`, Apr 2026) and NMRawr on the FimH temperature lists (7) and the Ube2W
 lists (5). They agree on parsed peaks and labels, CSD and CSP score matrices (with and without
 penalties), peak-count differences, CSD pairings, per-label CSPs, nearest and paired distances,
 and temperature-coefficient slopes. The reference itself was checked to give identical pairings
@@ -265,7 +270,7 @@ Done: `spectrum` (`Spectrum`, `Axis`), `io.nmrview` (`.nv` and `.par`), `io.spec
 - **Titration check** (ABD1 + cAD, `ABD1_cAD/15Nhsqc`, 8 spectra with hand-placed lists of 75
   peaks at every point). The `.xpk` dataset field is not a guide to the spectrum: all 8 lists
   name a 2008 spectrum (`112508_Gal11_alone.nv`), since the list was copied and its peaks moved
-  by hand, and the owner rarely updates it when following peaks. nmrtools never uses it to pair
+  by hand, and the owner rarely updates it when following peaks. NMRawr never uses it to pair
   a list with a spectrum; the lists were matched here by the picked maxima they sit on (each
   list fits one spectrum, 80-88% of its peaks within 0.01 ppm, the next spectrum at most 75%).
   Spectrum ratios are ABD1:cAD (`ratio9p575` is the `10to1` list).
@@ -288,7 +293,7 @@ Linderstrom-Lang (GLL) model for exchange in H2O/D2O mixtures (Amide Hydrogen-De
 Exchange in Isotopically Mixed Water, ACS Phys. Chem. Au, doi 10.1021/acsphyschemau.5c00127). In
 that model one experiment in a mixture gives both protection factors and fractionation factors.
 Data, sample conditions and results of that analysis are in its own notes,
-`Oct2026_600MHz/claude_analysis/README.md`; this section keeps what bears on nmrtools.
+`Oct2026_600MHz/claude_analysis/README.md`; this section keeps what bears on nmrawr.
 
 **Processing lessons** (to carry into processing advice or checks):
 - **Phase on the D2O series, not the H2O reference.** Measured per peak on the sum of the
@@ -367,7 +372,7 @@ e^(k dt) (1.45 x at 0.15 /min), and it enters phi.
 
 **Models.** Each residue is fitted to I(t) = a exp(-k t) + c, weighted by the per-spectrum
 noise, and compared with a constant (F-test, as in the notebooks). Intrinsic rates come from
-`nmrtools.kint`: k_int,mix = kforw + kback and K_back = kback / kforw.
+`nmrawr.kint`: k_int,mix = kforw + kback and K_back = kback / kforw.
 - **100 % D2O:** c is fixed from x (about 0.8 % for an unprotected amide at x 0.99), and
   P = k_int / k_obs (Linderstrom-Lang).
 - **Mixtures:** c is free.
@@ -423,8 +428,8 @@ Absolute lnP needs calibrated temperatures. What the checks showed a helper need
   by about 10 % over 35 K.
 
 **Status (Dec 2026):**
-- `nmrtools.kint` is ported from `hxex.kint`.
-- `nmrtools.hdx` gives the times (Bruker), the decay fits and the LL/GLL protection and
+- `nmrawr.kint` is ported from `hxex.kint`.
+- `nmrawr.hdx` gives the times (Bruker), the decay fits and the LL/GLL protection and
   fractionation.
 - The FimH analysis (Oct 2026 and the 2023-24 runs) is in `Oct2026_600MHz/claude_analysis`
   (`analyse_hdx.py`, `deconv.py`, `plot_hdx.py`, `compare_2023.py`; notes in its `README.md`).
@@ -438,13 +443,13 @@ with tests.
 ## Deliberate differences from the notebook code
 
 The notebooks are the reference the regression tests check against, not ground truth. Where
-they are wrong or fragile, nmrtools does better; each difference is listed here and tested.
+they are wrong or fragile, NMRawr does better; each difference is listed here and tested.
 
 1. **Labels written with an N atom in the proton dimension are read as the amide.** Three FimH
    lists have `98.n`, `142.n` (293 K) and `135.n` (313 K) in the HN column; each peak lies on its
    residue's temperature trend, so they are typos for `.hn`. The notebooks kept them as `98.n`,
    which never matched `98.HN`, so these points were dropped from CSPs and temperature fits.
-2. **Atom names follow BMRB's nomenclature table** (`src/nmrtools/data/atom_nom.tsv`, the
+2. **Atom names follow BMRB's nomenclature table** (`src/nmrawr/data/atom_nom.tsv`, the
    `old_scripts/atom_nom.csv` file) instead of the notebooks' rules, which turned any atom
    containing E into `HE1` and any containing H into `HN`. So side-chain NH2 labels (`HD21`,
    `HE21`) no longer collide with backbone or indole labels; arginine `HE`/`NE` is the Arg NE-H,
@@ -495,7 +500,7 @@ they are wrong or fragile, nmrtools does better; each difference is listed here 
     would mix them into the second series' fits.
 14. **Intrinsic exchange rates are not rounded.** The HDX-NMR notebooks call
     pacilab/hdx-rates-mixtures, which rounds rates to 1e-6 /s and factors to 0.01 (rates change
-    by up to about 2 %). `nmrtools.kint`, like `hxex.kint`, does not round; `tests/test_kint.py`
+    by up to about 2 %). `nmrawr.kint`, like `hxex.kint`, does not round; `tests/test_kint.py`
     checks it against the pacilab output with the rounding removed
     (`tests/golden/kint_reference.json`).
 
@@ -506,7 +511,7 @@ assigning a highly overlapped peak) or at nearly the same position. They count s
 CSD, peak counts and CSPs.
 
 A label used by more than one peak in one list is a different matter and is checked
-(`nmrtools.checks.check_duplicate_labels`, logged by `load_peaklists`). Causes: a tryptophan
+(`nmrawr.checks.check_duplicate_labels`, logged by `load_peaklists`). Causes: a tryptophan
 indole labelled like the backbone amide (recognised from the residue's `HE1` and `HN` positions
 in the other lists, since indole shifts vary too much for a fixed region: FimH W146 HE1 is near
 7.1 ppm), peak doubling (two conformations; peaks close together), a label entered twice, or an
@@ -579,7 +584,7 @@ needs discussion first.
   - **Fixed peaks:** a way to keep chosen peaks in place whatever is nearby, for
     placeholders and deliberate positions. The BARD1 script chose them by the owner's
     label-confidence convention, which is specific to the owner and must not go into
-    nmrtools. The library needs a general mechanism: an `ids` set to skip, or a per-peak
+    nmrawr. The library needs a general mechanism: an `ids` set to skip, or a per-peak
     flag that the GUI can set and that is saved with the list. Built (16 Dec 2026): a per-peak
     flag (`PeakList` column `fixed`), saved in NEF (GUI.md, "Peak lists", "Fixed peaks").
   - **Reach:** decide the default `radius`, and whether it should be per axis (as now) or a
@@ -608,7 +613,7 @@ Candidates from the FimH temperature checks (Dec 2026; scripts in
   0.9, plus 5-21 placeholders per series. A reader option or a helper that restores
   `confidence` and `source` columns, with confident-only as the documented default for
   downstream fits, would prevent it.
-- **Bruker acquisition metadata as checks.** `nmrtools.hdx` already reads the audit trails.
+- **Bruker acquisition metadata as checks.** `nmrawr.hdx` already reads the audit trails.
   The same pass could record, per expno:
   - `TE`, and `TE_RAW` where present;
   - `LOCKED` and `LOCKFLD`;
@@ -621,7 +626,7 @@ Candidates from the FimH temperature checks (Dec 2026; scripts in
   - the 600's calibration periods, which show as a fixed `TE` per period (298.0228, 298,
     298.0143). That 600 records the set value through its calibration, not a reading; the
     800 records a reading.
-- **Processing from raw data** (possible only; nmrtools reads processed spectra).
+- **Processing from raw data** (possible only; NMRawr reads processed spectra).
   `temperature_survey/ube2w_proc.py` builds the `bruk2pipe` arguments from `acqus`/`acqu2s`
   and sets phases per spectrum:
   - 1H: the angle of the complex integral of the first t1 increment over 6-10.5 ppm;
@@ -661,7 +666,7 @@ Candidates from the FimH temperature checks (Dec 2026; scripts in
   The mini-nAD lists are numbered on the mini construct's own sequence (shifts match nAD with
   the map nAD 1-20 as is, 41-51 -> 21-31, 61-100 -> 32-71; deletions 21-40 and 52-60).
 
-  Status (Dec 2026): `nmrtools.transfer.transfer_assignments` (feature 1). Expected positions
+  Status (Dec 2026): `nmrawr.transfer.transfer_assignments` (feature 1). Expected positions
   from the source (renumbered by an optional map; residues it leaves out are not transferred),
   one optimal assignment of the target's peaks with the tracker's cost, a confidence per
   transfer from how much worse the best assignment gets without it, and a referencing offset
@@ -670,7 +675,7 @@ Candidates from the FimH temperature checks (Dec 2026; scripts in
   peak is listed once per residue). Results against the target hand lists (peaks picked at 5 x
   noise; scorable = hand peak on a picked peak):
 
-  Sites (`nmrtools.sites`): where the target's sequence differs from the source's (deletion
+  Sites (`nmrawr.sites`): where the target's sequence differs from the source's (deletion
   junctions, found from the map; construct ends the target continues past and mutations, given
   as `sites`, e.g. 100.5 for nAD's end inside cnAD), residues within `site_width` (4) get
   `site_factor` (4) times the spread and at most `site_confidence` (0.5): their transfers are

@@ -2,8 +2,8 @@
 import numpy as np
 import pytest
 
-from nmrtools import compare
-from nmrtools import peaks as pk
+from nmrawr import compare
+from nmrawr import peaks as pk
 from tests.conftest import make_peaks
 
 STEP = np.sqrt(0.01**2 + (0.1 / 5) ** 2)  # (0.01 ppm H, 0.1 ppm N) combined

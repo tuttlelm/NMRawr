@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""NEF peak lists with every dimension, nmrtools' own list format (docs/GUI.md, "Peak lists",
+"""NEF peak lists with every dimension, NMRawr's own list format (docs/GUI.md, "Peak lists",
 "Writing")."""
 
 import os
@@ -10,13 +10,13 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from nmrtools import io
-from nmrtools.io.nef import NefSource, nef_assignment
-from nmrtools.peaklists import ListDim, PeakList
+from nmrawr import io
+from nmrawr.io.nef import NefSource, nef_assignment
+from nmrawr.peaklists import ListDim, PeakList
 from tests.test_io import XPK
 from tests.test_star import NEF
 
-DATA = Path(os.environ.get("NMRTOOLS_TESTDATA", "/data/tuttle/nmrdata"))
+DATA = Path(os.environ.get("NMRAWR_TESTDATA", "/data/tuttle/nmrdata"))
 
 
 def _same_peaks(a: PeakList, b: PeakList) -> None:
@@ -54,7 +54,7 @@ def test_xpk_list_through_nef_whole(tmp_path):
     out = tmp_path / "a.nef"
     io.write_nef_peaklist(pl, out)
     text = out.read_text()
-    assert "nmrtools_fixed" in text and "nmrtools_dataset     283K.nv" in text
+    assert "nmrawr_fixed" in text and re.search(r"nmrawr_dataset +283K\.nv", text)
     (back,) = io.read_peaklists_nd(out)
     assert back.name == "a" and isinstance(back.source, NefSource)
     assert back.source.dataset == "283K.nv"

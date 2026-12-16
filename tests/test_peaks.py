@@ -2,7 +2,7 @@
 import numpy as np
 import pytest
 
-from nmrtools import peaks as pk
+from nmrawr import peaks as pk
 from tests.conftest import make_peaks
 
 

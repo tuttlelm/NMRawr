@@ -53,7 +53,7 @@ can run in the background.
 ## Principles
 
 Carried over from hxex's window (its audits found these the expensive things to get wrong) and
-from nmrtools' own rules:
+from NMRawr's own rules:
 
 1. **The library stays free of Qt.** The GUI calls the same functions a notebook calls.
    State the window keeps (the project, the decisions, the session) lives in modules without
@@ -380,7 +380,7 @@ cached plane, a pan). Every repaint and computation is also in the log.
 Built 15 Dec 2026 (owner: before the peak lists, so a set of windows need not be built again
 each time the viewer starts). File menu: Open session, Save session (Ctrl+S; to the session
 last opened or saved) and Save session as; a session file given on the command line opens as
-a session. Module `nmrtools.gui.session` (no Qt).
+a session. Module `nmrawr.gui.session` (no Qt).
 
 - **What it keeps:** the datasets by file (each read once on opening, however many windows
   show it), and per Spectra window its title, place and size on the screen, axes (nuclei, z
@@ -425,7 +425,7 @@ a session. Module `nmrtools.gui.session` (no Qt).
   view). Opened, it is a session of its own; added, it joins the windows open. The session
   open is not changed.
 - **Open recent** (File menu; owner, 16 Dec 2026): the last 10 sessions opened or saved,
-  newest first, kept between runs in the program's settings (`QSettings`, "nmrtools"); a file
+  newest first, kept between runs in the program's settings (`QSettings`, "NMRawr"); a file
   no longer there is shown greyed, "(not found)"; "Clear list" empties it. Sessions only, not
   spectra or peak lists.
 - A window off every screen (a session from another display) is put on the main screen at
@@ -446,7 +446,7 @@ Order (owner, 15 Dec 2026): showing and managing existing lists, then picking an
 then analysis (the flyout). Lists of three dimensions are shown from the start (owner), which
 needs library item 11 first.
 
-**Reading.** Any list nmrtools reads: `.xpk`, Sparky, NMR-STAR and NEF peak lists, and BMRB
+**Reading.** Any list NMRawr reads: `.xpk`, Sparky, NMR-STAR and NEF peak lists, and BMRB
 or STAR assigned shifts turned into expected peaks (`io.read_peaklist`, `io.read_bmrb`,
 `io.hsqc_from_shifts`). A list is attached to a dataset (shown wherever that dataset is shown)
 or shown on its own over any dataset with the same nuclei. The `.xpk` dataset field is not used
@@ -488,7 +488,7 @@ labels on or off. Peaks of lists whose fold is unknown are drawn where they are 
   off-plane colour for 3D lists only): planes (on-plane, off-plane; the default, one colour for
   a list without z), one colour, assigned (a label in any dimension, or none), labelled
   dimensions (a label in every dimension, some, none: what is filled in, not what it means, so
-  the owner's H+N / N-only / bare-number habit shows without nmrtools reading it), sign
+  the owner's H+N / N-only / bare-number habit shows without NMRawr reading it), sign
   (positive, negative, no height). The first group takes the list's colour, the others defaults
   unlike it (grey for unassigned, none labelled and no height; orange for some labelled;
   vermilion for negative; off-plane a paler tint), each changeable. Later groupings: picked by
@@ -529,8 +529,8 @@ labels on or off. Peaks of lists whose fold is unknown are drawn where they are 
   moves its planes there (keeping a stack's width).
 - **Sessions** keep the lists by file and, per window, each list's display settings and
   dimension choice; list files moved are found with the datasets.
-- Library: `nmrtools.peaklists.PeakList`, `io.read_peaklists_nd` (library item 11); Qt-free
-  window part `nmrtools.gui.peakview`.
+- Library: `nmrawr.peaklists.PeakList`, `io.read_peaklists_nd` (library item 11); Qt-free
+  window part `nmrawr.gui.peakview`.
 
 Seen while checking on the nAD + ABD2 data: `600/cbcanh_nAD_ABD2.xpk` sits 1.0 ppm (15N) and
 -0.06 ppm (1H) off the CBCANH in `600/2_CBCANH_NUS/1/scripts/`, the spectrum its header names
@@ -541,7 +541,7 @@ where their shifts are; it does not move them.
 Not yet (step A): attaching a list to a dataset, labels drawn with a halo for reading over
 contours, NMR-STAR and NEF lists with more than two dimensions.
 
-**Built (step B, 16 Dec 2026):** picking and editing (`nmrtools.gui.peak_edit`).
+**Built (step B, 16 Dec 2026):** picking and editing (`nmrawr.gui.peak_edit`).
 - **The list edited:** one per window, ticked in the Peaks tab's "edit" column (kept in
   sessions); picked and added peaks go there. With none ticked, a list "<dataset> picked" is
   made, with the dataset's dimensions (direct first), and ticked (owner, 15 Dec 2026). The
@@ -587,7 +587,7 @@ contours, NMR-STAR and NEF lists with more than two dimensions.
   saved from then on. Lists changed since read or saved are marked * (main window, Peaks tab,
   table title); closing one or quitting with changes asks first, and saving a session says
   which lists have changes it does not hold.
-- **Files changed by another program** (owner, 16 Dec 2026; for a second nmrtools, NMRViewJ
+- **Files changed by another program** (owner, 16 Dec 2026; for a second NMRawr, NMRViewJ
   or a script writing the same list): each list's file is remembered as read or saved here
   (time, size and a digest of the contents; `gui/listfiles.py`), and watched.
   - Saving over a file whose contents changed since asks: "Save as...", "Overwrite" (the other
@@ -619,29 +619,29 @@ overwriting the original asks first and keeps a copy.
 For `.xpk`, an edited list keeps the fields of unchanged peaks as read (couplings, bounds, user
 fields, flags). `io.write_xpk` writes those with defaults now (library item 10).
 
-**NEF as nmrtools' own list format** (owner, 16 Dec 2026; built the same day, `io.nef`). nmrtools may replace NMRViewJ for most work, so lists need a format that holds what
-nmrtools adds to them; `.xpk` stays compatible with NMRViewJ without having to carry it.
-- **NEF with nmrtools' own columns.** A list is written as a NEF `nef_nmr_spectrum` saveframe:
+**NEF as NMRawr's own list format** (owner, 16 Dec 2026; built the same day, `io.nef`). NMRawr may replace NMRViewJ for most work, so lists need a format that holds what
+NMRawr adds to them; `.xpk` stays compatible with NMRViewJ without having to carry it.
+- **NEF with NMRawr's own columns.** A list is written as a NEF `nef_nmr_spectrum` saveframe:
   the standard tags (dimensions with frequency, spectral width and folding; per peak the
   height, volume, positions, and the assignment as chain, sequence code, residue name and
-  atom), and tags prefixed `nmrtools_` for the rest, which other programs skip:
-  - per dimension of a peak: `nmrtools_label_<i>` (the label as written, which nmrtools reads
-    back in preference to the split assignment), `nmrtools_width_<i>`, `nmrtools_bounds_<i>`;
-  - per peak: `nmrtools_comment`, `nmrtools_status` (the `.xpk` `stat` of a list read from one),
-    `nmrtools_fixed`, and later the tracker's fields;
-  - per list: `nmrtools_dataset` (the spectrum it was picked in or belongs to; "Not yet
+  atom), and tags prefixed `nmrawr_` for the rest, which other programs skip:
+  - per dimension of a peak: `nmrawr_label_<i>` (the label as written, which NMRawr reads
+    back in preference to the split assignment), `nmrawr_width_<i>`, `nmrawr_bounds_<i>`;
+  - per peak: `nmrawr_comment`, `nmrawr_status` (the `.xpk` `stat` of a list read from one),
+    `nmrawr_fixed`, and later the tracker's fields;
+  - per list: `nmrawr_dataset` (the spectrum it was picked in or belongs to; "Not yet
     (step A)" above).
 - **Assignments** are split where the label is a residue and atom (`11.H`, `A11.HN`, with the
-  nomenclature rules nmrtools already reads labels by); a label that is not (`?`, `sc1`,
-  free text) leaves the standard fields empty (`.`) and is kept in `nmrtools_label_<i>`. Chain
+  nomenclature rules NMRawr already reads labels by); a label that is not (`?`, `sc1`,
+  free text) leaves the standard fields empty (`.`) and is kept in `nmrawr_label_<i>`. Chain
   code empty (`.`) unless the label names one (owner, 16 Dec 2026: it matters for PyMOL
   selections later); residue name from the label's letter, else empty.
 - **Reading:** NEF peak lists are read whole (every dimension, `PeakList`), with the
-  `nmrtools_` tags where present; a NEF from another program reads from its standard tags
+  `nmrawr_` tags where present; a NEF from another program reads from its standard tags
   (labels from the assignment). A file's shift lists come as lists of expected peaks, as
   before. A file with one peak list names it after the file (as `.xpk`), one with several
   `<file>_<saveframe>`.
-- **One list per file** when nmrtools writes a new one (files are tracked and reloaded per
+- **One list per file** when NMRawr writes a new one (files are tracked and reloaded per
   list). A list read from a NEF file holding several is saved back into that file: its
   saveframe replaced, every other saveframe (other lists, shifts, sequence, restraints) kept as
   read, as for the `.xpk` round trip.
@@ -658,7 +658,7 @@ nmrtools adds to them; `.xpk` stays compatible with NMRViewJ without having to c
   (`io.sparky_not_kept`): fixed peaks, comments, labels written as `?`, linewidths and box
   sizes, volumes, and peak numbers (Sparky numbers peaks by line). Sparky and POKY read NEF
   only through a conversion (POKY's format menu, or NEF-Pipelines).
-- **Not written:** a molecular system (nmrtools does not know a list's sequence); programs
+- **Not written:** a molecular system (NMRawr does not know a list's sequence); programs
   that require one may refuse a list-only NEF file.
 - **Library:** `io.write_nef_peaklist`, `io.read_nef_peaklists` (pynmrstar, already used for
   reading: no new dependency); `io.read_peaklists_nd` reads NEF lists whole. Every readable
@@ -670,7 +670,7 @@ nmrtools adds to them; `.xpk` stays compatible with NMRViewJ without having to c
 fixed already), a tick box in the peak table, and drawn with a small lock below left of the mark (owner, 16 Dec 2026: a lock or an anchor is the
 usual sign; drawn as a shape, not a font character, so it looks the same on every system).
 Re-centring (`picking.recentre`) leaves fixed peaks in place and says so; moving by hand and
-deleting still work on them. Saved in NEF (`nmrtools_fixed`); not in `.xpk` or Sparky (Save
+deleting still work on them. Saved in NEF (`nmrawr_fixed`); not in `.xpk` or Sparky (Save
 asks, above). The library takes the flag, not the owner's label conventions (PLAN.md, "To do",
 re-centring a hand list).
 
@@ -746,7 +746,7 @@ Suggestions can come from:
 - another sample record, copied and changed (the next point of a titration).
 
 The owner's own sample-preparation spreadsheet is a personal method, not a general format, so
-nmrtools does not read it (owner, 14 Dec 2026); scripts for the owner's data can turn it into
+NMRawr does not read it (owner, 14 Dec 2026); scripts for the owner's data can turn it into
 sample records.
 
 The set temperature is not the sample temperature (FimH runs years apart at one set
@@ -812,7 +812,7 @@ Proposal:
 Done (Dec 2026, PLAN.md "Decisions"): the column and the functions, arguments and attributes
 named after it are renamed; the old names still work with a deprecation warning. The notebook
 reference code is not edited (the regression tests map the name). The owner's analysis scripts
-mostly read `["sample"]` from tables nmrtools returns; those lines need `"peaklist"` (a
+mostly read `["sample"]` from tables NMRawr returns; those lines need `"peaklist"` (a
 KeyError otherwise, so nothing goes wrong silently).
 
 ## Editing tracks
@@ -933,7 +933,7 @@ None of this needs Qt. Each piece can be built and tested before the window.
     back field for field as read.
 11. **Lists with more than two dimensions** kept whole (3D peak lists for strips and 3D
     peaks); `read_xpk` chooses two dimensions (`choose_dims`). Built 15 Dec 2026:
-    `nmrtools.peaklists.PeakList` keeps every dimension (name, nucleus, frequency; per peak a
+    `nmrawr.peaklists.PeakList` keeps every dimension (name, nucleus, frequency; per peak a
     label, shift and width in each, labels as written, so one in the heteronucleus column only
     is kept) with the list's peak table alongside (None for a list without a proton and a
     heteronucleus dimension, such as 1H-1H). `io.read_peaklists_nd` reads `.xpk` and Sparky
@@ -949,7 +949,7 @@ None of this needs Qt. Each piece can be built and tested before the window.
 14. **Shift lists per sample + conditions:** made from several lists, with the source of each
     value and the disagreements flagged.
 15. **NMR-STAR v3 writing** from the sample records (the deposition helper, later). NEF
-    peak-list writing comes first, as nmrtools' own list format ("Peak lists", "Writing").
+    peak-list writing comes first, as NMRawr's own list format ("Peak lists", "Writing").
 16. **Titration table:** volumes and concentrations per point with dilution, planned and
     actual, and the fraction bound for assumed Kd values (1:1); the samples of a series made
     from it.
@@ -1005,7 +1005,7 @@ the peak table column `sample` was renamed to `peaklist` ("Names").
    - a picture of the window while panning, with the contours drawn again once it stops;
    - OpenGL where the machine has it.
 
-   **Status (14 Dec 2026).** Built in `nmrtools.gui`, as described in its module notes:
+   **Status (14 Dec 2026).** Built in `nmrawr.gui`, as described in its module notes:
    - open datasets (each read once);
    - separate Spectra windows, with series colours;
    - per-dataset contour settings in a table (the Contours tab of the settings panel, which
@@ -1042,7 +1042,7 @@ the peak table column `sample` was renamed to `peaklist` ("Names").
      one 1 s block to draw what was there. Before, the same froze the viewer for minutes and
      took 5.8 GB;
    - a log pane, and a summary of each gesture's redraw times;
-   - `nmrtools-gui --bench`, a fixed timed sequence for comparing machines.
+   - `nmrawr-gui --bench`, a fixed timed sequence for comparing machines.
 
    Qt-free parts (`model`, `contours`, `keys`, `timing`) are tested without a display, the
    windows offscreen with pytest-qt.
@@ -1115,7 +1115,7 @@ Test series: FimH temperature (clean, assigned at all 7 points) first, then ABD1
 
 ## Questions for the owner
 
-- **Several nmrtools running at once** (owner, 16 Dec 2026: several NMRViewJ sessions are
+- **Several NMRawr running at once** (owner, 16 Dec 2026: several NMRViewJ sessions are
   usual, sometimes with shared lists, where writing lists has to be explicit, annoyingly so):
   two copies of the program must not overwrite each other's edits to a list silently. Done:
   the question before saving over a file changed elsewhere, and the offer to reload one (see

@@ -2,7 +2,7 @@
 """Spectrum reading (NMRViewJ .nv and .par, NMRPipe and Sparky through nmrglue), the shift
 scale, noise estimation and peak picking.
 
-Synthetic files test the formats; the research spectra (``$NMRTOOLS_TESTDATA``, skipped when
+Synthetic files test the formats; the research spectra (``$NMRAWR_TESTDATA``, skipped when
 absent) check the readers against each other and the picker against hand-picked lists.
 """
 
@@ -15,17 +15,17 @@ import numpy as np
 import pytest
 from scipy.spatial import cKDTree
 
-from nmrtools import io
-from nmrtools.io.nmrview import MAGIC, read_nv, read_nv_header, read_par
-from nmrtools.io.spectra import read_pipe, read_spectrum, read_ucsf
-from nmrtools.picking import NoiseEstimate, estimate_noise, peak_at, pick_peaks, recentre, widths_at
-from nmrtools.spectrum import Axis, Spectrum, axis_nucleus
+from nmrawr import io
+from nmrawr.io.nmrview import MAGIC, read_nv, read_nv_header, read_par
+from nmrawr.io.spectra import read_pipe, read_spectrum, read_ucsf
+from nmrawr.picking import NoiseEstimate, estimate_noise, peak_at, pick_peaks, recentre, widths_at
+from nmrawr.spectrum import Axis, Spectrum, axis_nucleus
 
-DATA = Path(os.environ.get("NMRTOOLS_TESTDATA", "/data/tuttle/nmrdata"))
+DATA = Path(os.environ.get("NMRAWR_TESTDATA", "/data/tuttle/nmrdata"))
 FIMH = DATA / "FimH/10-24-20_15NLDK12_TempStudy/15NK12LD"
 
 
-# --- a synthetic .nv writer, following the layout in nmrtools.io.nmrview -------------------------
+# --- a synthetic .nv writer, following the layout in nmrawr.io.nmrview -------------------------
 
 
 def write_nv(path, data, dims, order="<", header_blocks=None):

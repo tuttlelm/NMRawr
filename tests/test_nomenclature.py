@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 import pytest
 
-from nmrtools import nomenclature as nom
+from nmrawr import nomenclature as nom
 
 
 @pytest.mark.parametrize(

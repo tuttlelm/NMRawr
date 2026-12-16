@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Run a generated script in PyMOL 3 (``$NMRTOOLS_PYMOL``, default
+"""Run a generated script in PyMOL 3 (``$NMRAWR_PYMOL``, default
 ``/usr/software/pymol/bin/pymol``); skipped when PyMOL is not there."""
 
 import os
@@ -10,9 +10,9 @@ from pathlib import Path
 import pandas as pd
 import pytest
 
-from nmrtools import export
+from nmrawr import export
 
-PYMOL = os.environ.get("NMRTOOLS_PYMOL", "/usr/software/pymol/bin/pymol")
+PYMOL = os.environ.get("NMRAWR_PYMOL", "/usr/software/pymol/bin/pymol")
 
 # residues 1 (Ala) and 2 (Trp, with its indole NE1), numbered as in a structure
 PDB = """\

@@ -10,9 +10,9 @@ import pytest
 
 pytest.importorskip("contourpy")
 
-from nmrtools.gui import session as sessions  # noqa: E402
-from nmrtools.gui.model import ContourSettings, WindowAxes  # noqa: E402
-from nmrtools.gui.session import (  # noqa: E402
+from nmrawr.gui import session as sessions  # noqa: E402
+from nmrawr.gui.model import ContourSettings, WindowAxes  # noqa: E402
+from nmrawr.gui.session import (  # noqa: E402
     DatasetRef,
     EntryState,
     Session,
@@ -121,7 +121,7 @@ def test_unknown_and_missing_keys(tmp_path, caplog):
     data["version"] = sessions.SESSION_VERSION + 1
     file = tmp_path / "s.nmrsession"
     file.write_text(json.dumps(data))
-    with caplog.at_level(logging.INFO, logger="nmrtools.gui.session"):
+    with caplog.at_level(logging.INFO, logger="nmrawr.gui.session"):
         back = sessions.load(file)
     w = back.windows[0]
     assert w.palette == "temperature" and w.title == "Spectrum 3"
@@ -129,14 +129,14 @@ def test_unknown_and_missing_keys(tmp_path, caplog):
     assert w.entries[1].contours.count == 17
     assert len(w.entries) == 2
     text = caplog.text
-    assert "future_option" in text and "shading" in text and "newer nmrtools" in text
+    assert "future_option" in text and "shading" in text and "newer NMRawr" in text
     assert "refers to no dataset" in text
 
 
 def test_not_a_session_and_datasets_without_files(tmp_path):
     bad = tmp_path / "x.nmrsession"
     bad.write_text(json.dumps({"windows": []}))
-    with pytest.raises(ValueError, match="not an nmrtools session"):
+    with pytest.raises(ValueError, match="not an NMRawr session"):
         sessions.load(bad)
     s = _session(_files(tmp_path))
     s.datasets[0].path = ""

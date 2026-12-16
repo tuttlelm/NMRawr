@@ -11,12 +11,12 @@ import pandas as pd
 import pytest
 from scipy.spatial import cKDTree
 
-from nmrtools import io
-from nmrtools import peaks as pk
-from nmrtools.folding import fold_shift
-from nmrtools.picking import pick_peaks
-from nmrtools.spectrum import Axis, Spectrum
-from nmrtools.tracking import (
+from nmrawr import io
+from nmrawr import peaks as pk
+from nmrawr.folding import fold_shift
+from nmrawr.picking import pick_peaks
+from nmrawr.spectrum import Axis, Spectrum
+from nmrawr.tracking import (
     _carry_doubt,
     _cheapest_round,
     _intensity_doubt,
@@ -25,7 +25,7 @@ from nmrtools.tracking import (
     track_series,
 )
 
-DATA = Path(os.environ.get("NMRTOOLS_TESTDATA", "/data/tuttle/nmrdata"))
+DATA = Path(os.environ.get("NMRAWR_TESTDATA", "/data/tuttle/nmrdata"))
 FIMH = DATA / "FimH/10-24-20_15NLDK12_TempStudy/15NK12LD"
 ABD1 = DATA / "ABD1_cAD/15Nhsqc"
 
@@ -150,7 +150,7 @@ def test_several_starts_keep_the_cheapest_run(caplog):
     starts, moves = _grid(40, rng)
     table, truth = _series(starts, moves)
     seeds = _seeds(table, truth)
-    with caplog.at_level("INFO", logger="nmrtools.tracking"):
+    with caplog.at_level("INFO", logger="nmrawr.tracking"):
         res = track_series(table, POINTS, "p0", seeds=seeds, starts=3)
     assert "tracking starts: reference" in caplog.text and "ends" in caplog.text
     assert _accuracy(res, truth) == 1.0
@@ -264,7 +264,7 @@ def test_anchors_with_unknown_labels_warn(caplog):
     anchors = pd.DataFrame(
         {"label": ["99.HN"], "peaklist": ["p6"], "ppm_h": [8.0], "ppm_x": [120.0]}
     )
-    with caplog.at_level("WARNING", logger="nmrtools.tracking"):
+    with caplog.at_level("WARNING", logger="nmrawr.tracking"):
         track_series(table, POINTS, "p0", seeds=_seeds(table, truth), anchors=anchors)
     assert "no track carries" in caplog.text
     bad = anchors.assign(label="1.HN", peaklist="elsewhere")
@@ -554,7 +554,7 @@ def test_track_region_plot():
     matplotlib.use("Agg")
     import matplotlib.pyplot as plt
 
-    from nmrtools.plots import plot_track_region
+    from nmrawr.plots import plot_track_region
 
     rng = np.random.default_rng(6)
     starts, moves = _grid(6, rng)
@@ -576,7 +576,7 @@ def test_track_region_plot():
     assert shown[0].get_xlim()[0] > shown[0].get_xlim()[1]  # ppm axes run right to left
 
 
-    from nmrtools.plots import SERIES_COLORS, contour_levels, plot_track_overlay, series_colors
+    from nmrawr.plots import SERIES_COLORS, contour_levels, plot_track_overlay, series_colors
 
     fig = plot_track_overlay(spectra, POINTS, (h0, x0), (0.3, 3.0), links=res.links,
                              labels=["3.HN"], hand={"p0": seeds})  # fmt: skip

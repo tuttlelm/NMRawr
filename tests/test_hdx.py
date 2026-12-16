@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """HDX-NMR: times from Bruker files, decay fits, protection and fractionation.
 
-Synthetic data test the functions; the FimH Oct 2026 HDX data (``$NMRTOOLS_TESTDATA``) test
+Synthetic data test the functions; the FimH Oct 2026 HDX data (``$NMRAWR_TESTDATA``) test
 the times on real files, skipped when absent."""
 
 import os
@@ -11,10 +11,10 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from nmrtools import hdx
-from nmrtools.kint import ExchangeConditions, intrinsic_rates
+from nmrawr import hdx
+from nmrawr.kint import ExchangeConditions, intrinsic_rates
 
-DATA = Path(os.environ.get("NMRTOOLS_TESTDATA", "/data/tuttle/nmrdata"))
+DATA = Path(os.environ.get("NMRAWR_TESTDATA", "/data/tuttle/nmrdata"))
 FIMH_HDX = DATA / "FimH" / "HDX_NMR" / "Oct2026_600MHz"
 PDT = timezone(timedelta(hours=-7))
 

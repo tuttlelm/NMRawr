@@ -10,14 +10,14 @@ import pandas as pd
 import pytest
 from scipy.spatial import cKDTree
 
-from nmrtools import io
-from nmrtools import peaks as pk
-from nmrtools.picking import pick_peaks
-from nmrtools.sites import map_residues, mapping_sites, site_factors
-from nmrtools.tracking import anchors_from_template
-from nmrtools.transfer import transfer_assignments
+from nmrawr import io
+from nmrawr import peaks as pk
+from nmrawr.picking import pick_peaks
+from nmrawr.sites import map_residues, mapping_sites, site_factors
+from nmrawr.tracking import anchors_from_template
+from nmrawr.transfer import transfer_assignments
 
-DATA = Path(os.environ.get("NMRTOOLS_TESTDATA", "/data/tuttle/nmrdata"))
+DATA = Path(os.environ.get("NMRAWR_TESTDATA", "/data/tuttle/nmrdata"))
 
 
 def _lists(n=40, offset=(0.0, 0.0), noise=0.003, seed=0, drop=()):

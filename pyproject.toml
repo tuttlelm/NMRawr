@@ -3,7 +3,7 @@ requires = ["hatchling>=1.27"]  # 1.27: license-files as a list (PEP 639)
 build-backend = "hatchling.build"
 
 [project]
-name = "nmrtools"
+name = "nmrawr"
 version = "0.0.1.dev0"
 description = "NMR peak-list comparison (CSP and assignment-free CSD) and peak tracking through spectral series"
 readme = "README.md"
@@ -34,7 +34,7 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-# the spectrum viewer (nmrtools.gui; docs/GUI.md): Qt for Python (LGPL-3) with pyqtgraph (MIT)
+# the spectrum viewer (nmrawr.gui; docs/GUI.md): Qt for Python (LGPL-3) with pyqtgraph (MIT)
 # for the Spectra windows; contourpy (BSD-3) computes the contour lines (matplotlib already
 # depends on it). PySide6 as in hxex: 6.8 is Qt's long-term support release; not 6.12.0, whose
 # Qt calls that return nothing take references from None on Python 3.11 until the process
@@ -49,23 +49,23 @@ dev = [
     "ruff>=0.6",
     # the window's tests (tests/test_gui*.py, offscreen)
     "pytest-qt>=4.4",
-    "nmrtools[gui]",
+    "nmrawr[gui]",
 ]
 
 [project.gui-scripts]
-nmrtools-gui = "nmrtools.gui:main"
+nmrawr-gui = "nmrawr.gui:main"
 
 [project.urls]
-Source = "https://github.com/tuttlelm/nmr_tools"
+Source = "https://github.com/tuttlelm/nmrawr"
 
 [tool.hatch.build.targets.wheel]
-packages = ["src/nmrtools"]
+packages = ["src/nmrawr"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 addopts = "-ra"
-# old names (peak table column "sample", Dec 2026) must not be used inside nmrtools or its tests
-filterwarnings = ["error::nmrtools._deprecation.NmrtoolsDeprecationWarning"]
+# old names (peak table column "sample", Dec 2026) must not be used inside nmrawr or its tests
+filterwarnings = ["error::nmrawr._deprecation.NmrawrDeprecationWarning"]
 
 [tool.ruff]
 line-length = 100

@@ -9,15 +9,15 @@ import pytest
 
 pytest.importorskip("contourpy")
 
-from nmrtools.gui import keys  # noqa: E402
-from nmrtools.gui.contours import (  # noqa: E402
+from nmrawr.gui import keys  # noqa: E402
+from nmrawr.gui.contours import (  # noqa: E402
     ContourCache,
     contour_lines,
     contour_lines_by_level,
     estimate_vertices,
     level_key,
 )
-from nmrtools.gui.model import (  # noqa: E402
+from nmrawr.gui.model import (  # noqa: E402
     ContourSettings,
     Crosshairs,
     Dataset,
@@ -30,8 +30,8 @@ from nmrtools.gui.model import (  # noqa: E402
     level_exponent,
     power_of_ten,
 )
-from nmrtools.gui.timing import RedrawLog  # noqa: E402
-from nmrtools.spectrum import Axis, Spectrum  # noqa: E402
+from nmrawr.gui.timing import RedrawLog  # noqa: E402
+from nmrawr.spectrum import Axis, Spectrum  # noqa: E402
 
 H = Axis("HN", 200, 600.0, 2400.0, 10.0, 0.0, "1H")  # 4 ppm from 10 ppm down
 N = Axis("15N", 100, 60.8, 60.8 * 30, 135.0, 0.0, "15N")  # 30 ppm from 135 ppm down
@@ -230,7 +230,7 @@ def test_workspace_reads_each_file_once(tmp_path, monkeypatch):
         calls.append(path)
         return hsqc()
 
-    monkeypatch.setattr("nmrtools.gui.model.io.read_spectrum", fake_read)
+    monkeypatch.setattr("nmrawr.gui.model.io.read_spectrum", fake_read)
     ws = Workspace()
     p = tmp_path / "a.nv"
     p.write_text("")
@@ -280,7 +280,7 @@ def test_redraw_log_summarises_gestures(caplog):
     r = RedrawLog("w")
     for ms in (10.0, 20.0, 30.0):
         r.record("pan", ms, 1000)
-    with caplog.at_level(logging.INFO, logger="nmrtools.gui.timing"):
+    with caplog.at_level(logging.INFO, logger="nmrawr.gui.timing"):
         lines = r.flush()
     assert lines == ["w: pan: 3 redraws, median 20.0 ms, max 30.0 ms (1000 vertices)"]
     assert "median 20.0 ms" in caplog.text

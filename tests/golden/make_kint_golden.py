@@ -1,11 +1,11 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Regenerate kint_reference.json from pacilab/hdx-rates-mixtures (the code nmrtools.kint ports;
+"""Regenerate kint_reference.json from pacilab/hdx-rates-mixtures (the code nmrawr.kint ports;
 copied from hxex, tests/golden).
 
 Usage: python tests/golden/make_kint_golden.py /path/to/hdx-rates-mixtures OUT.json [--rounded]
 
 The reference rounds intermediate values (rates to 1e-6 /s, factors to 0.01), which hxex.kint
-and nmrtools.kint do not; by default its ``.round(n)`` calls are stripped from a copy of its
+and nmrawr.kint do not; by default its ``.round(n)`` calls are stripped from a copy of its
 code, so the rates should agree to floating-point precision (with ``--rounded``: to about 2 %).
 Needs numpy and
 pandas (the reference's dependencies); run it in its own environment. It is not used by the test

@@ -1,4 +1,4 @@
-# nmrtools
+# NMRawr
 
 Comparison of NMR peak lists — assigned chemical shift perturbations (CSP) and assignment-free
 chemical shift distances (CSD) — and, in later phases, automatic tracking of peaks through
@@ -22,9 +22,9 @@ The viewer needs the `gui` extra (Qt for Python, pyqtgraph; `.[dev]` includes it
 
 ```bash
 uv pip install --python .venv/bin/python -e ".[gui]"
-.venv/bin/nmrtools-gui spectrum1.nv spectrum2.nv ...       # or python -m nmrtools.gui
-.venv/bin/nmrtools-gui --bench spectrum1.nv ... cbcanh.nv  # time redraws on this machine
-.venv/bin/nmrtools-gui work.nmrsession                     # reopen a saved session
+.venv/bin/nmrawr-gui spectrum1.nv spectrum2.nv ...       # or python -m nmrawr.gui
+.venv/bin/nmrawr-gui --bench spectrum1.nv ... cbcanh.nv  # time redraws on this machine
+.venv/bin/nmrawr-gui work.nmrsession                     # reopen a saved session
 ```
 
 The spectra given open overlaid in one Spectra window. In a Spectra window: left click
@@ -52,8 +52,8 @@ writes `.xpk` (a new file by default), keeping unchanged fields as read.
 
 ```python
 import glob
-from nmrtools import compare, io, peaks, plots
-from nmrtools.sequence import Sequence, apply_sequence
+from nmrawr import compare, io, peaks, plots
+from nmrawr.sequence import Sequence, apply_sequence
 
 table = io.load_peaklists(sorted(glob.glob("peaklists/*.xpk")))   # or .list, .str, .nef
 # a BMRB entry as an HSQC peak table, with its sequence: io.read_bmrb(36081).table / .sequences
@@ -74,7 +74,7 @@ nearest = compare.peak_distances(table, ref, other, pairing=csd.pairings[(ref, o
 plots.plot_residue_bars(per_residue, nearest, other, csd.pairings[(ref, other)]).savefig("bars.pdf")
 
 # colour a structure by the CSPs (matched by residue number; Trp indoles on NE1 as spheres)
-from nmrtools import export
+from nmrawr import export
 values = export.residue_values(per_residue, "csp", atoms=["HN", "HE1"])
 scale = export.write_pymol_script(values, "csp.pml", "1x23 and chain A", title=f"{other} vs {ref}")
 plots.plot_colorbar(scale, "CSP, ppm").savefig("csp_colorbar.pdf")

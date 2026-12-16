@@ -5,15 +5,15 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from nmrtools.kint import ExchangeConditions, intrinsic_rates
-from nmrtools.sequence import Sequence
+from nmrawr.kint import ExchangeConditions, intrinsic_rates
+from nmrawr.sequence import Sequence
 
 GOLDEN = Path(__file__).parent / "golden" / "kint_reference.json"
 
 
 def test_rates_match_the_reference_code():
     """pacilab/hdx-rates-mixtures with its rounding removed (tests/golden/make_kint_golden.py),
-    the code the HDX-NMR notebooks call with rounding: nmrtools does not round (docs/PLAN.md,
+    the code the HDX-NMR notebooks call with rounding: nmrawr does not round (docs/PLAN.md,
     deliberate differences)."""
     data = json.loads(GOLDEN.read_text())
     assert not data["rounded"] and len(data["cases"]) > 100

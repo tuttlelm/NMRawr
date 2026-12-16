@@ -3,8 +3,8 @@ import os
 
 import pytest
 
-from nmrtools import io
-from nmrtools.sequence import apply_sequence
+from nmrawr import io
+from nmrawr.sequence import apply_sequence
 
 # entity numbered 1-5 by BMRB, 11-15 by the authors
 STAR = """data_test
@@ -195,7 +195,7 @@ def test_load_peaklists_reads_star_and_nef(star_path, tmp_path):
     assert set(t["peaklist"]) == {"prot", "x_shifts_default", "x_hsqc"}
 
 
-@pytest.mark.skipif(not os.environ.get("NMRTOOLS_ONLINE"), reason="set NMRTOOLS_ONLINE=1")
+@pytest.mark.skipif(not os.environ.get("NMRAWR_ONLINE"), reason="set NMRAWR_ONLINE=1")
 def test_read_bmrb_online():
     d = io.read_bmrb(36081)
     t = d.table
@@ -385,7 +385,7 @@ def test_nmrview_v3_save_without_data_line(tmp_path):
 
 
 def test_parse_star_quotes_and_text_fields():
-    from nmrtools.io.star21 import parse_star
+    from nmrawr.io.star21 import parse_star
 
     frames = parse_star(
         "data_x\n_tag1 'it''s quoted'\n_tag2\n;\nmulti\nline\n;\n_tag3 \"a b\"\n"

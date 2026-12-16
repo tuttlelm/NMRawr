@@ -1,8 +1,8 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 import pytest
 
-from nmrtools import checks
-from nmrtools import peaks as pk
+from nmrawr import checks
+from nmrawr import peaks as pk
 from tests.conftest import make_peaks
 
 # residue 5 is a Trp: backbone near 8.35/128.4, indole near 9.07/128.1 (FimH W103-like)

@@ -5,10 +5,10 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from nmrtools import compare, export, io, plots
-from nmrtools import peaks as pk
-from nmrtools.nomenclature import bonded_carbon
-from nmrtools.sequence import Sequence, check_numbering
+from nmrawr import compare, export, io, plots
+from nmrawr import peaks as pk
+from nmrawr.nomenclature import bonded_carbon
+from nmrawr.sequence import Sequence, check_numbering
 from tests.conftest import make_peaks
 
 CHSQC = """label dataset sw sf

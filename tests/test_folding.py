@@ -9,12 +9,12 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from nmrtools import compare, folding, io
-from nmrtools import peaks as pk
-from nmrtools.picking import pick_peaks
-from nmrtools.spectrum import Axis, Spectrum
+from nmrawr import compare, folding, io
+from nmrawr import peaks as pk
+from nmrawr.picking import pick_peaks
+from nmrawr.spectrum import Axis, Spectrum
 
-DATA = Path(os.environ.get("NMRTOOLS_TESTDATA", "/data/tuttle/nmrdata"))
+DATA = Path(os.environ.get("NMRAWR_TESTDATA", "/data/tuttle/nmrdata"))
 CNAD = DATA / "cnAD_ABD1"
 
 TOP, SW = 38.3, 35.0  # a narrow 13C window: (3.3, 38.3]
@@ -160,7 +160,7 @@ def test_check_windows(caplog):
 
 def test_csd_warns_once(caplog):
     t = _table()
-    with caplog.at_level(logging.WARNING, logger="nmrtools.folding"):
+    with caplog.at_level(logging.WARNING, logger="nmrawr.folding"):
         compare.csd_matrix(t, ["narrow", "assigned"])
     assert caplog.text.count("true shifts of assigned") == 1
 

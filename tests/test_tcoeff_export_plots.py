@@ -4,8 +4,8 @@ import pandas as pd
 import pytest
 from matplotlib.figure import Figure
 
-from nmrtools import compare, export, plots, tcoeff
-from nmrtools import peaks as pk
+from nmrawr import compare, export, plots, tcoeff
+from nmrawr import peaks as pk
 from tests.conftest import make_peaks
 
 
@@ -60,7 +60,7 @@ def test_write_pymol_script(tmp_path):
     assert "alter (prot and chain A) and resi 4 and name CA, b=0.3" in text
     assert "alter (prot and chain A) and resi 4 and name NE1, b=0.15" in text
     assert "show spheres, (prot and chain A) and resi 4 and name NE1" in text
-    assert "color nmrtools_c" in text and "and resi 2 and name N+CA+C+O" in text
+    assert "color nmrawr_c" in text and "and resi 2 and name N+CA+C+O" in text
     assert "resi \\-3 and name CA" in text  # negative number escaped
     assert "cmd.count_atoms(s) == 0" in text  # numbering check
     # the same value gets the same colour
@@ -127,12 +127,12 @@ def test_pymol_comments_have_no_semicolons(tmp_path):
 
 
 def test_palettes_titration_in_order_temperature_spread(caplog):
-    from nmrtools.plots import SERIES_COLORS, TITRATION_COLORS, palette_colors
+    from nmrawr.plots import SERIES_COLORS, TITRATION_COLORS, palette_colors
 
     # the owner's titration colours, in order
     assert palette_colors("titration", 6) == ["#000000", "#ff0000", "#00cc33", "#0000ff",
                                               "#ffcc00", "#00cccc"]  # fmt: skip
-    with caplog.at_level("WARNING", logger="nmrtools.plots"):
+    with caplog.at_level("WARNING", logger="nmrawr.plots"):
         long = palette_colors("titration", len(TITRATION_COLORS) + 2)
     assert long[-2:] == list(TITRATION_COLORS[:2]) and "colours repeat" in caplog.text
     # temperature: blue cold to red hot, ends kept; interpolated past its length

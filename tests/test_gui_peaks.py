@@ -9,15 +9,15 @@ import pytest
 
 pytest.importorskip("contourpy")
 
-from nmrtools.gui.model import WindowAxes, Workspace  # noqa: E402
-from nmrtools.gui.peakview import (  # noqa: E402
+from nmrawr.gui.model import WindowAxes, Workspace  # noqa: E402
+from nmrawr.gui.peakview import (  # noqa: E402
     PeakListView,
     list_dims,
     paler,
     plane_classes,
     resolve_dims,
 )
-from nmrtools.peaklists import ListDim, PeakList  # noqa: E402
+from nmrawr.peaklists import ListDim, PeakList  # noqa: E402
 
 
 def _list(nuclei, rows, name="l", widths=None) -> PeakList:
@@ -132,7 +132,7 @@ def qt_env():
 
 
 def _window(qtbot, hub, spectrum, name=None):
-    from nmrtools.gui.model import Dataset
+    from nmrawr.gui.model import Dataset
 
     d = hub.workspace.add(Dataset.from_spectrum(spectrum, name))
     w = hub.new_window([d])
@@ -153,7 +153,7 @@ def _3d_list(tmp_path, hub):
 
 
 def test_window_shows_a_3d_list_by_plane(qtbot, qt_env, tmp_path):
-    from nmrtools.gui.spectra_window import Hub
+    from nmrawr.gui.spectra_window import Hub
     from tests.test_gui_model import three_d
 
     hub = Hub()
@@ -208,8 +208,8 @@ def test_window_shows_a_3d_list_by_plane(qtbot, qt_env, tmp_path):
 
 
 def test_colour_by_groups(qtbot, qt_env, tmp_path):
-    from nmrtools.gui.peakview import peak_groups
-    from nmrtools.gui.spectra_window import Hub
+    from nmrawr.gui.peakview import peak_groups
+    from nmrawr.gui.spectra_window import Hub
     from tests.test_gui_model import hsqc
     from tests.test_io import XPK
 
@@ -251,7 +251,7 @@ def test_colour_by_groups(qtbot, qt_env, tmp_path):
 
 
 def test_centre_on_peak_and_selection(qtbot, qt_env, tmp_path):
-    from nmrtools.gui.spectra_window import Hub
+    from nmrawr.gui.spectra_window import Hub
     from tests.test_gui_model import three_d
 
     hub = Hub()
@@ -281,7 +281,7 @@ def test_centre_on_peak_and_selection(qtbot, qt_env, tmp_path):
 
 
 def test_peaks_tab_dimensions_and_removal(qtbot, qt_env, tmp_path):
-    from nmrtools.gui.spectra_window import Hub
+    from nmrawr.gui.spectra_window import Hub
     from tests.test_gui_model import hsqc
 
     hub = Hub()
@@ -312,9 +312,9 @@ def test_peaks_tab_dimensions_and_removal(qtbot, qt_env, tmp_path):
 
 
 def test_list_colours(qtbot, qt_env, tmp_path):
-    from nmrtools.gui.model import Dataset
-    from nmrtools.gui.peakview import LIST_COLORS
-    from nmrtools.gui.spectra_window import Hub
+    from nmrawr.gui.model import Dataset
+    from nmrawr.gui.peakview import LIST_COLORS
+    from nmrawr.gui.spectra_window import Hub
     from tests.test_gui_model import hsqc
     from tests.test_io import XPK
 
@@ -339,7 +339,7 @@ def test_list_colours(qtbot, qt_env, tmp_path):
 def test_peak_table_window(qtbot, qt_env, tmp_path):
     from PySide6 import QtCore
 
-    from nmrtools.gui.spectra_window import Hub
+    from nmrawr.gui.spectra_window import Hub
     from tests.test_gui_model import three_d
 
     hub = Hub()
@@ -381,12 +381,12 @@ def test_peak_table_window(qtbot, qt_env, tmp_path):
 def test_main_window_peak_lists_and_sessions(qtbot, qt_env, tmp_path, monkeypatch):
     import shutil
 
-    from nmrtools.gui import session as sessions
-    from nmrtools.gui.main_window import MainWindow
-    from nmrtools.gui.spectra_window import Hub
+    from nmrawr.gui import session as sessions
+    from nmrawr.gui.main_window import MainWindow
+    from nmrawr.gui.spectra_window import Hub
     from tests.test_gui_model import three_d
 
-    monkeypatch.setattr("nmrtools.gui.model.io.read_spectrum", lambda path: three_d())
+    monkeypatch.setattr("nmrawr.gui.model.io.read_spectrum", lambda path: three_d())
     hub = Hub()
     main = MainWindow(hub)
     qtbot.addWidget(main)
@@ -435,8 +435,8 @@ def test_main_window_peak_lists_and_sessions(qtbot, qt_env, tmp_path, monkeypatc
 def test_label_sort_is_numerical_and_arrows_go_to_peaks(qtbot, qt_env, tmp_path):
     from PySide6 import QtCore
 
-    from nmrtools.gui.peaks import natural_key
-    from nmrtools.gui.spectra_window import Hub
+    from nmrawr.gui.peaks import natural_key
+    from nmrawr.gui.spectra_window import Hub
     from tests.test_gui_model import three_d
 
     labels = ["10.HN", "2.HN", "-5.hn", "", "W103.HE1", "100.HN", "154", "154.n"]
@@ -461,7 +461,7 @@ def test_label_sort_is_numerical_and_arrows_go_to_peaks(qtbot, qt_env, tmp_path)
 
 
 def test_boxes_from_bounds_label_size_and_frame(qtbot, qt_env, tmp_path):
-    from nmrtools.gui.spectra_window import Hub
+    from nmrawr.gui.spectra_window import Hub
     from tests.test_gui_model import hsqc
     from tests.test_io import XPK
 
@@ -489,7 +489,7 @@ def test_boxes_from_bounds_label_size_and_frame(qtbot, qt_env, tmp_path):
 
 
 def test_alias_per_list_and_view_limits(qtbot, qt_env):
-    from nmrtools.gui.spectra_window import Hub
+    from nmrawr.gui.spectra_window import Hub
     from tests.test_gui_model import hsqc
 
     hub = Hub()
@@ -522,7 +522,7 @@ def test_alias_per_list_and_view_limits(qtbot, qt_env):
 
 
 def test_peaks_tab_tick_columns(qtbot, qt_env):
-    from nmrtools.gui.spectra_window import Hub
+    from nmrawr.gui.spectra_window import Hub
     from tests.test_gui_model import hsqc
 
     hub = Hub()

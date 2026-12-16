@@ -6,9 +6,9 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from nmrtools import compare, io, sequence, tracking
-from nmrtools import peaks as pk
-from nmrtools._deprecation import NmrtoolsDeprecationWarning
+from nmrawr import compare, io, sequence, tracking
+from nmrawr import peaks as pk
+from nmrawr._deprecation import NmrawrDeprecationWarning
 from tests.conftest import make_peaks
 from tests.test_io import XPK
 
@@ -26,62 +26,62 @@ def _old(table):
 
 
 def test_old_column_renamed_with_a_warning(table):
-    with pytest.warns(NmrtoolsDeprecationWarning, match="column 'sample' is now 'peaklist'"):
+    with pytest.warns(NmrawrDeprecationWarning, match="column 'sample' is now 'peaklist'"):
         t = pk.make_table(_old(table))
     assert "sample" not in t.columns
     assert pk.peaklists(t) == ["A", "B"]
 
 
 def test_warning_points_at_the_caller(table):
-    with pytest.warns(NmrtoolsDeprecationWarning) as rec:
+    with pytest.warns(NmrawrDeprecationWarning) as rec:
         compare.csd_matrix(_old(table))
     assert {w.filename for w in rec} == {__file__}
 
 
 def test_old_column_accepted_where_a_table_is_used_directly(table):
     old = _old(table)
-    with pytest.warns(NmrtoolsDeprecationWarning):
+    with pytest.warns(NmrawrDeprecationWarning):
         r = compare.csd_matrix(old)
     assert r.peaklists == ["A", "B"]
-    with pytest.warns(NmrtoolsDeprecationWarning):
+    with pytest.warns(NmrawrDeprecationWarning):
         c = compare.assigned_csp(old, "A")
     assert c["peaklist"].unique().tolist() == ["B"]
-    with pytest.warns(NmrtoolsDeprecationWarning):
+    with pytest.warns(NmrawrDeprecationWarning):
         assert len(pk.renumber(old, offset=1)) == 4
 
 
 def test_both_columns_keep_sample_as_an_extra_column(table):
     t = table.assign(sample="WT + mannose")
-    with pytest.warns(NmrtoolsDeprecationWarning, match="columns 'peaklist' and 'sample'"):
+    with pytest.warns(NmrawrDeprecationWarning, match="columns 'peaklist' and 'sample'"):
         out = pk.make_table(t)
     assert (out["sample"] == "WT + mannose").all()
     # every use warns while the old name is deprecated: such a table most likely comes from a
     # script that still names lists with "sample"
-    with pytest.warns(NmrtoolsDeprecationWarning):
+    with pytest.warns(NmrawrDeprecationWarning):
         assert pk.peaklists(out) == ["A", "B"]
 
 
 def test_old_function_names(table):
-    with pytest.warns(NmrtoolsDeprecationWarning, match=r"samples\(\) is now peaklists\(\)"):
+    with pytest.warns(NmrawrDeprecationWarning, match=r"samples\(\) is now peaklists\(\)"):
         assert pk.samples(table) == ["A", "B"]
-    with pytest.warns(NmrtoolsDeprecationWarning, match="sample_rows"):
+    with pytest.warns(NmrawrDeprecationWarning, match="sample_rows"):
         assert len(pk.sample_rows(table, "A")) == 2
-    with pytest.warns(NmrtoolsDeprecationWarning, match="sample_nucleus"):
+    with pytest.warns(NmrawrDeprecationWarning, match="sample_nucleus"):
         assert pk.sample_nucleus(table, "A") is None
 
 
 def test_old_keyword_arguments(table, tmp_path):
-    with pytest.warns(NmrtoolsDeprecationWarning, match="argument 'sample' is now 'peaklist'"):
+    with pytest.warns(NmrawrDeprecationWarning, match="argument 'sample' is now 'peaklist'"):
         assert len(pk.label_shifts(table, sample="B")) == 2
-    with pytest.warns(NmrtoolsDeprecationWarning, match="argument 'samples' is now 'peaklists'"):
+    with pytest.warns(NmrawrDeprecationWarning, match="argument 'samples' is now 'peaklists'"):
         r = compare.csd_matrix(table, samples=["B", "A"])
     assert r.peaklists == ["B", "A"]
     path = tmp_path / "x.xpk"
     path.write_text(XPK)
-    with pytest.warns(NmrtoolsDeprecationWarning):
+    with pytest.warns(NmrawrDeprecationWarning):
         t = io.read_peaklist(path, sample="ref")
     assert pk.peaklists(t) == ["ref"]
-    with pytest.warns(NmrtoolsDeprecationWarning):
+    with pytest.warns(NmrawrDeprecationWarning):
         t = io.load_peaklists([path], samples=["ref2"])
     assert pk.peaklists(t) == ["ref2"]
 
@@ -93,25 +93,25 @@ def test_old_and_new_keyword_together_is_an_error(table):
 
 def test_old_attribute_names(table):
     r = compare.csd_matrix(table)
-    with pytest.warns(NmrtoolsDeprecationWarning, match="CsdResult.samples"):
+    with pytest.warns(NmrawrDeprecationWarning, match="CsdResult.samples"):
         assert r.samples == ["A", "B"]
     p = r.pairings[("A", "B")]
-    with pytest.warns(NmrtoolsDeprecationWarning, match="Pairing.sample is"):
+    with pytest.warns(NmrawrDeprecationWarning, match="Pairing.sample is"):
         assert p.sample == "B"
-    with pytest.warns(NmrtoolsDeprecationWarning, match="Pairing.n_sample"):
+    with pytest.warns(NmrawrDeprecationWarning, match="Pairing.n_sample"):
         assert p.n_sample == 2
     check = sequence.check_numbering(table, sequence.Sequence("MAG", start=1))["A"]
-    with pytest.warns(NmrtoolsDeprecationWarning, match="NumberingCheck.sample"):
+    with pytest.warns(NmrawrDeprecationWarning, match="NumberingCheck.sample"):
         assert check.sample == "A"
     res = tracking.TrackResult(["A", "B"], np.array([0.0, 1.0]), pd.DataFrame(), pd.DataFrame(),
                                0.01, 5.0, 1, 0.02)  # fmt: skip
-    with pytest.warns(NmrtoolsDeprecationWarning, match="TrackResult.samples"):
+    with pytest.warns(NmrawrDeprecationWarning, match="TrackResult.samples"):
         assert res.samples == ["A", "B"]
 
 
 def test_track_series_old_names(table):
     fixed = pd.DataFrame({"track": [0], "sample": ["B"], "peak": [0]})
-    with pytest.warns(NmrtoolsDeprecationWarning) as rec:
+    with pytest.warns(NmrawrDeprecationWarning) as rec:
         res = tracking.track_series(_old(table), samples=["A", "B"], reference="A", fixed=fixed,
                                     leftover=False)  # fmt: skip
     text = " ".join(str(w.message) for w in rec)

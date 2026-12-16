@@ -11,9 +11,9 @@ pytest.importorskip("pyqtgraph")
 
 from PySide6 import QtCore, QtGui, QtWidgets  # noqa: E402
 
-from nmrtools import io  # noqa: E402
-from nmrtools.gui.model import Dataset  # noqa: E402
-from nmrtools.gui.spectra_window import Hub  # noqa: E402
+from nmrawr import io  # noqa: E402
+from nmrawr.gui.model import Dataset  # noqa: E402
+from nmrawr.gui.spectra_window import Hub  # noqa: E402
 from tests.test_gui_model import hsqc, three_d  # noqa: E402
 
 Qt = QtCore.Qt
@@ -177,8 +177,8 @@ def test_add_at_crosshair_to_a_3d_list(qtbot, hub, tmp_path):
 
 
 def test_table_edits_save_and_sessions(qtbot, hub, tmp_path, monkeypatch):
-    from nmrtools.gui import session as sessions
-    from nmrtools.gui.main_window import MainWindow
+    from nmrawr.gui import session as sessions
+    from nmrawr.gui.main_window import MainWindow
     from tests.test_io import XPK
 
     src = tmp_path / "a.xpk"
@@ -205,7 +205,7 @@ def test_table_edits_save_and_sessions(qtbot, hub, tmp_path, monkeypatch):
     # saved under a new name by default; the list then refers to it
     monkeypatch.setattr(QtWidgets.QFileDialog, "getSaveFileName",
                         lambda *a, **k: (k.get("dir", a[2] if len(a) > 2 else ""), ""))
-    from nmrtools.gui.peaks import save_dialog
+    from nmrawr.gui.peaks import save_dialog
 
     saved = save_dialog(w, hub, pl)
     assert saved == str(tmp_path / "a_edited.xpk") and pl.path == saved
@@ -242,7 +242,7 @@ def test_table_edits_save_and_sessions(qtbot, hub, tmp_path, monkeypatch):
     assert not hub.is_modified(pl) and (tmp_path / "a_edited.xpk.bak2").exists()
     assert io.read_xpk(saved).set_index("peak").loc[0, "comment"] == "again"
     # the dialog: leaving the list out keeps the session selected
-    from nmrtools.gui.main_window import UnsavedDialog
+    from nmrawr.gui.main_window import UnsavedDialog
 
     pl.update(0, comment="once more")
     hub.modified.add(id(pl))
@@ -307,8 +307,8 @@ def test_fixed_peaks_left_by_recentring(qtbot, hub):
 
 
 def test_saving_nef_and_xpk_with_fixed_peaks(qtbot, hub, tmp_path, monkeypatch):
-    from nmrtools.gui import peaks
-    from nmrtools.gui.main_window import MainWindow
+    from nmrawr.gui import peaks
+    from nmrawr.gui.main_window import MainWindow
     from tests.test_io import XPK
 
     dialogs = []
@@ -368,8 +368,8 @@ def test_saving_nef_and_xpk_with_fixed_peaks(qtbot, hub, tmp_path, monkeypatch):
 
 
 def test_saving_sparky_says_what_is_left_out(qtbot, hub, tmp_path, monkeypatch):
-    from nmrtools.gui import peaks
-    from nmrtools.gui.main_window import MainWindow
+    from nmrawr.gui import peaks
+    from nmrawr.gui.main_window import MainWindow
     from tests.test_io import XPK
 
     monkeypatch.setattr(QtWidgets.QFileDialog, "getSaveFileName",

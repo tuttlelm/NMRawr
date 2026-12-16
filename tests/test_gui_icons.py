@@ -9,10 +9,10 @@ pytest.importorskip("pyqtgraph")
 
 from PySide6 import QtGui, QtWidgets  # noqa: E402
 
-from nmrtools.gui import icons  # noqa: E402
-from nmrtools.gui.main_window import MainWindow  # noqa: E402
-from nmrtools.gui.session import Session, WindowState  # noqa: E402
-from nmrtools.gui.spectra_window import Hub  # noqa: E402
+from nmrawr.gui import icons  # noqa: E402
+from nmrawr.gui.main_window import MainWindow  # noqa: E402
+from nmrawr.gui.session import Session, WindowState  # noqa: E402
+from nmrawr.gui.spectra_window import Hub  # noqa: E402
 from tests.test_gui import _window  # noqa: E402
 from tests.test_gui_model import hsqc  # noqa: E402
 

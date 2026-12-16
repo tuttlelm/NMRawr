@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Peak lists with every dimension kept (`nmrtools.peaklists`, `io.read_peaklists_nd`)."""
+"""Peak lists with every dimension kept (`nmrawr.peaklists`, `io.read_peaklists_nd`)."""
 
 import logging
 import os
@@ -9,12 +9,12 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from nmrtools import io
-from nmrtools.peaklists import PeakList
+from nmrawr import io
+from nmrawr.peaklists import PeakList
 from tests.test_io import XPK
 from tests.test_star import NEF, STAR
 
-DATA = Path(os.environ.get("NMRTOOLS_TESTDATA", "/data/tuttle/nmrdata"))
+DATA = Path(os.environ.get("NMRAWR_TESTDATA", "/data/tuttle/nmrdata"))
 
 # a 3D HNCACB-type list: HN, 13C, 15N; the second peak labelled in 15N only
 XPK_3D = """label dataset sw sf
@@ -129,7 +129,7 @@ def test_star_lists_as_two_dimensions_and_nef_shifts(tmp_path):
 
 
 def test_from_table_keeps_raw_labels():
-    from nmrtools import peaks as pk
+    from nmrawr import peaks as pk
 
     t = pk.make_table([
         {"peaklist": "a", "peak": 4, "ppm_h": 8.1, "ppm_x": 120.0, "nucleus_x": "15N",
@@ -150,7 +150,7 @@ def test_real_lists_read_whole():
     """Every .xpk among the first 400 under the test data that parses at all reads with all its
     dimensions, every dimension's nucleus is known, and where the peak table reader works the
     tables agree."""
-    from nmrtools.io.xpk import parse_xpk
+    from nmrawr.io.xpk import parse_xpk
 
     files = sorted(DATA.rglob("*.xpk"))[:400]
     assert files
@@ -195,7 +195,7 @@ def test_editing_keeps_numbers_and_the_table(tmp_path):
 
 
 def test_xpk_round_trip_keeps_unchanged_fields(tmp_path):
-    from nmrtools.io.xpk import parse_xpk
+    from nmrawr.io.xpk import parse_xpk
 
     src = _write(tmp_path, "hncacb.xpk", XPK_3D.replace("{0.0} {} {12.N}", "{0.0} {x} {12.N}"))
     (pl,) = io.read_peaklists_nd(src)
@@ -233,7 +233,7 @@ def test_write_xpk_from_another_format(tmp_path):
 def test_real_lists_written_back_as_read(tmp_path):
     """Every readable .xpk among the first 400 under the test data is written back field for
     field as read, and its peak table made again from the peaks equals the reader's."""
-    from nmrtools.io.xpk import parse_xpk
+    from nmrawr.io.xpk import parse_xpk
 
     out = tmp_path / "x.xpk"
     n = 0

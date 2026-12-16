@@ -14,16 +14,16 @@ pytest.importorskip("pyqtgraph")
 
 from PySide6 import QtCore, QtGui, QtWidgets  # noqa: E402
 
-from nmrtools.gui.bench import bench_window  # noqa: E402
-from nmrtools.gui.contours import level_key  # noqa: E402
-from nmrtools.gui.main_window import MainWindow  # noqa: E402
-from nmrtools.gui.model import Dataset  # noqa: E402
-from nmrtools.gui.spectra_window import Hub, SpectraWindow  # noqa: E402
+from nmrawr.gui.bench import bench_window  # noqa: E402
+from nmrawr.gui.contours import level_key  # noqa: E402
+from nmrawr.gui.main_window import MainWindow  # noqa: E402
+from nmrawr.gui.model import Dataset  # noqa: E402
+from nmrawr.gui.spectra_window import Hub, SpectraWindow  # noqa: E402
 from tests.test_gui_model import N, hsqc, three_d  # noqa: E402
 
 Qt = QtCore.Qt
 N_PLANES = N.size
-DATA = Path(os.environ.get("NMRTOOLS_TESTDATA", "/data/tuttle/nmrdata"))
+DATA = Path(os.environ.get("NMRAWR_TESTDATA", "/data/tuttle/nmrdata"))
 FIMH = DATA / "FimH/10-24-20_15NLDK12_TempStudy/15NK12LD/nv_files"
 
 
@@ -445,7 +445,7 @@ def test_a_dataset_without_the_window_nuclei_is_not_shown(qtbot, hub):
 
 
 def test_contours_in_the_background_with_progress_stop_and_a_cap(qtbot, hub, monkeypatch):
-    from nmrtools.gui import spectra_window as swm
+    from nmrawr.gui import spectra_window as swm
 
     monkeypatch.setattr(swm, "INLINE_MS", 0)  # one plane at once, the rest in the background
     monkeypatch.setattr(swm, "TICK_MS", 0)  # one plane per slice
@@ -493,7 +493,7 @@ def test_level_step_on_an_overlay_draws_every_dataset(qtbot, hub, monkeypatch):
     """A level step on an overlay computed over several slices draws every dataset, also those
     computed in a slice that ended before partial results were due (BARD1 six-HSQC overlay,
     16 Dec 2026: the middle datasets were left without contours until "shown" was toggled)."""
-    from nmrtools.gui import spectra_window as swm
+    from nmrawr.gui import spectra_window as swm
 
     monkeypatch.setattr(swm, "INLINE_MS", 0)
     monkeypatch.setattr(swm, "TICK_MS", 0)  # one plane per slice
@@ -511,7 +511,7 @@ def test_level_step_on_an_overlay_draws_every_dataset(qtbot, hub, monkeypatch):
 
 
 def _homonuclear():
-    from nmrtools.spectrum import Axis, Spectrum
+    from nmrawr.spectrum import Axis, Spectrum
 
     h1 = Axis("H", 120, 600.0, 6000.0, 10.0, 0.0, "1H")
     hn = Axis("HN", 150, 600.0, 6000.0, 10.0, 0.0, "1H")
@@ -610,7 +610,7 @@ def test_redraws_are_timed_and_summarised(qtbot, hub, caplog):
     w.plot.viewport().repaint()  # not a gesture (a tooltip, focus): not counted as a pan
     assert len(w.timing.history["pan"]) == 1 and w.timing.history.get("other")
     assert not any(it.acceptHoverEvents() and it.isVisible() for it in w.plot.scene().items())
-    with caplog.at_level(logging.INFO, logger="nmrtools.gui.timing"):
+    with caplog.at_level(logging.INFO, logger="nmrawr.gui.timing"):
         w.timing.flush()
     assert "pan:" in caplog.text and "redraws" in caplog.text
     assert w.timing_label.text().startswith("draw ")
@@ -624,7 +624,7 @@ def test_bench_steps(qtbot, hub):
 
 
 def test_main_window_opens_lists_and_logs(qtbot, hub, monkeypatch, tmp_path):
-    monkeypatch.setattr("nmrtools.gui.model.io.read_spectrum", lambda path: hsqc())
+    monkeypatch.setattr("nmrawr.gui.model.io.read_spectrum", lambda path: hsqc())
     main = MainWindow(hub)
     qtbot.addWidget(main)
     p = tmp_path / "a.nv"
@@ -679,9 +679,9 @@ def test_crosshair_follows_a_drag(qtbot, hub):
 
 def _fake_files(tmp_path, monkeypatch, spectra: dict):
     """Files named after ``spectra``'s keys, read as those spectra."""
-    from nmrtools.gui import session as sessions  # noqa: F401 (the module under test)
+    from nmrawr.gui import session as sessions  # noqa: F401 (the module under test)
 
-    monkeypatch.setattr("nmrtools.gui.model.io.read_spectrum",
+    monkeypatch.setattr("nmrawr.gui.model.io.read_spectrum",
                         lambda path: spectra[Path(path).stem])  # fmt: skip
     paths = {}
     for name in spectra:
@@ -701,7 +701,7 @@ def _comparable(state):
 
 
 def test_session_round_trip(qtbot, hub, tmp_path, monkeypatch):
-    from nmrtools.gui import session as sessions
+    from nmrawr.gui import session as sessions
 
     paths = _fake_files(tmp_path, monkeypatch,
                         {"a": hsqc(), "b": hsqc(seed=1), "c": three_d()})  # fmt: skip
@@ -853,7 +853,7 @@ def test_crosshair_fields_typed_in_move_the_crosshairs(qtbot, hub):
 
 
 def test_crosshair_bar_text(qtbot):
-    from nmrtools.gui.readout import CrosshairBar
+    from nmrawr.gui.readout import CrosshairBar
     from tests.test_gui_model import H
 
     bar = CrosshairBar(lambda *a: None)
@@ -902,7 +902,7 @@ def test_level_steps_build_one_path_and_come_together(qtbot, hub):
 
 
 def test_level_brake_and_back_at_the_limit(qtbot, hub, monkeypatch):
-    from nmrtools.gui import spectra_window as swm
+    from nmrawr.gui import spectra_window as swm
 
     w = _window(qtbot, hub, three_d())
     w.set_axes("1H", "13C", "15N")
@@ -991,7 +991,7 @@ def test_save_session_question_and_recent_sessions(qtbot, hub, tmp_path, monkeyp
 
 
 def test_save_window_and_add_session(qtbot, hub, tmp_path, monkeypatch):
-    from nmrtools.gui import session as sessions
+    from nmrawr.gui import session as sessions
 
     paths = _fake_files(tmp_path, monkeypatch, {"a": hsqc(), "b": hsqc(seed=1)})
     main = MainWindow(hub)

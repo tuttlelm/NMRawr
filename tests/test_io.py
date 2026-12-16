@@ -3,7 +3,7 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from nmrtools import io
+from nmrawr import io
 
 XPK = """label dataset sw sf
 HN 15N

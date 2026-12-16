@@ -1,9 +1,9 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 import pytest
 
-from nmrtools import compare, export
-from nmrtools import peaks as pk
-from nmrtools.sequence import NumberingError, Sequence, apply_sequence, check_numbering
+from nmrawr import compare, export
+from nmrawr import peaks as pk
+from nmrawr.sequence import NumberingError, Sequence, apply_sequence, check_numbering
 from tests.conftest import make_peaks
 
 

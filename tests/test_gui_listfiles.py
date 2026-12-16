@@ -13,9 +13,9 @@ pytest.importorskip("pyqtgraph")
 
 from PySide6 import QtWidgets  # noqa: E402
 
-from nmrtools import io  # noqa: E402
-from nmrtools.gui.listfiles import ChangedOnDisk, ListFiles, file_stamp  # noqa: E402
-from nmrtools.gui.spectra_window import Hub  # noqa: E402
+from nmrawr import io  # noqa: E402
+from nmrawr.gui.listfiles import ChangedOnDisk, ListFiles, file_stamp  # noqa: E402
+from nmrawr.gui.spectra_window import Hub  # noqa: E402
 from tests.test_io import XPK  # noqa: E402
 
 
@@ -78,7 +78,7 @@ def test_list_files_state_and_signals(qtbot, tmp_path):
 
 
 def test_saving_over_a_file_changed_elsewhere(qtbot, opened, monkeypatch):
-    from nmrtools.gui import peaks
+    from nmrawr.gui import peaks
 
     hub, pl, src = opened
     pl.update(1, comment="here")
@@ -126,7 +126,7 @@ def test_reload_and_undo(qtbot, opened):
 
 
 def test_main_window_offers_reload(qtbot, opened, monkeypatch):
-    from nmrtools.gui.main_window import MainWindow
+    from nmrawr.gui.main_window import MainWindow
 
     hub, pl, src = opened
     main = MainWindow(hub)
