@@ -545,18 +545,40 @@ When a label's residue name differs from the sequence, the label's is kept unles
 ## To do
 
 Candidates from the BARD1 IDR analyses (Dec 2026; scripts in
-`/data/tuttle/nmrdata/BARD1/claude_analysis/`). None is designed yet; each needs discussion
-first.
+`/data/tuttle/nmrdata/BARD1/claude_analysis/`). Except where noted, none is designed yet; each
+needs discussion first.
 
-- **Re-centring a hand list on picked maxima** (`recentred_lists/recentre.py`):
-  - one-to-one Hungarian matching of list peaks to picked maxima within a few points;
-  - a report of what moved and what was kept;
-  - deliberate placements (shoulders, carried-forward or placeholder peaks) must be left
-    unchanged and not merged.
+- **Re-centring a hand list on picked maxima** (`recentred_lists/recentre.py`). Mostly covered
+  by `picking.recentre` (606f9ad):
+  - it never moves two peaks onto one maximum;
+  - it leaves a peak in place when no maximum above the threshold is near;
+  - it notes why each peak that stays did not move.
 
-  The BARD1 script decides what to keep with the owner's label-confidence convention, which is
-  specific to the owner and must not go into nmrtools. The library version needs a general way to mark peaks
-  as fixed.
+  Comparison on the six BARD1 DNA-bound lists (141-216, IDRPROX, IDRDIST, each with dsDNA and
+  bubble DNA; 358 peaks; threshold 5 x noise in both):
+  - **Matching made no difference.** `recentre` gives a contested maximum to the nearest peak;
+    the BARD1 script used optimal (Hungarian) matching. The lists have 11 contested maxima,
+    and both gave the same results. Not worth changing unless a case turns up.
+  - **Placeholders moved (the real gap).** The script never moved the owner's N-column-only
+    peaks (placeholders or original positions for broadened residues, 38 in these lists).
+    `recentre` moved 12 of them by more than one point, five by 2-3.9 points (141-216 bubble
+    DNA: 144, 145, 146, 147 and 206). The threshold guard does not protect them: a maximum of
+    another residue, or of the broadened peak's remains, is within reach.
+  - **Reach.** `recentre` searches up to `radius` = 4 points along each axis; the script used
+    3 points of combined distance. So `recentre` also moved four strong peaks that the
+    script had kept (141-216 dsDNA 196, 200 and an unlabelled peak; bubble DNA 199), each by
+    about 0.01 ppm ¹H and 0.04-0.11 ppm ¹⁵N onto a free maximum (SNR 54-384). These look like
+    correct re-centrings; they show that the default reach decides how far a hand position
+    may be off before it is trusted rather than moved.
+
+  What remains:
+  - **Fixed peaks:** a way to keep chosen peaks in place whatever is nearby, for
+    placeholders and deliberate positions. The BARD1 script chose them by the owner's
+    label-confidence convention, which is specific to the owner and must not go into
+    nmrtools. The library needs a general mechanism: an `ids` set to skip, or a per-peak
+    flag that the GUI can set and that is saved with the list. No such flag exists yet.
+  - **Reach:** decide the default `radius`, and whether it should be per axis (as now) or a
+    combined distance.
 - **Chaining transfers through a titration** (`124-270/idr124.py`): transfer the reference
   assignments to the first point, then each point from the previous one, so that large total
   shifts are followed in small steps. This overlaps with the tracker; decide whether it belongs
