@@ -1120,3 +1120,40 @@ def test_tick_columns_select_all_and_none(qtbot, hub):
     assert w.selected() == [] and not t.controls["count"].isEnabled()
     t.set_all("selected", True)
     assert w.selected() == w.entries
+
+
+def test_view_copied_between_windows_by_nucleus(qtbot, hub):
+    """Copy view and Paste view, and View from: x and y ranges matched by nucleus (owner,
+    16 Dec 2026)."""
+    a = _window(qtbot, hub, hsqc())  # 1H across, 15N up
+    b = _window(qtbot, hub, hsqc())
+    c = _window(qtbot, hub, three_d())
+    c.set_axes("1H", "13C", "15N")  # 1H shared with a, 13C not
+    d = _window(qtbot, hub, hsqc())
+    d.set_axes("15N", "1H")  # the same nuclei the other way round
+    assert not b.view_tab.paste.isEnabled()
+    b.paste_view()
+    assert "no view copied" in b.statusBar().currentMessage()
+    a.vb.setRange(xRange=(7.5, 8.5), yRange=(115.0, 125.0), padding=0)
+    a.copy_view()
+    assert b.view_tab.paste.isEnabled() and a.title in b.view_tab.paste.toolTip()
+    b.view_tab.paste.click()
+    assert _ranges(b) == pytest.approx([7.5, 8.5, 115.0, 125.0], abs=1e-6)
+    assert "1H, 15N" in b.statusBar().currentMessage()
+    # only the nucleus in common; the 13C range kept
+    c_y = c.vb.viewRange()[1]
+    c.paste_view()
+    (x0, x1), (y0, y1) = c.vb.viewRange()
+    assert sorted((x0, x1)) == pytest.approx([7.5, 8.5]) and [y0, y1] == pytest.approx(c_y)
+    # axes the other way round: 1H on y there
+    d.paste_view()
+    (x0, x1), (y0, y1) = d.vb.viewRange()
+    assert sorted((x0, x1)) == pytest.approx([115.0, 125.0])
+    assert sorted((y0, y1)) == pytest.approx([7.5, 8.5])
+    # View from: the other windows with a nucleus in common, one picked
+    b.full()
+    b.view_tab._fill_view_from()
+    titles = [act.text() for act in b.view_tab.view_from_menu.actions()]
+    assert len(titles) == 3 and titles[0].startswith(a.title)
+    b.view_tab.view_from_menu.actions()[0].trigger()
+    assert _ranges(b) == pytest.approx([7.5, 8.5, 115.0, 125.0], abs=1e-6)

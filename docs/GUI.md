@@ -195,6 +195,14 @@ so they zoom and pan together. Crosshair positions are shared through the nuclei
 be typed, per nucleus (for example 1H 6.0-10.5 ppm, 15N 100-135 ppm), as well as set by zoom
 and pan. Ranges belong to one window (linked axes, above, are the way to share them).
 
+**Views copied between windows** (owner, 16 Dec 2026; built): the View tab's "Copy view" keeps
+the window's x and y ranges, "Paste view" shows them in another window, and "View from" (a menu
+of the other windows with a nucleus in common) shows one window's ranges at once. Ranges go to
+the axis of the same nucleus, whichever way round it is (1H on y in the target when it was on x
+in the source); an axis whose nucleus the source lacks keeps its range (a 13C-HSQC takes only
+1H from a 15N-HSQC). Only x and y: contour levels and the z range are not copied. Zooming
+together (linked zoom) is not built; the "linked" boxes share the crosshair only.
+
 Each Spectra window has one settings panel with tabs (owner, 14 Dec 2026): Contours first,
 then view, plot, peaks and others as they are built. The tabs come with the view
 tab (viewer step 2, built 14 Dec 2026); the toolbar button "Settings" shows and hides the
@@ -1034,6 +1042,14 @@ Test series: FimH temperature (clean, assigned at all 7 points) first, then ABD1
 - Assisted assignment on the strips (PLAN.md, "Later, not scheduled").
 - A quieter log (owner, 16 Dec 2026: very verbose): fewer INFO lines by default, such as the
   redraw summary per gesture, with the detail kept at DEBUG.
+- A right-click menu on the spectrum (owner, 16 Dec 2026). The right button is free there now
+  (pyqtgraph's menu is off; a right click or drag does nothing). Contents by mode: in cursor
+  mode the view (Copy view, Paste view, View from, Full, zoom about the point), the crosshairs
+  at the point, the level steps, the settings panel; in selection mode also the peak under the
+  click or the selected peaks (delete, re-centre, label, show in the peak table). Every entry
+  also in the toolbar, a tab or a key (a right click alone is easily missed). To decide with
+  it: whether right drag gets a use (a zoom box), the menu then opening only on a click
+  without movement.
 
 ## Questions for the owner
 

@@ -125,6 +125,7 @@ class Hub(QtCore.QObject):
         self.undo_stack: list[tuple[PeakList, pd.DataFrame, str]] = []
         self.modified: set[int] = set()  # ids of the peak lists changed since read or saved
         self.files = ListFiles()  # the lists' files as read or saved here
+        self.copied_view: dict | None = None  # a window's x and y ranges, for "Paste view"
         self._count = 0
 
     def set_keys(self, name: str) -> None:
@@ -1181,6 +1182,61 @@ class SpectraWindow(QtWidgets.QMainWindow):
         self._update_plane_controls()
         self.view_tab.show_ranges()
         self.update_peaks()
+
+    def view_ranges(self) -> dict:
+        """The shown x and y ranges with their nuclei, {"x": (nucleus, (low, high)), "y": ...}
+        (ppm, low first), and the window's title as "from"."""
+        (x0, x1), (y0, y1) = self.vb.viewRange()
+        return {"x": (self.axes.x, (min(x0, x1), max(x0, x1))),
+                "y": (self.axes.y, (min(y0, y1), max(y0, y1))), "from": self.title}  # fmt: skip
+
+    def apply_view(self, view: dict) -> list[str]:
+        """Show the ranges of ``view`` (`view_ranges` of a window) on the axes of the same
+        nucleus, whichever way round they are here (a 1H range on y here when it was on x
+        there); an axis whose nucleus ``view`` lacks keeps its range. The nuclei set."""
+        if self.axes is None:
+            return []
+        given = [view[a] for a in ("x", "y")]
+        rng, done = {}, []
+        # an axis of the same name first, so that two of one nucleus (a COSY) stay the same way
+        for axis in ("x", "y"):
+            nuc = self.axes.nucleus(axis)
+            source = {"x": 0, "y": 1}[axis]
+            order = (source, 1 - source)
+            for i in order:
+                if given[i] is not None and given[i][0] == nuc:
+                    rng[f"{axis}Range"] = given[i][1]
+                    done.append(nuc)
+                    given[i] = None
+                    break
+        if rng:
+            self.cause = "zoom"
+            self.vb.setRange(**rng, padding=0)
+        return done
+
+    def paste_view(self, view: dict | None = None) -> None:
+        """`apply_view` of ``view`` (default: the one copied, `Hub.copied_view`), saying in
+        the status bar what was set."""
+        view = view or self.hub.copied_view
+        if view is None:
+            self.statusBar().showMessage("no view copied (View tab: Copy view)", 5000)
+            return
+        done = self.apply_view(view)
+        if done:
+            msg = f"view of {view['from']}: {', '.join(done)}"
+        else:
+            msg = f"view of {view['from']}: no nucleus in common ({view['x'][0]}, {view['y'][0]})"
+        self.statusBar().showMessage(msg, 5000)
+
+    def copy_view(self) -> None:
+        """Keep this window's x and y ranges for `paste_view` in any window."""
+        self.hub.copied_view = self.view_ranges()
+        x, y = self.hub.copied_view["x"], self.hub.copied_view["y"]
+        self.statusBar().showMessage(
+            f"view copied: {x[0]} {x[1][0]:.2f}-{x[1][1]:.2f}, {y[0]} {y[1][0]:.2f}-{y[1][1]:.2f} "
+            f"ppm", 5000)  # fmt: skip
+        for w in self.hub.windows:
+            w.view_tab.show_paste()
 
     def _warn_big_stack(self) -> None:
         n = self.n_vertices
@@ -2396,7 +2452,26 @@ class ViewTab(QtWidgets.QWidget):
                              "empty: Spectra N")  # fmt: skip
         self.name.editingFinished.connect(lambda: self.window_.rename(self.name.text()))
         grid.addWidget(self.name, 5, 1, 1, 4)
-        grid.setRowStretch(6, 1)
+        # zoom from another window (owner, 16 Dec 2026): x and y ranges, matched by nucleus
+        views = QtWidgets.QHBoxLayout()
+        copy = QtWidgets.QPushButton("Copy view")
+        copy.setToolTip("Keep this window's x and y ranges, to paste in other windows")
+        copy.clicked.connect(lambda: window.copy_view())
+        self.paste = QtWidgets.QPushButton("Paste view")
+        self.paste.clicked.connect(lambda: window.paste_view())
+        self.view_from = QtWidgets.QPushButton("View from")
+        self.view_from.setToolTip("Show the x and y ranges of another window, matched by "
+                                  "nucleus")  # fmt: skip
+        self.view_from_menu = QtWidgets.QMenu(self.view_from)
+        self.view_from_menu.aboutToShow.connect(self._fill_view_from)
+        self.view_from.setMenu(self.view_from_menu)
+        for b in (copy, self.paste, self.view_from):
+            views.addWidget(b)
+        views.addStretch(1)
+        grid.addWidget(QtWidgets.QLabel("view"), 6, 0)
+        grid.addLayout(views, 6, 1, 1, 5)
+        grid.setRowStretch(7, 1)
+        self.show_paste()
 
         self.overview = Overview(window)
         self.zbar = ZBar(window)
@@ -2478,6 +2553,34 @@ class ViewTab(QtWidgets.QWidget):
         if e.view is not None:
             return e.view.x, e.view.y, e.view.plane_axis
         return default_axes(e.dataset.spectrum)
+
+    def show_paste(self) -> None:
+        view = self.window_.hub.copied_view
+        self.paste.setEnabled(view is not None)
+        if view is None:
+            self.paste.setToolTip("Show the x and y ranges copied in a window (none copied)")
+        else:
+            self.paste.setToolTip(f"Show the x and y ranges copied from {view['from']} on the "
+                                  f"axes of the same nucleus")  # fmt: skip
+
+    def view_from_windows(self) -> list:
+        """The other windows sharing a nucleus on x or y with this one."""
+        w = self.window_
+        if w.axes is None:
+            return []
+        mine = {w.axes.x, w.axes.y}
+        return [o for o in w.hub.windows if o is not w and o.axes is not None
+                and mine & {o.axes.x, o.axes.y}]  # fmt: skip
+
+    def _fill_view_from(self) -> None:
+        menu = self.view_from_menu
+        menu.clear()
+        others = self.view_from_windows()
+        for o in others:
+            menu.addAction(f"{o.title} ({o.axes.x}, {o.axes.y})",
+                           lambda o=o: self.window_.paste_view(o.view_ranges()))  # fmt: skip
+        if not others:
+            menu.addAction("no other window with these nuclei").setEnabled(False)
 
     def show_links(self) -> None:
         w = self.window_
