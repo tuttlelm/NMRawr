@@ -44,6 +44,9 @@ scripts in PyMOL 3 (`$NMRAWR_PYMOL`) and skips when it is absent.
 
 ## Working rules
 
-- Run `pytest` and `ruff check .` before saying work is done, and report failures with output.
+- Before saying work is done, run `ruff check .`, and `pytest` when code, tests or
+  pyproject.toml changed (not for documentation alone); report failures with output.
+- After packaging changes (pyproject.toml build or metadata sections): `uv build` and
+  `uvx 'twine>=7' check --strict dist/*` (older twine rejects metadata 2.5).
 - Do not add a dependency without discussing it; its license must be compatible with GPL v3.
 - Commit only when asked, with the GitHub no-reply address. Do not push; the owner pushes.
