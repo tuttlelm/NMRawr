@@ -96,11 +96,13 @@ def _letter_sizes(text: str) -> list[float]:
     return ([_NM, _NM] + grow)[: len(text)] if text == _WORD else [_NM, _NM, _FIRST_R]
 
 
-def wordmark(text: str, box: QtCore.QRectF) -> list[tuple[QtGui.QPainterPath, str]]:
+def wordmark(text: str, box: QtCore.QRectF,
+             nm_color: str = _WORD_NM) -> list[tuple[QtGui.QPainterPath, str]]:
     """The letters of ``text`` ('nmRAWR' or 'nmR') as outlines with their colours, as large as
     fits in ``box`` and centred in it: sizes from `_letter_sizes`, each letter centred on the
-    box's midline, n and m white and RAWR amber. The font is condensed bold DejaVu Sans; where
-    it is missing Qt substitutes another, which changes the look but not the layout."""
+    box's midline, n and m in ``nm_color`` (white on the icon's tile) and RAWR amber. The font
+    is condensed bold DejaVu Sans; where it is missing Qt substitutes another, which changes
+    the look but not the layout."""
     glyphs, x = [], 0.0
     for ch, rel in zip(text, _letter_sizes(text), strict=True):
         font = QtGui.QFont(_WORD_FAMILY)
@@ -119,7 +121,7 @@ def wordmark(text: str, box: QtCore.QRectF) -> list[tuple[QtGui.QPainterPath, st
     k = min(box.width() / r.width(), box.height() / r.height())
     fit = QtGui.QTransform(k, 0, 0, k, box.center().x() - r.center().x() * k,
                            box.center().y() - r.center().y() * k)
-    return [(fit.map(path), _WORD_NM if i < 2 else _WORD_RAWR)
+    return [(fit.map(path), nm_color if i < 2 else _WORD_RAWR)
             for i, path in enumerate(glyphs)]
 
 

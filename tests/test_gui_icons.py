@@ -72,6 +72,8 @@ def test_wordmark_fits_any_box(qtbot):
     box = QtCore.QRectF(100, 50, 800, 200)
     letters = icons.wordmark("nmRAWR", box)
     assert [c for _, c in letters] == ["#ffffff"] * 2 + ["#f2b134"] * 4
+    blue = icons.wordmark("nmRAWR", box, nm_color="#1f3a5f")  # the transparent wordmark
+    assert [c for _, c in blue] == ["#1f3a5f"] * 2 + ["#f2b134"] * 4
     whole = QtGui.QPainterPath()
     for path, _ in letters:
         whole.addPath(path)
