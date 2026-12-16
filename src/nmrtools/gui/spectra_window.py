@@ -814,6 +814,9 @@ class SpectraWindow(QtWidgets.QMainWindow):
         self._ready: dict[tuple, list[Lines]] = {}  # per level
         self._done = self._total = 0
         self._show_after = 0.0
+        # datasets with planes computed since they were last drawn: kept across slices, since
+        # a slice that ends before the next drawing is due leaves them to a later one
+        self._touched: list[Entry] = []
         self._job = QtCore.QTimer(self, singleShot=True, interval=0)
         self._job.timeout.connect(lambda: self._work(TICK_MS))
         # level changes (wheel, keys, the contour panel) take effect at once and are drawn once
@@ -1327,7 +1330,7 @@ class SpectraWindow(QtWidgets.QMainWindow):
         if not self._queue:  # a slice left over from work already finished
             return
         t0 = time.perf_counter()
-        touched: list[Entry] = []
+        touched = self._touched
         computed = 0
         while self._queue and (computed == 0 or (time.perf_counter() - t0) * 1000 < budget_ms):
             computed += 1  # at least one plane per slice, so the work always moves on
@@ -1356,8 +1359,7 @@ class SpectraWindow(QtWidgets.QMainWindow):
         now = time.perf_counter()
         if not self._queue or now >= self._show_after:
             self.cause = "drawing"  # partial results (not "contours", the computing time)
-            for e in touched:
-                self._assemble(e)
+            self._assemble_touched()
             took = time.perf_counter() - now
             self._show_after = time.perf_counter() + max(SHOW_EVERY_MS / 1000, 4 * took)
         if self._queue:
@@ -1367,6 +1369,13 @@ class SpectraWindow(QtWidgets.QMainWindow):
             self._finish()
             if not self._levels_timer.isActive():  # else the settings are ahead of the drawing
                 self._complete_levels = {id(e): e.settings.level for e in self.entries}
+
+    def _assemble_touched(self) -> None:
+        """Draw the datasets with planes computed since they were last drawn."""
+        touched, self._touched = self._touched, []
+        for e in touched:
+            if e in self.entries and e.view is not None:
+                self._assemble(e)
 
     def _ready_vertices(self) -> int:
         """Vertices of the lines computed for what is to be shown now."""
@@ -1431,6 +1440,7 @@ class SpectraWindow(QtWidgets.QMainWindow):
         for e in self.entries:
             if e.view is not None:
                 self._assemble(e)
+        self._touched = []
         self._finish()
         log.info("%s: %s", self.title, message)
         self.statusBar().showMessage(message, 10000)

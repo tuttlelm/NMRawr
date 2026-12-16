@@ -489,6 +489,27 @@ def test_contours_in_the_background_with_progress_stop_and_a_cap(qtbot, hub, mon
     assert "limit" in w.statusBar().currentMessage()
 
 
+def test_level_step_on_an_overlay_draws_every_dataset(qtbot, hub, monkeypatch):
+    """A level step on an overlay computed over several slices draws every dataset, also those
+    computed in a slice that ended before partial results were due (BARD1 six-HSQC overlay,
+    16 Dec 2026: the middle datasets were left without contours until "shown" was toggled)."""
+    from nmrtools.gui import spectra_window as swm
+
+    monkeypatch.setattr(swm, "INLINE_MS", 0)
+    monkeypatch.setattr(swm, "TICK_MS", 0)  # one plane per slice
+    monkeypatch.setattr(swm, "SHOW_EVERY_MS", 1e6)  # partial results only in the first slice
+    w = _window(qtbot, hub, *[hsqc() for _ in range(4)])
+    w.finish_contours()
+    assert all(e.items[1].n_vertices > 0 for e in w.entries)
+    for e in w.entries:
+        e.settings.step(1)
+    w.levels_changed(list(w.entries))
+    qtbot.waitUntil(lambda: not w.drawing, timeout=20000)
+    for e in w.entries:
+        assert e.items[1].isVisible() and e.items[1].key is not None
+        assert e.items[1].n_vertices > 0
+
+
 def _homonuclear():
     from nmrtools.spectrum import Axis, Spectrum
 
