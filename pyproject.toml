@@ -56,7 +56,7 @@ dev = [
 nmrawr-gui = "nmrawr.gui:main"
 
 [project.urls]
-Source = "https://github.com/tuttlelm/nmrawr"
+Source = "https://github.com/tuttlelm/NMRawr"
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/nmrawr"]
