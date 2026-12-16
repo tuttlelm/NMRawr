@@ -372,8 +372,33 @@ a session. Module `nmrtools.gui.session` (no Qt).
   finds the others moved the same way (the folders that differ between its old and new path
   replaced in theirs). Datasets left out are named in the status bar and the log; their
   windows open with the rest.
-- Opening a session closes the Spectra windows open (after asking). Datasets made in memory
-  (not read from a file) cannot go in a session, and saving says so.
+- **Unsaved work** (owner, 16 Dec 2026): quitting or opening another session asks once, with
+  a box per item, all selected to start: the session, and on quitting each peak list with
+  unsaved edits; the session and the lists are separate choices (owner). "Save selected and
+  quit" (opening: "... and open") saves the lists selected (to their `.xpk` file, the old one
+  kept as `.bak`; a list without one asks where) and then the session; "Quit without saving"
+  ("Open without saving"); Cancel. Items not selected are lost.
+  - The session counts as unsaved when its windows were never saved, or changed since the
+    session was opened or saved: datasets, peak lists and their display, contour settings,
+    palettes, window names, axes. Looking around is not a change: zoom and pan, the
+    crosshairs, the planes shown, window places, the mode and the settings panel. Nothing
+    unsaved: no question (opening a session used to ask every time).
+  - A session cannot refer to a list never saved to a file, so saving the session with such a
+    list not selected fails and says so (save the list, or close it).
+  Datasets made in memory (not read from a file) cannot go in a session, and saving says so.
+- **Add session** (File menu; owner, 16 Dec 2026): a session's windows open beside those
+  open. Datasets and peak lists open already are used as they are (one copy each, unsaved
+  edits included); the crosshairs stay where they are; a window number in use takes the next,
+  a name in use gets " (2)". The session open stays the one saved to, now with unsaved
+  changes. With no windows open it is Open session.
+- **Save window as session** (Window menu, or right click in the main window's list): one
+  window saved on its own, as a session of that window (its datasets, peak lists, contours,
+  view). Opened, it is a session of its own; added, it joins the windows open. The session
+  open is not changed.
+- **Open recent** (File menu; owner, 16 Dec 2026): the last 10 sessions opened or saved,
+  newest first, kept between runs in the program's settings (`QSettings`, "nmrtools"); a file
+  no longer there is shown greyed, "(not found)"; "Clear list" empties it. Sessions only, not
+  spectra or peak lists.
 - A window off every screen (a session from another display) is put on the main screen at
   its saved size.
 
@@ -381,8 +406,9 @@ Measured on the FimH overlay (3 temperatures) and the nAD + ABD2 CBCANH in a sec
 with a 4 ppm 15N stack: restored in 1.9 s (reading the files and their noise), with the same
 contour vertices, planes and ranges as saved.
 
-Later: peak lists and their display settings (with the peak lists), panel grids, linked axes
-between windows, and asking before closing when a session has changed since it was saved.
+Later: panel grids and linked axes between windows. Peak lists and their display settings are
+kept since the peak lists were built; asking before closing a changed session, since 16 Dec
+2026.
 
 ## Peak lists
 
@@ -519,6 +545,20 @@ contours, NMR-STAR and NEF lists with more than two dimensions.
   saved from then on. Lists changed since read or saved are marked * (main window, Peaks tab,
   table title); closing one or quitting with changes asks first, and saving a session says
   which lists have changes it does not hold.
+- **Files changed by another program** (owner, 16 Dec 2026; for a second nmrtools, NMRViewJ
+  or a script writing the same list): each list's file is remembered as read or saved here
+  (time, size and a digest of the contents; `gui/listfiles.py`), and watched.
+  - Saving over a file whose contents changed since asks: "Save as...", "Overwrite" (the other
+    version kept as `.bak`), Cancel. A file only touched or written again unchanged does not
+    count.
+  - A change seen on disk asks, as a text editor does: "Reload" or "Keep this version". With
+    unsaved changes here it says they would be lost, and Keep is the default; Undo after a
+    reload brings back the peaks as they were. Kept, the file shows "(changed on disk)" in
+    the main window's list and is not asked about again until it changes again; saving over
+    it still asks. A file deleted or moved shows "(not on disk)" and a message.
+  - Reload (button under the main window's list): reads the files of the lists selected
+    again, asking first about unsaved changes.
+  - Programs that save by writing another file and renaming it over the list are followed.
 - Library: `PeakList.add`, `delete`, `update` (numbers kept; a new peak takes the next after
   the highest), `to_table` (equal to the reader's table for every list under `nmrdata` tried),
   `io.write_xpk_peaklist` (item 10).
@@ -969,6 +1009,15 @@ Test series: FimH temperature (clean, assigned at all 7 points) first, then ABD1
   redraw summary per gesture, with the detail kept at DEBUG.
 
 ## Questions for the owner
+
+- **Several nmrtools running at once** (owner, 16 Dec 2026: several NMRViewJ sessions are
+  usual, sometimes with shared lists, where writing lists has to be explicit, annoyingly so):
+  two copies of the program must not overwrite each other's edits to a list silently. Done:
+  the question before saving over a file changed elsewhere, and the offer to reload one (see
+  "Peak lists", "Files changed by another program"). Not yet, to decide: merging both sets of
+  edits when they touch different peaks (asking only about peaks changed in both), and a
+  marker file warning that a list is being edited in another copy (only a hint: unreliable
+  on network drives).
 
 Raised by the owner after use (16 Dec 2026), to design:
 - **Status bar:** done. The crosshair fields follow the owner's layout (see "Crosshairs").

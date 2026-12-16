@@ -419,7 +419,6 @@ def test_main_window_peak_lists_and_sessions(qtbot, qt_env, tmp_path, monkeypatc
     # the data folder moved: the spectrum is located by hand, the list found with it
     shutil.move(data, tmp_path / "moved")
     monkeypatch.setattr(main, "ask_locate", lambda ref, folder: str(tmp_path / "moved" / "c.nv"))
-    monkeypatch.setattr(main, "_confirm_close", lambda: True)
     hub.workspace.datasets.clear()
     hub.workspace.peaklists.clear()
     (r,) = main.open_session(saved)

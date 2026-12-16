@@ -225,14 +225,40 @@ def test_table_edits_save_and_sessions(qtbot, hub, tmp_path, monkeypatch):
     w.editor.set_target(pl)
     st = w.state({id(w.entries[0].dataset): 0}, {id(pl): 0})
     assert st.peaklists[0].edit is True
-    # quitting with unsaved changes asks
+    # quitting with unsaved changes asks once, the session and each list a choice of its own
     main = MainWindow(hub)
     qtbot.addWidget(main)
     pl.update(0, comment="again")
     hub.modified.add(id(pl))
     asked = []
-    monkeypatch.setattr(main, "_discard", lambda lists, verb: asked.append(verb) or False)
+    monkeypatch.setattr(main, "ask_unsaved", lambda verb, session, lists: asked.append(
+        (verb, session, lists)))  # fmt: skip
     ev = QtGui.QCloseEvent()
     main.closeEvent(ev)
-    assert asked == ["Quit"] and not ev.isAccepted()
+    assert asked == [("Quit", True, [pl])] and not ev.isAccepted()  # Cancel
+    # the list selected, the session not: the list is saved to its file (a copy kept)
+    monkeypatch.setattr(main, "ask_unsaved", lambda *a: (False, [pl]))
+    assert main.may_close_session("Quit", main.unsaved_lists())
+    assert not hub.is_modified(pl) and (tmp_path / "a_edited.xpk.bak2").exists()
+    assert io.read_xpk(saved).set_index("peak").loc[0, "comment"] == "again"
+    # the dialog: leaving the list out keeps the session selected
+    from nmrtools.gui.main_window import UnsavedDialog
+
+    pl.update(0, comment="once more")
+    hub.modified.add(id(pl))
+    d = UnsavedDialog(main, "Quit", True, "s.nmrsession", [pl])
+    qtbot.addWidget(d)
+    assert d.session_box.isChecked() and d.list_boxes[0][1].isChecked()
+    d.list_boxes[0][1].setChecked(False)
+    d.save_button.click()
+    assert d.choice() == (True, [])
+    d = UnsavedDialog(main, "Quit", True, "", [pl])
+    qtbot.addWidget(d)
+    d.discard_button.click()
+    assert d.choice() == (False, [])
+    d = UnsavedDialog(main, "Quit", False, "", [pl])
+    qtbot.addWidget(d)
+    assert d.session_box is None
+    d.cancel_button.click()
+    assert d.choice() is None
     assert sessions  # imported for the session classes above

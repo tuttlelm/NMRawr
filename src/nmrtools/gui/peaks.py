@@ -20,6 +20,7 @@ import pyqtgraph as pg
 from PySide6 import QtCore, QtGui, QtWidgets
 
 from nmrtools.gui.keys import ACTIONS
+from nmrtools.gui.listfiles import ChangedOnDisk
 from nmrtools.gui.peakview import COLOR_BY, LABELS, MARKS, PeakListView, paler
 from nmrtools.peaklists import PeakList
 
@@ -583,8 +584,9 @@ def natural_key(text: str) -> str:
 
 def save_dialog(parent: QtWidgets.QWidget, hub: Hub, pl: PeakList) -> str | None:
     """Ask where to save ``pl`` (as ``.xpk``): by default a new file beside the one read,
-    ``<name>_edited.xpk``; choosing the file it was read from asks first, and a copy of the old
-    one is kept. Returns the path saved, or None."""
+    ``<name>_edited.xpk``; choosing a file that exists asks first (saying so when another
+    program changed it since it was read or saved here), and a copy of the old one is kept.
+    Returns the path saved, or None."""
     from pathlib import Path
 
     if pl.path:
@@ -598,17 +600,57 @@ def save_dialog(parent: QtWidgets.QWidget, hub: Hub, pl: PeakList) -> str | None
         return None
     target = Path(chosen).with_suffix(".xpk")
     if target.exists():
+        changed = hub.files.state(target) == "changed"
         answer = QtWidgets.QMessageBox.question(
             parent, "Save peak list",
-            f"{target} exists. Overwrite it? A copy is kept as {target.name}.bak.",
+            f"{target} exists"
+            + (" and was changed by another program since it was read or saved here"
+               if changed else "")
+            + f". Overwrite it? A copy is kept as {target.name}.bak.",
             QtWidgets.QMessageBox.StandardButton.Ok | QtWidgets.QMessageBox.StandardButton.Cancel)
         if answer != QtWidgets.QMessageBox.StandardButton.Ok:
             return None
+    return save_to(parent, hub, pl, target, overwrite=True)
+
+
+def save_to(parent: QtWidgets.QWidget, hub: Hub, pl: PeakList, path,
+            overwrite: bool = False) -> str | None:  # fmt: skip
+    """Save ``pl`` to ``path``; when another program changed the file since it was read or
+    saved here (and not ``overwrite``), ask (`ask_changed_on_disk`): save to another file,
+    overwrite (a copy of the other version kept), or not save. Returns the path saved, or
+    None."""
     try:
-        return str(hub.save_peaklist(pl, target))
-    except OSError as exc:
-        QtWidgets.QMessageBox.warning(parent, "Save peak list", f"{target}\n\n{exc}")
+        return str(hub.save_peaklist(pl, path, overwrite=overwrite))
+    except ChangedOnDisk:
+        answer = ask_changed_on_disk(parent, pl, path)
+        if answer == "save as":
+            return save_dialog(parent, hub, pl)
+        if answer == "overwrite":
+            return save_to(parent, hub, pl, path, overwrite=True)
         return None
+    except OSError as exc:
+        QtWidgets.QMessageBox.warning(parent, "Save peak list", f"{path}\n\n{exc}")
+        return None
+
+
+def ask_changed_on_disk(parent: QtWidgets.QWidget, pl: PeakList, path) -> str | None:
+    """Saving ``pl`` to ``path``, changed by another program since it was read or saved here:
+    "save as", "overwrite" or None (cancel)."""
+    from pathlib import Path
+
+    box = QtWidgets.QMessageBox(parent)
+    box.setIcon(QtWidgets.QMessageBox.Icon.Warning)
+    box.setWindowTitle("Save peak list")
+    box.setText(f"{Path(path).name} was changed by another program since it was read or "
+                "saved here.")  # fmt: skip
+    box.setInformativeText(f"Saving {pl.name} over it replaces that version (a copy of it is "
+                           f"kept as {Path(path).name}.bak).")  # fmt: skip
+    save_as = box.addButton("Save as...", QtWidgets.QMessageBox.ButtonRole.AcceptRole)
+    over = box.addButton("Overwrite", QtWidgets.QMessageBox.ButtonRole.DestructiveRole)
+    box.addButton(QtWidgets.QMessageBox.StandardButton.Cancel)
+    box.setDefaultButton(save_as)
+    box.exec()
+    return {id(save_as): "save as", id(over): "overwrite"}.get(id(box.clickedButton()))
 
 
 PEAKLIST_FILTER = ("Peak lists (*.xpk *.list *.str *.nef);;NMRViewJ (*.xpk);;Sparky (*.list);;"

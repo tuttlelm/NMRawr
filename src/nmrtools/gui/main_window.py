@@ -5,6 +5,7 @@ Tracker review panels come later (step 4)."""
 
 from __future__ import annotations
 
+import dataclasses
 import logging
 from pathlib import Path
 
@@ -13,7 +14,7 @@ from PySide6 import QtCore, QtGui, QtWidgets
 from nmrtools.gui import session as sessions
 from nmrtools.gui.keys import KEY_SETS, describe
 from nmrtools.gui.model import Dataset
-from nmrtools.gui.peaks import PEAKLIST_FILTER, save_dialog
+from nmrtools.gui.peaks import PEAKLIST_FILTER, save_dialog, save_to
 from nmrtools.gui.session import DatasetRef, Session
 from nmrtools.gui.spectra_window import Hub, SpectraWindow
 
@@ -21,6 +22,10 @@ log = logging.getLogger(__name__)
 
 _FILTER = "Spectra (*.nv *.ft *.ft2 *.ft3 *.fid *.dat *.ucsf);;All files (*)"
 _SESSION_FILTER = f"nmrtools sessions (*{sessions.SUFFIX});;All files (*)"
+RECENT_MAX = 10  # sessions in File, Open recent
+# what a session holds that is looking around, not work: changing it alone leaves the session
+# saved (no question on closing)
+_VIEW_ONLY = ("view", "geometry", "local_crosshairs", "settings_shown", "settings_tab", "mode")
 
 
 class LogPane(QtWidgets.QPlainTextEdit):
@@ -53,11 +58,71 @@ class LogPane(QtWidgets.QPlainTextEdit):
         logging.getLogger("nmrtools").removeHandler(self.handler)
 
 
+class UnsavedDialog(QtWidgets.QDialog):
+    """What to save before ``verb`` (quitting, opening a session): a box per item, the session
+    and each peak list, all selected to start, so each is saved or not on its own (owner, 16
+    Dec 2026: they are separate choices). "Save selected and quit" (or "... and open") saves
+    those selected; "Quit without saving" ("Open without saving") none."""
+
+    def __init__(self, parent, verb: str, session: bool, session_name: str, lists: list) -> None:
+        super().__init__(parent)
+        self.setWindowTitle(verb)
+        lay = QtWidgets.QVBoxLayout(self)
+        lay.addWidget(QtWidgets.QLabel("Unsaved:"))
+        self.session_box: QtWidgets.QCheckBox | None = None
+        if session:
+            self.session_box = QtWidgets.QCheckBox(
+                f"session {session_name} (changed since it was saved)" if session_name
+                else "the Spectra windows as a session (never saved)")  # fmt: skip
+            self.session_box.setChecked(True)
+            lay.addWidget(self.session_box)
+        self.list_boxes: list[tuple[object, QtWidgets.QCheckBox]] = []
+        for pl in lists:
+            box = QtWidgets.QCheckBox(f"peak list {pl.name}")
+            box.setChecked(True)
+            box.setToolTip(f"to {pl.path} (the old file kept as .bak)"
+                           if pl.path and Path(pl.path).suffix.lower() == ".xpk"
+                           else "asks where (no .xpk file yet)")  # fmt: skip
+            lay.addWidget(box)
+            self.list_boxes.append((pl, box))
+        lay.addWidget(QtWidgets.QLabel("Items not selected are not saved; their changes are "
+                                       "lost."))  # fmt: skip
+        buttons = QtWidgets.QDialogButtonBox()
+        role = QtWidgets.QDialogButtonBox.ButtonRole.AcceptRole
+        action = "quit" if verb == "Quit" else "open"
+        self.save_button = buttons.addButton(f"Save selected and {action}", role)
+        self.discard_button = buttons.addButton(f"{action.capitalize()} without saving", role)
+        self.cancel_button = buttons.addButton(QtWidgets.QDialogButtonBox.StandardButton.Cancel)
+        self.save_button.setDefault(True)
+        self._clicked = None
+        buttons.clicked.connect(self._click)
+        lay.addWidget(buttons)
+
+    def _click(self, button) -> None:
+        self._clicked = button
+        self.accept()
+
+    def choice(self) -> tuple[bool, list] | None:
+        """(save the session, peak lists to save); None for Cancel (or the dialog closed)."""
+        if self._clicked is self.discard_button:
+            return False, []
+        if self._clicked is not self.save_button:
+            return None
+        return (self.session_box is not None and self.session_box.isChecked(),
+                [pl for pl, box in self.list_boxes if box.isChecked()])
+
+
 class MainWindow(QtWidgets.QMainWindow):
-    def __init__(self, hub: Hub) -> None:
+    """``settings``: where the recent sessions are kept between runs (the program's
+    ``QSettings``); without it they are kept for this run only (tests)."""
+
+    def __init__(self, hub: Hub, settings: QtCore.QSettings | None = None) -> None:
         super().__init__()
         self.hub = hub
         self.session_path: Path | None = None  # the session last opened or saved
+        self._saved_state: object = None  # `_session_state` when last opened or saved
+        self._settings = settings
+        self.recent: list[str] = self._read_recent()
         self.setWindowTitle("nmrtools")
         self.resize(760, 520)
 
@@ -99,7 +164,7 @@ class MainWindow(QtWidgets.QMainWindow):
         for text, slot in (("Open...", self.open_peaklists_dialog),
                            ("Add to window", self.add_lists_to_window),
                            ("Table", self.show_tables), ("Save...", self.save_peaklists),
-                           ("Close", self.close_peaklists)):
+                           ("Reload", self.reload_peaklists), ("Close", self.close_peaklists)):
             b = QtWidgets.QPushButton(text)
             b.clicked.connect(slot)
             list_buttons.addWidget(b)
@@ -125,6 +190,9 @@ class MainWindow(QtWidgets.QMainWindow):
         hub.windows_changed.connect(self._list_windows)
         hub.peaklists_changed.connect(self._list_peaklists)
         hub.peaklist_edited.connect(lambda pl: self._list_peaklists())
+        self._disk_due: list[tuple[str, str]] = []  # files changed on disk, to ask about
+        self._asking_disk = False
+        hub.files.changed.connect(self._file_changed)
 
     def _make_menus(self) -> None:
         m = self.menuBar().addMenu("&File")
@@ -134,6 +202,12 @@ class MainWindow(QtWidgets.QMainWindow):
         m.addAction("Open &peak lists...", self.open_peaklists_dialog)
         m.addSeparator()
         m.addAction("Open &session...", self.open_session_dialog)
+        self.recent_menu = m.addMenu("Open &recent")
+        self.recent_menu.aboutToShow.connect(self._fill_recent)
+        self._fill_recent()
+        act = m.addAction("&Add session...", self.add_session_dialog)
+        act.setToolTip("Open a session's windows beside those open (a window saved on its own "
+                       "too)")  # fmt: skip
         act = m.addAction("Save s&ession")
         act.setShortcut(QtGui.QKeySequence.StandardKey.Save)
         act.triggered.connect(lambda: self.save_session())
@@ -143,6 +217,7 @@ class MainWindow(QtWidgets.QMainWindow):
         w = self.menuBar().addMenu("&Window")
         w.addAction("&New Spectra window", self.new_window)
         w.addAction("&Rename Spectra window...", lambda: self.rename_window())
+        w.addAction("&Save Spectra window as session...", lambda: self.save_window())
         keys = self.menuBar().addMenu("&Keys")
         group = QtGui.QActionGroup(self)
         for name in KEY_SETS:
@@ -218,8 +293,16 @@ class MainWindow(QtWidgets.QMainWindow):
         for pl in self.hub.workspace.peaklists:
             dims = " x ".join(f"{d.name} ({d.nucleus or '?'})" for d in pl.dims)
             name = pl.name + (" *" if self.hub.is_modified(pl) else "")
+            disk = self.hub.files.state(pl.path) if pl.path else ""
+            note = {"changed": "  (changed on disk)", "removed": "  (not on disk)"}.get(disk, "")
             item = QtWidgets.QTreeWidgetItem([name, dims, str(len(pl.peaks)),
-                                              pl.path or "not saved yet"])  # fmt: skip
+                                              (pl.path or "not saved yet") + note])  # fmt: skip
+            if disk == "changed":
+                item.setToolTip(3, "changed by another program since it was read or saved "
+                                   "here: Reload reads it again; saving over it asks first")
+            elif disk == "removed":
+                item.setToolTip(3, "deleted or moved by another program since it was read or "
+                                   "saved here")  # fmt: skip
             item.setData(0, QtCore.Qt.ItemDataRole.UserRole, pl.name)
             if pl.table is None:
                 item.setToolTip(0, "no 1H and heteronucleus pair: shown, but not for the "
@@ -265,6 +348,81 @@ class MainWindow(QtWidgets.QMainWindow):
             self.statusBar().showMessage("select peak lists first", 3000)
         for pl in chosen:
             save_dialog(self, self.hub, pl)
+
+    def reload_peaklists(self) -> None:
+        """Read the files of the lists selected again (unsaved changes asked about first)."""
+        chosen = self.selected_lists()
+        if not chosen:
+            self.statusBar().showMessage("select peak lists first", 3000)
+        paths = list(dict.fromkeys(self.hub.files.key(pl.path) for pl in chosen if pl.path))
+        for path in paths:
+            lists = self.hub.lists_of_file(path)
+            unsaved = [pl for pl in lists if self.hub.is_modified(pl)]
+            if unsaved and not self._discard(unsaved, "Reload"):
+                continue
+            self.reload_file(path)
+
+    def reload_file(self, path: str) -> bool:
+        """Read ``path`` again into the lists open from it (`Hub.reload_peaklists`)."""
+        try:
+            lists = self.hub.reload_peaklists(path)
+        except Exception as exc:  # noqa: BLE001 (any reader error is shown, not fatal)
+            log.error("%s: cannot be reloaded: %s", path, exc)
+            QtWidgets.QMessageBox.warning(self, "Reload peak list", f"{path}\n\n{exc}")
+            return False
+        self.statusBar().showMessage(
+            f"reloaded {', '.join(pl.name for pl in lists)} from {Path(path).name}", 6000)
+        return True
+
+    def _file_changed(self, path: str, what: str) -> None:
+        """Another program changed (or removed) ``path``, the file of open lists: ask whether
+        to reload it, one file at a time."""
+        if (path, what) not in self._disk_due:
+            self._disk_due.append((path, what))
+        if self._asking_disk:
+            return
+        self._asking_disk = True
+        try:
+            while self._disk_due:
+                self._offer_reload(*self._disk_due.pop(0))
+        finally:
+            self._asking_disk = False
+        self._list_peaklists()
+
+    def _offer_reload(self, path: str, what: str) -> None:
+        lists = self.hub.lists_of_file(path)
+        if not lists or self.hub.files.state(path) != what:  # closed, or back as it was
+            return
+        names = ", ".join(pl.name for pl in lists)
+        if what == "removed":
+            log.warning("%s (%s): deleted or moved by another program", path, names)
+            self.statusBar().showMessage(
+                f"{Path(path).name} ({names}) was deleted or moved by another program", 10000)
+            return
+        if self.ask_reload(path, lists):
+            self.reload_file(path)
+        else:
+            self.hub.files.keep(path)
+            log.info("%s: changed on disk, not reloaded (%s kept as it is here)", path, names)
+
+    def ask_reload(self, path: str, lists: list) -> bool:
+        """Whether to reload ``path``, changed by another program, into ``lists``."""
+        unsaved = [pl.name for pl in lists if self.hub.is_modified(pl)]
+        box = QtWidgets.QMessageBox(self)
+        box.setIcon(QtWidgets.QMessageBox.Icon.Question)
+        box.setWindowTitle("Peak list changed on disk")
+        box.setText(f"{Path(path).name} ({', '.join(pl.name for pl in lists)}) was changed by "
+                    "another program since it was read or saved here. Reload it?")  # fmt: skip
+        box.setInformativeText(
+            (f"Reloading loses the changes made here and not saved to {', '.join(unsaved)} "
+             "(Undo brings them back). " if unsaved else "")
+            + "Keeping this version leaves the list as it is here; saving over the file then "
+            "asks first.")  # fmt: skip
+        reload = box.addButton("Reload", QtWidgets.QMessageBox.ButtonRole.AcceptRole)
+        keep = box.addButton("Keep this version", QtWidgets.QMessageBox.ButtonRole.RejectRole)
+        box.setDefaultButton(keep if unsaved else reload)
+        box.exec()
+        return box.clickedButton() is reload
 
     def close_peaklists(self) -> None:
         for pl in self.selected_lists():
@@ -316,9 +474,70 @@ class MainWindow(QtWidgets.QMainWindow):
             QtWidgets.QMessageBox.warning(self, "Save session", f"{path}\n\n{exc}")
             return None
         self.session_path = path
+        self._saved_state = self._session_state()
+        self.add_recent(path)
         self._show_session()
         self.statusBar().showMessage(f"session saved: {path}", 4000)
         return path
+
+    def save_window(self, window: SpectraWindow | None = None) -> Path | None:
+        """Save ``window`` (default: the one selected in the list) on its own, as a session of
+        one window: opened (Open session) it is a session of its own; added (Add session), it
+        joins the windows open. The session open stays as it is."""
+        window = window or self._chosen_window()
+        if window is None:
+            return None
+        try:
+            session = self.hub.session([window])
+        except ValueError as exc:
+            QtWidgets.QMessageBox.warning(self, "Save window", f"{exc}\n\nSave them first "
+                                          "(Peak lists, Save...).")  # fmt: skip
+            return None
+        folder = self.session_path.parent if self.session_path else Path()
+        start = folder / f"{window.title.replace(' ', '_')}{sessions.SUFFIX}"
+        chosen, _ = QtWidgets.QFileDialog.getSaveFileName(
+            self, f"Save {window.title} as a session", str(start), _SESSION_FILTER)  # fmt: skip
+        if not chosen:
+            return None
+        try:
+            path = sessions.save(session, chosen)
+        except OSError as exc:
+            QtWidgets.QMessageBox.warning(self, "Save window", f"{chosen}\n\n{exc}")
+            return None
+        self.add_recent(path)
+        self.statusBar().showMessage(f"{window.title} saved: {path}", 4000)
+        return path
+
+    def add_session_dialog(self) -> None:
+        start = str(self.session_path.parent) if self.session_path else ""
+        path, _ = QtWidgets.QFileDialog.getOpenFileName(
+            self, "Add session", start, _SESSION_FILTER)  # fmt: skip
+        if path:
+            self.add_session(path)
+
+    def add_session(self, path: str | Path) -> list[SpectraWindow]:
+        """Open the windows of the session in ``path`` beside those open (`Hub.restore` with
+        ``add``): datasets and peak lists open already are used as they are. The session open
+        stays the one saved to, now changed; with no windows open this is Open session."""
+        if not self.hub.windows:
+            return self.open_session(path)
+        path = Path(path)
+        try:
+            session = sessions.load(path)
+        except (OSError, ValueError) as exc:
+            log.error("%s: cannot be opened as a session: %s", path, exc)
+            QtWidgets.QMessageBox.warning(self, "Add session", f"{path}\n\n{exc}")
+            return []
+        self._locate_missing(session, path)
+        windows = self.hub.restore(session, add=True)
+        self.add_recent(path)
+        self._list_datasets()
+        self._list_peaklists()
+        self._report_missing(session, path)
+        log.info("added %s: %d window%s", path.name, len(windows), "s" * (len(windows) != 1))
+        for w in windows:
+            w.show()
+        return windows
 
     def open_session_dialog(self) -> None:
         start = str(self.session_path.parent) if self.session_path else ""
@@ -338,33 +557,137 @@ class MainWindow(QtWidgets.QMainWindow):
             log.error("%s: cannot be opened as a session: %s", path, exc)
             QtWidgets.QMessageBox.warning(self, "Open session", f"{path}\n\n{exc}")
             return []
-        if self.hub.windows and not self._confirm_close():
+        if not self.may_close_session("Open session"):
             return []
         for w in list(self.hub.windows):
             w.close()
         self._locate_missing(session, path)
         windows = self.hub.restore(session)
         self.session_path = path
+        self._saved_state = self._session_state()
+        self.add_recent(path)
         self._list_datasets()
         self._list_peaklists()
         self._show_session()
+        self._report_missing(session, path)
+        for w in windows:
+            w.show()
+        return windows
+
+    def _session_state(self) -> object:
+        """What saving the session now would keep, less the view (`_VIEW_ONLY`, the crosshairs,
+        the planes shown): compared with the state when last opened or saved. None with no
+        Spectra windows; a new object (unequal to any) when the windows cannot be saved."""
+        if not self.hub.windows:
+            return None
+        try:
+            state = dataclasses.asdict(self.hub.session())
+        except (ValueError, KeyError):  # data not from a file, or not in the workspace
+            return object()
+        state.pop("crosshairs", None)
+        for w in state["windows"]:
+            for key in _VIEW_ONLY:
+                w.pop(key, None)
+            if w.get("axes"):
+                w["axes"].pop("z_range", None)
+        return state
+
+    @property
+    def session_unsaved(self) -> bool:
+        """Whether the Spectra windows hold work not saved as a session: windows never saved,
+        or changed since the session was opened or saved (datasets, peak lists, contours,
+        names, axes; zoom, crosshairs, planes and window places do not count)."""
+        return bool(self.hub.windows) and self._session_state() != self._saved_state
+
+    def unsaved_lists(self) -> list:
+        """The peak lists with edits not saved (empty lists left out)."""
+        return [pl for pl in self.hub.workspace.peaklists
+                if self.hub.is_modified(pl) and len(pl.peaks)]  # fmt: skip
+
+    def may_close_session(self, verb: str, lists=()) -> bool:
+        """Whether to go on (``verb``: closing the Spectra windows, and with ``lists``, those
+        unsaved peak lists too): yes when nothing is unsaved; else one question with a box per
+        item (the session, each list), so each is saved or not on its own. Lists are saved
+        first (the session refers to their files), then the session; a save cancelled or
+        failed cancels."""
+        session = self.session_unsaved
+        lists = list(lists)
+        if not session and not lists:
+            return True
+        answer = self.ask_unsaved(verb, session, lists)
+        if answer is None:
+            return False
+        save_session, save_lists = answer
+        if not all(self._save_list(pl) for pl in save_lists):
+            return False
+        return not save_session or self.save_session() is not None
+
+    def _save_list(self, pl) -> bool:
+        """Save ``pl`` to the ``.xpk`` it was read from or last saved to (the old file kept as
+        ``.bak``; a file changed by another program since asks first); a list without one (new, or
+        read from another format) asks where."""
+        if pl.path and Path(pl.path).suffix.lower() == ".xpk":
+            return save_to(self, self.hub, pl, pl.path) is not None
+        return save_dialog(self, self.hub, pl) is not None
+
+    def ask_unsaved(self, verb: str, session: bool, lists: list) -> tuple[bool, list] | None:
+        """Which of the unsaved session and peak ``lists`` to save (`UnsavedDialog`)."""
+        name = self.session_path.name if self.session_path else ""
+        dialog = UnsavedDialog(self, verb, session, name, lists)
+        dialog.exec()
+        return dialog.choice()
+
+    # ------------------------------------------------------------------ recent sessions
+
+    def _read_recent(self) -> list[str]:
+        if self._settings is None:
+            return []
+        value = self._settings.value("recent_sessions", [])
+        if isinstance(value, str):  # one entry comes back as a string
+            value = [value]
+        return [str(v) for v in value or []][:RECENT_MAX]
+
+    def add_recent(self, path: str | Path) -> None:
+        """Put the session ``path`` first in File, Open recent."""
+        p = str(Path(path).resolve())
+        self.recent = [p] + [r for r in self.recent if r != p][: RECENT_MAX - 1]
+        self._write_recent()
+
+    def clear_recent(self) -> None:
+        self.recent = []
+        self._write_recent()
+
+    def _write_recent(self) -> None:
+        if self._settings is not None:
+            self._settings.setValue("recent_sessions", self.recent)
+            self._settings.sync()
+        self._fill_recent()
+
+    def _fill_recent(self) -> None:
+        """The recent sessions, newest first; one whose file is gone is shown, greyed."""
+        menu = self.recent_menu
+        menu.clear()
+        for i, p in enumerate(self.recent, 1):
+            path = Path(p)
+            found = path.is_file()
+            text = f"&{i % 10} {path.name}" + ("" if found else " (not found)")
+            act = menu.addAction(text, lambda p=p: self.open_session(p))
+            act.setToolTip(p)
+            act.setStatusTip(p)
+            act.setEnabled(found)
+        menu.setToolTipsVisible(True)
+        if self.recent:
+            menu.addSeparator()
+            menu.addAction("Clear list", self.clear_recent)
+        else:
+            menu.addAction("(none yet)").setEnabled(False)
+
+    def _report_missing(self, session: Session, path: Path) -> None:
         left = [session.files[i].name for i in session.missing]
         if left:
             msg = f"not found, left out: {', '.join(left)}"
             log.warning("session %s: %s", path.name, msg)
             self.statusBar().showMessage(msg, 8000)
-        for w in windows:
-            w.show()
-        return windows
-
-    def _confirm_close(self) -> bool:
-        n = len(self.hub.windows)
-        answer = QtWidgets.QMessageBox.question(
-            self, "Open session",
-            f"Opening a session closes the {n} Spectra window{'s' if n > 1 else ''} open now.",
-            QtWidgets.QMessageBox.StandardButton.Ok | QtWidgets.QMessageBox.StandardButton.Cancel,
-        )  # fmt: skip
-        return answer == QtWidgets.QMessageBox.StandardButton.Ok
 
     def _locate_missing(self, session: Session, path: Path) -> None:
         """Ask for each dataset not found; skipping one leaves it out."""
@@ -408,20 +731,25 @@ class MainWindow(QtWidgets.QMainWindow):
         w = self.hub.windows[self.windows.row(item)]
         menu = QtWidgets.QMenu(self)
         menu.addAction("Rename...", lambda: self.rename_window(w))
+        menu.addAction("Save as session...", lambda: self.save_window(w))
         menu.exec(self.windows.mapToGlobal(pos))
+
+    def _chosen_window(self) -> SpectraWindow | None:
+        """The Spectra window selected in the list, or the only one open (else says so)."""
+        row = self.windows.currentRow()
+        if 0 <= row < len(self.hub.windows):
+            return self.hub.windows[row]
+        if len(self.hub.windows) == 1:
+            return self.hub.windows[0]
+        self.statusBar().showMessage("select a Spectra window in the list first", 3000)
+        return None
 
     def rename_window(self, window: SpectraWindow | None = None) -> None:
         """Ask for a new name for ``window`` (default: the one selected in the list, or the
         only one open)."""
+        window = window or self._chosen_window()
         if window is None:
-            row = self.windows.currentRow()
-            if 0 <= row < len(self.hub.windows):
-                window = self.hub.windows[row]
-            elif len(self.hub.windows) == 1:
-                window = self.hub.windows[0]
-            else:
-                self.statusBar().showMessage("select a Spectra window in the list first", 3000)
-                return
+            return
         name, ok = QtWidgets.QInputDialog.getText(
             self, "Rename", f"Name (empty: Spectra {window.number})", text=window.name)
         if ok:
@@ -449,9 +777,7 @@ class MainWindow(QtWidgets.QMainWindow):
         box.exec()
 
     def closeEvent(self, ev) -> None:  # noqa: N802
-        unsaved = [pl for pl in self.hub.workspace.peaklists if self.hub.is_modified(pl)
-                   and len(pl.peaks)]  # fmt: skip
-        if unsaved and not self._discard(unsaved, "Quit"):
+        if not self.may_close_session("Quit", self.unsaved_lists()):
             ev.ignore()
             return
         for w in list(self.hub.windows) + list(self.hub.tables):

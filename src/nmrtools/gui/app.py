@@ -8,7 +8,7 @@ import sys
 from collections.abc import Sequence
 from pathlib import Path
 
-from PySide6 import QtWidgets
+from PySide6 import QtCore, QtWidgets
 
 from nmrtools.gui.icons import main_icon
 from nmrtools.gui.main_window import MainWindow
@@ -38,7 +38,7 @@ def launch(paths: Sequence[str] = (), keys: str = "Set 1", bench: bool = False) 
 
         run_bench(hub, paths)
         return 0
-    main = MainWindow(hub)
+    main = MainWindow(hub, QtCore.QSettings("nmrtools", "nmrtools"))  # recent sessions
     main.show()
     session_files = [p for p in paths if Path(p).suffix == SUFFIX]
     paths = [p for p in paths if Path(p).suffix != SUFFIX]

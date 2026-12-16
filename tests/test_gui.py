@@ -760,7 +760,6 @@ def test_main_window_session_with_moved_files(qtbot, hub, tmp_path, monkeypatch)
         return str(tmp_path / "moved" / "a.nv")
 
     monkeypatch.setattr(main, "ask_locate", locate)
-    monkeypatch.setattr(main, "_confirm_close", lambda: True)
     hub.workspace.datasets.clear()  # as in a new start of the viewer
     windows = main.open_session(saved)
     for x in windows:
@@ -895,3 +894,114 @@ def test_level_brake_and_back_at_the_limit(qtbot, hub, monkeypatch):
     assert e.settings.level == pytest.approx(level)
     assert "levels back to" in w.statusBar().currentMessage()
     assert e.items[1].key is not None  # complete
+
+
+def test_save_session_question_and_recent_sessions(qtbot, hub, tmp_path, monkeypatch):
+    paths = _fake_files(tmp_path, monkeypatch, {"a": hsqc(), "b": hsqc(seed=1)})
+    settings = QtCore.QSettings(str(tmp_path / "settings.ini"), QtCore.QSettings.Format.IniFormat)
+    main = MainWindow(hub, settings)
+    qtbot.addWidget(main)
+    main.show()
+    assert not main.session_unsaved  # no windows: nothing to lose
+    w = hub.new_window(main.open_paths(list(paths.values())))
+    qtbot.addWidget(w)
+    w.show()
+    assert main.session_unsaved  # never saved
+    asked = []
+
+    def answer(reply):
+        return lambda verb, session, lists: (asked.append(verb), reply)[1]
+
+    cancel, discard = None, (False, [])
+
+    # Quit, Cancel: nothing closes
+    monkeypatch.setattr(main, "ask_unsaved", answer(cancel))
+    main.close()
+    assert main.isVisible() and w.isVisible() and asked == ["Quit"]
+    # Save: saved (the file chosen), then it may close; File, Open recent lists it
+    monkeypatch.setattr(QtWidgets.QFileDialog, "getSaveFileName",
+                        lambda *a, **k: (str(tmp_path / "s1"), ""))  # fmt: skip
+    monkeypatch.setattr(main, "ask_unsaved", answer((True, [])))
+    assert main.may_close_session("Quit")
+    assert main.session_path == tmp_path / "s1.nmrsession" and not main.session_unsaved
+    assert main.recent == [str(tmp_path / "s1.nmrsession")]
+    # looking around is not a change; the work is
+    w.vb.setRange(xRange=(7.5, 8.0), yRange=(115.0, 120.0), padding=0)
+    hub.place_crosshair("black", {"1H": 8.0})
+    assert not main.session_unsaved
+    w.entries[0].settings.step(-1)
+    assert main.session_unsaved
+    w.rename("overlay")
+    main.save_session()
+    assert not main.session_unsaved
+
+    # the recent list is kept between runs (settings); newest first, a missing file greyed
+    monkeypatch.setattr(main, "ask_unsaved", answer(discard))
+    hub.workspace.datasets.clear()
+    (tmp_path / "s1.nmrsession").rename(tmp_path / "s2.nmrsession")
+    main.add_recent(tmp_path / "s2.nmrsession")
+    second = MainWindow(Hub(), settings)
+    qtbot.addWidget(second)
+    assert second.recent == [str(tmp_path / "s2.nmrsession"), str(tmp_path / "s1.nmrsession")]
+    second._fill_recent()
+    acts = [a for a in second.recent_menu.actions() if not a.isSeparator()]
+    assert [a.isEnabled() for a in acts] == [True, False, True]  # s2, s1 (gone), Clear list
+    assert "not found" in acts[1].text()
+    # opened from the list: an unchanged session closes without a question
+    monkeypatch.setattr(second, "ask_unsaved", lambda *a: pytest.fail("asked"))
+    acts[0].trigger()
+    for x in second.hub.windows:
+        qtbot.addWidget(x)
+    assert second.hub.windows[0].title == "overlay" and not second.session_unsaved
+    assert second.may_close_session("Quit")
+    second.clear_recent()
+    assert MainWindow(Hub(), settings).recent == []
+
+
+def test_save_window_and_add_session(qtbot, hub, tmp_path, monkeypatch):
+    from nmrtools.gui import session as sessions
+
+    paths = _fake_files(tmp_path, monkeypatch, {"a": hsqc(), "b": hsqc(seed=1)})
+    main = MainWindow(hub)
+    qtbot.addWidget(main)
+    a, b = main.open_paths(list(paths.values()))
+    w1, w2 = hub.new_window([a, b]), hub.new_window([b])
+    for w in (w1, w2):
+        qtbot.addWidget(w)
+    w2.rename("b alone")
+    w2.entries[0].settings.step(2)
+    # one window saved on its own: a session of that window only; the session open unchanged
+    monkeypatch.setattr(QtWidgets.QFileDialog, "getSaveFileName",
+                        lambda *a, **k: (str(tmp_path / "b_alone"), ""))  # fmt: skip
+    saved = main.save_window(w2)
+    assert saved == tmp_path / "b_alone.nmrsession" and main.session_path is None
+    one = sessions.load(saved)
+    assert [d.name for d in one.datasets] == ["b"] and [x.title for x in one.windows] == [
+        "b alone"]
+    assert main.recent[0] == str(saved)
+    # added to the windows open: the dataset open is used, a name in use gets " (2)", the
+    # crosshairs stay
+    hub.place_crosshair("black", {"1H": 8.3, "15N": 118.0})
+    added = main.add_session(saved)
+    for w in added:
+        qtbot.addWidget(w)
+    assert [w.title for w in hub.windows] == [w1.title, "b alone", "b alone (2)"]
+    assert added[0].entries[0].dataset is b and len(hub.workspace.datasets) == 2
+    assert added[0].entries[0].settings.level == pytest.approx(w2.entries[0].settings.level)
+    assert hub.workspace.crosshairs.get("black", "1H") == 8.3
+    assert main.session_unsaved
+    # a default-named window whose number is in use takes the next
+    monkeypatch.setattr(QtWidgets.QFileDialog, "getSaveFileName",
+                        lambda *a, **k: (str(tmp_path / "w1"), ""))  # fmt: skip
+    main.save_window(w1)
+    more = main.add_session(tmp_path / "w1.nmrsession")
+    for w in more:
+        qtbot.addWidget(w)
+    assert more[0].title not in {w.title for w in hub.windows if w is not more[0]}
+    # with no windows open, Add session opens it as the session
+    for w in list(hub.windows):
+        w.close()
+    opened = main.add_session(saved)
+    for w in opened:
+        qtbot.addWidget(w)
+    assert main.session_path == saved and not main.session_unsaved

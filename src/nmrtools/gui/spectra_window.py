@@ -34,6 +34,7 @@ from nmrtools.gui.contours import (
     level_key,
 )
 from nmrtools.gui.keys import ACTIONS, KEY_SETS, PLANE_ACTIONS, action_for
+from nmrtools.gui.listfiles import ChangedOnDisk, ListFiles, file_stamp
 from nmrtools.gui.model import (
     AUTO_CLIMB,
     AUTO_LEVEL,
@@ -112,6 +113,7 @@ class Hub(QtCore.QObject):
         self.selection: dict[str, set[int]] = {}
         self.undo_stack: list[tuple[PeakList, pd.DataFrame, str]] = []
         self.modified: set[int] = set()  # ids of the peak lists changed since read or saved
+        self.files = ListFiles()  # the lists' files as read or saved here
         self._count = 0
 
     def set_keys(self, name: str) -> None:
@@ -148,7 +150,7 @@ class Hub(QtCore.QObject):
         out = []
         for p in paths:
             try:
-                out.extend(self.workspace.open_peaklists(p))
+                out.extend(self.read_peaklists(p))
             except Exception as exc:  # noqa: BLE001 (any reader error is shown, not fatal)
                 log.error("%s: cannot be read as a peak list: %s", p, exc)
                 if parent is not None:
@@ -156,6 +158,55 @@ class Hub(QtCore.QObject):
                                                   f"{p}\n\ncannot be read: {exc}")  # fmt: skip
         self.peaklists_changed.emit()
         return out
+
+    def read_peaklists(self, path: str | Path) -> list[PeakList]:
+        """`Workspace.open_peaklists`, with the file as read kept in `files` (taken before
+        reading: a change while it is read shows as a change on disk)."""
+        stamp = None if self.files.tracked(path) else file_stamp(path)
+        found = self.workspace.open_peaklists(path)
+        if stamp is not None and found:
+            self.files.track(path, stamp)
+        return found
+
+    def lists_of_file(self, path: str | Path) -> list[PeakList]:
+        """The open lists read from or saved to ``path``, in the order opened."""
+        key = self.files.key(path)
+        return [pl for pl in self.workspace.peaklists
+                if pl.path and self.files.key(pl.path) == key]  # fmt: skip
+
+    def _forget_file(self, path: str | Path | None, keep: PeakList | None = None) -> None:
+        """Stop following ``path`` unless an open list other than ``keep`` refers to it."""
+        if path and not [pl for pl in self.lists_of_file(path) if pl is not keep]:
+            self.files.forget(path)
+
+    def reload_peaklists(self, path: str | Path) -> list[PeakList]:
+        """Read ``path`` again into the lists open from it (their names stay): the peaks
+        replaced, the unsaved changes lost (Undo brings back each list's peaks as they were).
+        A file holding another number of lists than are open from it raises ValueError."""
+        lists = self.lists_of_file(path)
+        stamp = file_stamp(path)
+        new = io.read_peaklists_nd(path)
+        if len(new) != len(lists):
+            raise ValueError(f"{path} now holds {len(new)} peak lists, {len(lists)} are open "
+                             "from it: close them and open the file again")  # fmt: skip
+        for pl, fresh in zip(lists, new, strict=True):
+            before = pl.peaks.copy()
+            same_dims = fresh.dims == pl.dims
+            pl.dims, pl.peaks, pl.source = fresh.dims, fresh.peaks, fresh.source
+            pl.refresh_table()
+            if same_dims:
+                self.undo_stack.append((pl, before, "reloaded from file"))
+                del self.undo_stack[:-self.UNDO_DEPTH]
+            else:  # the peaks before do not fit the list now
+                self.undo_stack = [u for u in self.undo_stack if u[0] is not pl]
+            self.modified.discard(id(pl))
+            self._prune_selection(pl)
+            log.info("%s: reloaded from %s (%d peaks)", pl.name, path, len(pl.peaks))
+            self.peaklist_edited.emit(pl)
+        if stamp is not None:
+            self.files.track(path, stamp)
+        self.peaklists_changed.emit()
+        return lists
 
     # ---------------------------------------------------------------- peak-list edits
 
@@ -169,14 +220,17 @@ class Hub(QtCore.QObject):
         self.undo_stack.append((pl, before, what))
         del self.undo_stack[:-self.UNDO_DEPTH]
         self.modified.add(id(pl))
-        known = set(pl.peaks["peak"].dropna().astype(int))
-        if pl.name in self.selection:  # peaks deleted are no longer selected
-            self.selection[pl.name] &= known
-            if not self.selection[pl.name]:
-                del self.selection[pl.name]
+        self._prune_selection(pl)
         log.info("%s: %s", pl.name, what)
         self.peaklist_edited.emit(pl)
         return result
+
+    def _prune_selection(self, pl: PeakList) -> None:
+        """Peaks no longer in ``pl`` are no longer selected."""
+        if pl.name in self.selection:
+            self.selection[pl.name] &= set(pl.peaks["peak"].dropna().astype(int))
+            if not self.selection[pl.name]:
+                del self.selection[pl.name]
 
     def undo(self) -> str | None:
         """Undo the latest peak-list edit; returns what it was (None: nothing to undo)."""
@@ -193,13 +247,16 @@ class Hub(QtCore.QObject):
     def is_modified(self, pl: PeakList) -> bool:
         return id(pl) in self.modified
 
-    def save_peaklist(self, pl: PeakList, path: str | Path) -> Path:
+    def save_peaklist(self, pl: PeakList, path: str | Path, overwrite: bool = False) -> Path:
         """Write ``pl`` as ``.xpk`` to ``path``; the list refers to that file from then on.
         Overwriting a file keeps a copy of it first (``<name>.xpk.bak``, numbered when one
-        exists)."""
+        exists). A file another program changed since it was read or saved here raises
+        `ChangedOnDisk`, unless ``overwrite``."""
         path = Path(path)
         if path.suffix.lower() != ".xpk":
             path = path.with_suffix(".xpk")
+        if not overwrite and self.files.state(path) == "changed":
+            raise ChangedOnDisk(path)
         if path.exists():
             backup = path.with_name(path.name + ".bak")
             n = 1
@@ -209,7 +266,10 @@ class Hub(QtCore.QObject):
             shutil.copy2(path, backup)
             log.info("%s: kept a copy as %s", path.name, backup.name)
         io.write_xpk_peaklist(pl, path)
-        pl.path = str(path)
+        old, pl.path = pl.path, str(path)
+        self.files.track(path)
+        if old and self.files.key(old) != self.files.key(path):
+            self._forget_file(old, keep=pl)
         self.modified.discard(id(pl))
         self.peaklists_changed.emit()
         self.peaklist_edited.emit(pl)
@@ -233,6 +293,7 @@ class Hub(QtCore.QObject):
         for t in [t for t in self.tables if t.pl is pl]:
             t.close()
         self.selection.pop(pl.name, None)
+        self._forget_file(pl.path, keep=pl)
         self.workspace.close_peaklist(pl)
         self.peaklists_changed.emit()
 
@@ -276,16 +337,18 @@ class Hub(QtCore.QObject):
 
     # ---------------------------------------------------------------- sessions
 
-    def session(self) -> Session:
-        """The open windows as a session (`nmrtools.gui.session`). Datasets not read from a
-        file cannot be kept, so they raise."""
-        used = [e.dataset for w in self.windows for e in w.entries]
+    def session(self, windows: list[SpectraWindow] | None = None) -> Session:
+        """The open windows (or ``windows`` of them, for one saved on its own) as a session
+        (`nmrtools.gui.session`). Datasets not read from a file cannot be kept, so they
+        raise."""
+        windows = self.windows if windows is None else windows
+        used = [e.dataset for w in windows for e in w.entries]
         datasets = list(dict.fromkeys(d for d in self.workspace.datasets if d in used))
         nofile = [d.name for d in datasets if not d.path]
         if nofile:
             raise ValueError(f"not read from a file, cannot go in a session: {nofile}")
         index = {id(d): i for i, d in enumerate(datasets)}
-        shown = [e.peaklist for w in self.windows for e in w.peak_entries]
+        shown = [e.peaklist for w in windows for e in w.peak_entries]
         lists = list(dict.fromkeys(pl for pl in self.workspace.peaklists if pl in shown))
         nofile = [pl.name for pl in lists if not pl.path]
         if nofile:
@@ -293,15 +356,17 @@ class Hub(QtCore.QObject):
         list_index = {id(pl): i for i, pl in enumerate(lists)}
         return Session(
             datasets=[DatasetRef(d.name, d.path) for d in datasets],
-            windows=[w.state(index, list_index) for w in self.windows],
+            windows=[w.state(index, list_index) for w in windows],
             crosshairs=copy.deepcopy(self.workspace.crosshairs.positions),
             peaklists=[DatasetRef(pl.name, pl.path) for pl in lists],
         )
 
-    def restore(self, session: Session) -> list[SpectraWindow]:
-        """Open the windows of ``session``: its datasets read (or taken from those open), each
-        window as saved. Datasets whose files are missing (``path`` None) or cannot be read
-        are left out, and said so."""
+    def restore(self, session: Session, add: bool = False) -> list[SpectraWindow]:
+        """Open the windows of ``session``: its datasets and peak lists read (or taken from
+        those open: one copy each, edits included), each window as saved. Datasets whose files
+        are missing (``path`` None) or cannot be read are left out, and said so. With ``add``
+        the windows join those open: the crosshairs stay where they are, and a window number
+        or name already used is given another (the next number; a name with " (2)")."""
         datasets: list[Dataset | None] = []
         for ref in session.datasets:
             if ref.path is None:
@@ -318,7 +383,7 @@ class Hub(QtCore.QObject):
             if ref.path is None:
                 continue
             try:
-                found = self.workspace.open_peaklists(ref.path)
+                found = self.read_peaklists(ref.path)
             except Exception as exc:  # noqa: BLE001 (any reader error: left out, not fatal)
                 log.error("session: peak list %s (%s) cannot be read: %s", ref.name, ref.path,
                           exc)  # fmt: skip
@@ -330,20 +395,32 @@ class Hub(QtCore.QObject):
         if session.peaklists:
             self.peaklists_changed.emit()
         for c, shifts in session.crosshairs.items():
+            if add:
+                break
             if c in CROSSHAIRS and isinstance(shifts, dict):
                 self.workspace.crosshairs.positions[c] = {
                     str(n): float(v) for n, v in shifts.items()}  # fmt: skip
         opened = []
+        numbers = {w.number for w in self.windows}
+        names = {w.name for w in self.windows if w.name}
         for st in session.windows:
             # a default name ("Spectrum N" before 15 Dec 2026) keeps its number; a window
             # renamed gets the next number, used if its name is cleared
             m = re.fullmatch(r"(?:Spectra|Spectrum) (\d+)", st.title.strip())
-            if m:
+            if m and int(m[1]) not in numbers:
                 number, name = int(m[1]), ""
                 self._count = max(self._count, number)
             else:
-                self._count += 1
-                number, name = self._count, st.title.strip()
+                self._count = max([self._count, *numbers]) + 1
+                number, name = self._count, "" if m else st.title.strip()
+            if name and name in names:
+                n = 2
+                while f"{name} ({n})" in names:
+                    n += 1
+                name = f"{name} ({n})"
+            numbers.add(number)
+            if name:
+                names.add(name)
             w = SpectraWindow(self, number, name)
             self.windows.append(w)
             w.apply_state(st, datasets, lists)
