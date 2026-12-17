@@ -54,13 +54,19 @@ def test_spectra_icon_in_the_colours_given(qtbot):
 
 
 def test_main_icon_wordmark(qtbot):
-    """'nmRAWR' where it can be read, 'nmR' below; white nm and amber RAWR on the dark tile."""
+    """'nmRAWR' where it can be read, 'nmR' below, every letter the same height, in order and
+    apart; white nm and amber RAWR on the dark tile."""
     assert icons.main_text(icons.WORD_FROM) == "nmRAWR"
     assert icons.main_text(icons.WORD_FROM - 1) == "nmR"
     for text in ("nmRAWR", "nmR"):
-        sizes = icons._letter_sizes(text)
-        assert len(sizes) == len(text) and sizes[0] == sizes[1] < sizes[2]
-    assert icons._letter_sizes("nmRAWR")[-1] == pytest.approx(1)
+        letters = [path for path, _ in icons.wordmark(text, QtCore.QRectF(0, 0, 1000, 100))]
+        assert len(letters) == len(text)
+        for path in letters:
+            assert path.boundingRect().height() == pytest.approx(
+                letters[0].boundingRect().height(), rel=1e-3)
+        lefts = [path.boundingRect().left() for path in letters]
+        assert lefts == sorted(lefts)
+        assert not any(a.intersects(b) for a, b in zip(letters, letters[1:], strict=False))
     for size in (16, 64):
         image = icons.main_pixmap(size).toImage()
         assert _has(image, "#ffffff") and _has(image, "#f2b134")
@@ -69,7 +75,7 @@ def test_main_icon_wordmark(qtbot):
 def test_wordmark_fits_any_box(qtbot):
     """The wordmark (also drawn for the README and GitHub images, docs/images) fills a wide
     box by its height, centred, inside it."""
-    box = QtCore.QRectF(100, 50, 800, 200)
+    box = QtCore.QRectF(100, 50, 2000, 200)
     letters = icons.wordmark("nmRAWR", box)
     assert [c for _, c in letters] == ["#ffffff"] * 2 + ["#f2b134"] * 4
     blue = icons.wordmark("nmRAWR", box, nm_color="#1f3a5f")  # the transparent wordmark

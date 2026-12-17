@@ -28,7 +28,10 @@ from nmrawr.gui import icons  # noqa: E402
 HERE = Path(__file__).resolve().parent
 ICON = 256
 SOCIAL_W, SOCIAL_H = 1280, 640
-SUBTITLE = "NMR peak-list comparison and peak tracking"
+SUBTITLE = "NMR peak analysis and viewer"
+SOCIAL_MARGIN = 0.07  # of the width, each side of the wordmark
+SOCIAL_TEXT = 64  # subtitle size, pixels
+SOCIAL_GAP = 56  # pixels between the wordmark and the subtitle
 WORDMARK_H = 200  # pixels, the tallest letter; the width follows
 PAD = 4  # pixels of transparent margin around the letters
 
@@ -97,22 +100,30 @@ def write_wordmark(png: Path, svg: Path, nm_color: str) -> None:
 
 
 def write_social(path: Path) -> None:
-    """The wordmark across the middle of the dark tile colour, the subtitle below it; GitHub
-    crops the edges in some views, so everything stays well inside."""
+    """The wordmark across the dark tile colour, the subtitle below it, the two centred
+    together; `SOCIAL_MARGIN` of the width is left at each side (some sites crop the edges a
+    little)."""
     img = QtGui.QImage(SOCIAL_W, SOCIAL_H, QtGui.QImage.Format.Format_ARGB32)
     img.fill(QtGui.QColor(icons._MAIN_FILL))
     p = QtGui.QPainter(img)
     p.setRenderHint(QtGui.QPainter.RenderHint.Antialiasing)
-    p.setPen(QtCore.Qt.PenStyle.NoPen)
-    box = QtCore.QRectF(SOCIAL_W * 0.17, SOCIAL_H * 0.22, SOCIAL_W * 0.66, SOCIAL_H * 0.40)
-    for outline, color in icons.wordmark(icons._WORD, box):
-        p.setBrush(QtGui.QColor(color))
-        p.drawPath(outline)
     font = QtGui.QFont(icons._WORD_FAMILY)
-    font.setPixelSize(34)
+    font.setPixelSize(SOCIAL_TEXT)
+    text_h = QtGui.QFontMetricsF(font).height()
+    m = SOCIAL_W * SOCIAL_MARGIN
+    letters = icons.wordmark(icons._WORD, QtCore.QRectF(m, 0, SOCIAL_W - 2 * m, SOCIAL_H))
+    whole = QtGui.QPainterPath()
+    for outline, _ in letters:
+        whole.addPath(outline)
+    word = whole.boundingRect()
+    top = (SOCIAL_H - (word.height() + SOCIAL_GAP + text_h)) / 2  # the block, centred
+    p.setPen(QtCore.Qt.PenStyle.NoPen)
+    for outline, color in letters:
+        p.setBrush(QtGui.QColor(color))
+        p.drawPath(outline.translated(0, top - word.top()))
     p.setFont(font)
     p.setPen(QtGui.QColor("#c9d3e0"))
-    p.drawText(QtCore.QRectF(0, SOCIAL_H * 0.70, SOCIAL_W, 60),
+    p.drawText(QtCore.QRectF(0, top + word.height() + SOCIAL_GAP, SOCIAL_W, text_h),
                QtCore.Qt.AlignmentFlag.AlignHCenter | QtCore.Qt.AlignmentFlag.AlignTop, SUBTITLE)
     p.end()
     img.save(str(path))

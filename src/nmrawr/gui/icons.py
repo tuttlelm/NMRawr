@@ -15,7 +15,10 @@ _MAIN_FILL, _MAIN_EDGE = "#1f3a5f", "#0f1e33"
 _SPECTRA_FILL, _SPECTRA_EDGE = "#ffffff", "#9aa3ad"
 _WORD, _WORD_FAMILY = "nmRAWR", "DejaVu Sans"
 _WORD_NM, _WORD_RAWR = "#ffffff", "#f2b134"
-_NM, _FIRST_R = 0.40, 0.60  # letter sizes, as fractions of the last R
+_ITALIC = (2, 5)  # the two R, bold italic
+_GAP = 0.05  # between letters, as a fraction of their height
+# letters (by position) pulled toward the one before, as fractions of the letter height
+_PULL = {3: 0.045, 4: 0.155, 5: 0.16}  # A, W, last R
 WORD_FROM = 48  # smallest icon size (pixels) that shows the whole word
 
 _P = QtCore.QPointF
@@ -89,31 +92,29 @@ def main_text(size: int) -> str:
     return _WORD if size >= WORD_FROM else _WORD[:3]
 
 
-def _letter_sizes(text: str) -> list[float]:
-    """Each letter's size as a fraction of the last R's: n and m at `_NM`, then R A W R
-    growing evenly (by the same factor each step) from `_FIRST_R` to 1."""
-    grow = [_FIRST_R * (1 / _FIRST_R) ** (k / 3) for k in range(4)]
-    return ([_NM, _NM] + grow)[: len(text)] if text == _WORD else [_NM, _NM, _FIRST_R]
-
-
 def wordmark(text: str, box: QtCore.QRectF,
              nm_color: str = _WORD_NM) -> list[tuple[QtGui.QPainterPath, str]]:
     """The letters of ``text`` ('nmRAWR' or 'nmR') as outlines with their colours, as large as
-    fits in ``box`` and centred in it: sizes from `_letter_sizes`, each letter centred on the
-    box's midline, n and m in ``nm_color`` (white on the icon's tile) and RAWR amber. The font
-    is condensed bold DejaVu Sans; where it is missing Qt substitutes another, which changes
-    the look but not the layout."""
-    glyphs, x = [], 0.0
-    for ch, rel in zip(text, _letter_sizes(text), strict=True):
+    fits in ``box`` and centred in it (owner, 16 Dec 2026): every letter the same height (n and
+    m enlarged evenly to the R's height), both R bold italic, spaced by `_GAP` with A, W and the
+    last R pulled in by `_PULL`; n and m in ``nm_color`` (white on the icon's tile) and RAWR
+    amber. The font is condensed bold DejaVu Sans; where it is missing Qt substitutes another,
+    which changes the look but not the layout."""
+    glyphs, x, h = [], 0.0, 100.0
+    for i, ch in enumerate(text):
         font = QtGui.QFont(_WORD_FAMILY)
-        font.setPixelSize(round(100 * rel))
+        font.setPixelSize(round(h))
         font.setBold(True)
+        font.setItalic(i in _ITALIC)
         font.setStretch(QtGui.QFont.Stretch.Condensed)
         path = QtGui.QPainterPath()
         path.addText(_P(0, 0), font, ch)
-        path.translate(x, -path.boundingRect().center().y())
+        r = path.boundingRect()
+        s = h / r.height()
+        x -= _PULL.get(i, 0.0) * h
+        path = QtGui.QTransform(s, 0, 0, s, x - r.left() * s, -r.top() * s).map(path)
         glyphs.append(path)
-        x += QtGui.QFontMetricsF(font).horizontalAdvance(ch) - 3 * rel  # slightly tight
+        x = path.boundingRect().right() + _GAP * h
     whole = QtGui.QPainterPath()
     for path in glyphs:
         whole.addPath(path)
