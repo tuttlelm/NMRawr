@@ -14,7 +14,7 @@ from pathlib import Path
 import nmrglue as ng
 import numpy as np
 
-from nmrawr.io.nmrview import read_nv
+from nmrawr.io.nmrview import read_nv, read_nv_axes
 from nmrawr.spectrum import Axis, Spectrum
 
 log = logging.getLogger(__name__)
@@ -63,6 +63,15 @@ def read_ucsf(path: str | Path) -> Spectrum:
     data = _real(data, path)
     axes = _axes_from_nmrglue(ng.sparky, dic, data)
     return Spectrum(data=data, axes=axes, name=path.stem, source=str(path))
+
+
+def read_spectrum_axes(path: str | Path, par: bool | str | Path = True
+                       ) -> tuple[Axis, ...] | None:  # fmt: skip
+    """The axes `read_spectrum` would give ``path``, without reading its data, for the formats
+    that allow it (``.nv``); None for the others, which are read whole."""
+    if Path(path).suffix.lower() == ".nv":
+        return read_nv_axes(path, par=par)
+    return None
 
 
 def read_spectrum(path: str | Path, par: bool | str | Path = True) -> Spectrum:

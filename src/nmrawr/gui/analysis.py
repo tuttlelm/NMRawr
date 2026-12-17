@@ -15,6 +15,7 @@ series itself is `nmrawr.series`, without Qt, saved as its own file.
 from __future__ import annotations
 
 import dataclasses
+import functools
 import logging
 import math
 import os
@@ -50,7 +51,13 @@ _ROOT = QtCore.QModelIndex()
 
 
 def _key(path: str | None) -> str | None:
-    return os.path.realpath(path) if path else None
+    return _realpath(path) if path else None
+
+
+@functools.lru_cache(maxsize=1 << 16)
+def _realpath(path: str) -> str:
+    """A file's real path, worked out once (a series of hundreds of points asks often)."""
+    return os.path.realpath(path)
 
 
 def _snapshot(s: Series) -> tuple:
@@ -261,6 +268,7 @@ class SeriesTab(QtWidgets.QWidget):
     def __init__(self, window) -> None:
         super().__init__()
         self.sw = window
+        self._by_key: tuple[int, dict] | None = None  # (entries, {path: entry})
         self.series: Series | None = None
         self._saved: tuple | None = None  # snapshot when read or saved
         self._window_keys: set[str] = set()  # the window's datasets at the last follow
@@ -405,7 +413,11 @@ class SeriesTab(QtWidgets.QWidget):
         k = _key(p.dataset)
         if k is None:
             return None
-        return next((e for e in self.sw.entries if _key(e.dataset.path) == k), None)
+        entries = self.sw.entries
+        if self._by_key is None or self._by_key[0] != len(entries):
+            self._by_key = (len(entries), {_key(e.dataset.path): e for e in reversed(entries)
+                                           if e.dataset.path})  # fmt: skip
+        return self._by_key[1].get(k)
 
     def _status(self, text: str, ms: int = 4000) -> None:
         self.sw.statusBar().showMessage(text, ms)
@@ -481,6 +493,7 @@ class SeriesTab(QtWidgets.QWidget):
         """The window's datasets changed (added, taken out, moved): the series follows. A
         point whose dataset was taken out of the window goes; one whose dataset was never in
         it (not found, not read) stays, after the others."""
+        self._by_key = None  # entries by path (`entry`): made again when next needed
         s = self.series
         if s is None:
             return
@@ -555,7 +568,7 @@ class SeriesTab(QtWidgets.QWidget):
                 changed.append(e)
         if changed:
             self.sw.redraw_contours(changed)
-            self.sw.table.refresh()
+            self.sw.shown_changed()
         self.model.dataChanged.emit(self.model.index(0, _SHOWN),
                                     self.model.index(max(self.model.rowCount() - 1, 0),
                                                      _SHOWN))  # fmt: skip
@@ -717,16 +730,17 @@ class SeriesTab(QtWidgets.QWidget):
             return None
         saved = _snapshot(s)
         have = {_key(e.dataset.path) for e in self.sw.entries if e.dataset.path}
+        new = []
         for p in s.points:
             if not p.dataset or _key(p.dataset) in have or not Path(p.dataset).exists():
                 continue
             try:
-                d = self.sw.hub.workspace.open(p.dataset)
+                new.append(self.sw.hub.workspace.open(p.dataset))
             except Exception as exc:  # noqa: BLE001 (any reader error is shown, not fatal)
                 log.error("series %s: %s cannot be read: %s", s.name, p.dataset, exc)
                 continue
-            self.sw.add_dataset(d)
             have.add(_key(p.dataset))
+        self.sw.add_datasets(new)
         self.sw.hub.datasets_changed.emit()
         self._bind(s, saved, colour=not restore)
         if not self.sw.name and not restore:

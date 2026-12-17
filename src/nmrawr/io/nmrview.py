@@ -32,7 +32,7 @@ from pathlib import Path
 
 import numpy as np
 
-from nmrawr.spectrum import Axis, Spectrum, axis_nucleus
+from nmrawr.spectrum import Axis, Spectrum, axis_nucleus, fill_nuclei
 
 log = logging.getLogger(__name__)
 
@@ -120,12 +120,14 @@ def read_par(path: str | Path) -> dict:
     return out
 
 
-def _read_blocks(path: Path, header: dict) -> np.ndarray:
+def _check_blocks(path: Path, header: dict, warn: bool = True) -> int:
+    """The number of stored points (padding included), after checking that the file holds
+    them."""
     dims = header["dims"]
     sizes = [d["size"] for d in dims]
     blocks = [d["block_size"] for d in dims]
     nblocks = [-(-s // b) for s, b in zip(sizes, blocks, strict=True)]
-    if int(np.prod(blocks)) != header["block_points"]:
+    if warn and int(np.prod(blocks)) != header["block_points"]:
         log.warning("%s: block sizes %s do not give the %d points per block in the header",
                     path, blocks, header["block_points"])  # fmt: skip
     if header["block_header_size"]:
@@ -136,6 +138,15 @@ def _read_blocks(path: Path, header: dict) -> np.ndarray:
     actual = path.stat().st_size
     if actual != expected:
         raise ValueError(f"{path}: {actual} bytes, the header implies {expected}")
+    return n
+
+
+def _read_blocks(path: Path, header: dict) -> np.ndarray:
+    dims = header["dims"]
+    sizes = [d["size"] for d in dims]
+    blocks = [d["block_size"] for d in dims]
+    nblocks = [-(-s // b) for s, b in zip(sizes, blocks, strict=True)]
+    n = _check_blocks(path, header)
     raw = np.fromfile(path, dtype=header["byte_order"] + "f4", count=n,
                       offset=header["header_size"])  # fmt: skip
     nd = len(dims)
@@ -157,6 +168,27 @@ def read_nv(path: str | Path, par: bool | str | Path = True) -> Spectrum:
     path = Path(path)
     header = read_nv_header(path)
     data = _read_blocks(path, header)
+    axes, properties, metadata = _nv_axes(path, header, par)
+    # dimension 1 (direct) is the last array axis
+    return Spectrum(data=data, axes=tuple(axes[::-1]), name=path.stem, source=str(path),
+                    properties=properties, metadata=metadata)  # fmt: skip
+
+
+def read_nv_axes(path: str | Path, par: bool | str | Path = True) -> tuple[Axis, ...]:
+    """The axes `read_nv` gives ``path`` (``.par`` applied the same way, nuclei filled in, the
+    direct dimension last), without reading the data: for opening many datasets and reading
+    each when it is needed. The file's size is checked against its header, as `read_nv`
+    does."""
+    path = Path(path)
+    header = read_nv_header(path)
+    _check_blocks(path, header, warn=False)
+    axes, _, _ = _nv_axes(path, header, par)
+    return fill_nuclei(tuple(axes[::-1]))
+
+
+def _nv_axes(path: Path, header: dict, par: bool | str | Path
+             ) -> tuple[list[Axis], dict[str, str], dict[str, str]]:  # fmt: skip
+    """Axes (dimension 1 first), properties and other ``.par`` values of a ``.nv`` file."""
     axes = []
     for d in header["dims"]:
         if d["ref_units"] not in (0, 3):
@@ -193,6 +225,4 @@ def read_nv(path: str | Path, par: bool | str | Path = True) -> Spectrum:
             properties = params["properties"]
             metadata = params["other"]
             log.debug("%s: parameters from %s", path, par_path)
-    # dimension 1 (direct) is the last array axis
-    return Spectrum(data=data, axes=tuple(axes[::-1]), name=path.stem, source=str(path),
-                    properties=properties, metadata=metadata)  # fmt: skip
+    return axes, properties, metadata

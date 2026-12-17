@@ -30,7 +30,7 @@ from nmrawr.io.sparky import (
     write_sparky,
     write_sparky_peaklist,
 )
-from nmrawr.io.spectra import read_pipe, read_spectrum, read_ucsf
+from nmrawr.io.spectra import read_pipe, read_spectrum, read_spectrum_axes, read_ucsf
 from nmrawr.io.star import StarData, hsqc_from_shifts, read_bmrb, read_nef, read_nmrstar
 from nmrawr.io.xpk import (
     XpkFile,
@@ -56,6 +56,7 @@ __all__ = [
     "read_nv",
     "read_pipe",
     "read_spectrum",
+    "read_spectrum_axes",
     "read_ucsf",
     "load_peaklists",
     "read_peaklist",

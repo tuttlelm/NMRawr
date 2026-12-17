@@ -132,7 +132,7 @@ class Spectrum:
         for i, (n, ax) in enumerate(zip(self.data.shape, self.axes, strict=True)):
             if n != ax.size:
                 raise ValueError(f"axis {i} ({ax.label}): {n} points, axis says {ax.size}")
-        self.axes = _fill_nuclei(self.axes)
+        self.axes = fill_nuclei(self.axes)
 
     @property
     def ndim(self) -> int:
@@ -192,7 +192,7 @@ def infer_nuclei(
     return nuclei
 
 
-def _fill_nuclei(axes: tuple[Axis, ...]) -> tuple[Axis, ...]:
+def fill_nuclei(axes: tuple[Axis, ...]) -> tuple[Axis, ...]:
     """Nuclei from labels, else from the frequency ratio (`infer_nuclei`)."""
     nuclei = infer_nuclei([ax.label for ax in axes], [ax.sf for ax in axes],
                           [ax.nucleus for ax in axes])  # fmt: skip

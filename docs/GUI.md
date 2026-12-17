@@ -70,7 +70,8 @@ from NMRawr's own rules:
    after re-picking, two fixes that conflict) is shown, not dropped.
 6. **`.xpk` both ways**, so a list can go to NMRViewJ and come back.
 7. **Each dataset is read once.** Windows show views of the loaded datasets, so the same
-   dataset in three windows costs one copy.
+   dataset in three windows costs one copy. Its data are read when first needed and may be
+   dropped to stay within a memory limit ("Hundreds of spectra").
 
 ## Workflow (tracker review)
 
@@ -399,8 +400,8 @@ each time the viewer starts). File menu: Open session, Save session (Ctrl+S; to 
 last opened or saved) and Save session as; a session file given on the command line opens as
 a session. Module `nmrawr.gui.session` (no Qt).
 
-- **What it keeps:** the datasets by file (each read once on opening, however many windows
-  show it), and per Spectra window its title, place and size on the screen, axes (nuclei, z
+- **What it keeps:** the datasets by file (each opened once, however many windows show it;
+  read when first drawn), and per Spectra window its title, place and size on the screen, axes (nuclei, z
   range, linked boxes), shown ranges, the window's power of ten for levels, palette, cursor or
   selection mode, the crosshair positions of unlinked axes, whether the settings panel is open
   and which tab, and per dataset its dimension choices and contour settings (shown, selected,
@@ -942,11 +943,38 @@ the last, each point once. Log spacing is of the values themselves when all are 
 (times after mixing), else of the distance from the first plus the smallest step. Stepping
 through the points one at a time is not built.
 
-**Hundreds of spectra: not yet.** Datasets are still read whole when opened: 35 ms and about
-1.3 MB each for the Oct 2026 HDX spectra, so a set of 810 would take about 28 s and 1 GB, and
-the Contours tab makes a row of controls per dataset. Next: read a dataset when it is first
-shown (its header when opened), keep those shown recently up to a memory limit, and a Contours
-tab that lists the shown datasets only (or pages them).
+**Hundreds of spectra** (built 16 Dec 2026; `tests/test_gui_many.py`). Before, every dataset
+was read whole on opening (10 ms to read and 14 ms for the noise per Oct 2026 HDX spectrum,
+1 MB of data each), and a window rebuilt its tables for each dataset added: 25 s for a window
+of 100, growing as the square. Now:
+- **Opened by its axes, read when needed.** Opening a `.nv` reads its header and `.par` only
+  (`io.read_spectrum_axes`; the file's size is still checked); the data, the noise and the
+  largest value are read the first time something needs them (drawing, the intensity readout,
+  picking). Other formats (NMRPipe, `.ucsf`) are read whole on opening, as before. A file
+  gone or changed in size since it was opened is reported once (log, status bar, "cannot be
+  read" in the main window's noise column) and its dataset is not drawn.
+- **A memory limit** (`Workspace.memory_limit`, 1 GiB by default; not yet a setting): after
+  each read, the data of the datasets used least recently and shown in no window are dropped
+  until the rest fit, and read again when needed. Their noise and largest value are kept.
+- **A window given more than 40 datasets at once** (`LIST_ALL`) shows 10 of them
+  (`SHOW_AT_START`), spaced on a log scale along the order (the first and the last always),
+  and says so in the log and status bar; only those are read. A dataset added to a window
+  that already holds datasets is shown, as before. A dataset added hidden gets its levels
+  (automatic level and contours, as any dataset added) when it is first drawn
+  (`ContourSettings.pending`; kept by sessions).
+- **A large window's tables list the datasets shown** (Contours and View tabs), with "List
+  all N" to list them all; the panel's buttons, Select all/none and the window's level and
+  plane keys change only the datasets listed. Showing points from the series (Analysis) adds
+  their rows.
+- Datasets are added to a window in one step (one rebuild), and opening many files gives one
+  error message for those that cannot be read.
+
+Measured with the 606 L34K 50% D2O spectra: opening 0.2 s, a window 0.6 s (10 read), Start
+series 0.5 s, Sample 12 0.4 s, List all 1.8 s. Not built: stepping through the points one at
+a time; levels set for every dataset at once in a large window (Same as current changes the
+listed ones; the others get their automatic level when first shown); the memory limit as a
+setting. Start series still suggests temperature for HDX expnos (acqus TE is there); a time
+factor from acqus is to come.
 
 The "Track" panel (step 4) then takes a series, and the reference point is one of its points.
 

@@ -387,6 +387,8 @@ def test_main_window_peak_lists_and_sessions(qtbot, qt_env, tmp_path, monkeypatc
     from tests.test_gui_model import three_d
 
     monkeypatch.setattr("nmrawr.gui.model.io.read_spectrum", lambda path: three_d())
+    # the files are fakes: read whole (by the fake), not their axes first
+    monkeypatch.setattr("nmrawr.gui.model.io.read_spectrum_axes", lambda path: None)
     hub = Hub()
     main = MainWindow(hub)
     qtbot.addWidget(main)

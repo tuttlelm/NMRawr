@@ -627,6 +627,8 @@ def test_bench_steps(qtbot, hub):
 
 def test_main_window_opens_lists_and_logs(qtbot, hub, monkeypatch, tmp_path):
     monkeypatch.setattr("nmrawr.gui.model.io.read_spectrum", lambda path: hsqc())
+    # the files are fakes: read whole (by the fake), not their axes first
+    monkeypatch.setattr("nmrawr.gui.model.io.read_spectrum_axes", lambda path: None)
     main = MainWindow(hub)
     qtbot.addWidget(main)
     p = tmp_path / "a.nv"
@@ -685,6 +687,8 @@ def _fake_files(tmp_path, monkeypatch, spectra: dict):
 
     monkeypatch.setattr("nmrawr.gui.model.io.read_spectrum",
                         lambda path: spectra[Path(path).stem])  # fmt: skip
+    # the files are fakes: read whole (by the fake), not their axes first
+    monkeypatch.setattr("nmrawr.gui.model.io.read_spectrum_axes", lambda path: None)
     paths = {}
     for name in spectra:
         p = tmp_path / "data" / f"{name}.nv"

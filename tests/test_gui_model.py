@@ -231,6 +231,8 @@ def test_workspace_reads_each_file_once(tmp_path, monkeypatch):
         return hsqc()
 
     monkeypatch.setattr("nmrawr.gui.model.io.read_spectrum", fake_read)
+    # the files are fakes: read whole (by the fake), not their axes first
+    monkeypatch.setattr("nmrawr.gui.model.io.read_spectrum_axes", lambda path: None)
     ws = Workspace()
     p = tmp_path / "a.nv"
     p.write_text("")

@@ -45,6 +45,7 @@ from nmrawr.gui.model import (
     Dataset,
     DatasetView,
     PlotSettings,
+    UnreadableDataset,
     WindowAxes,
     Workspace,
     axis_name,
@@ -79,6 +80,7 @@ from nmrawr.gui.session import DatasetRef, EntryState, PeakListState, Session, W
 from nmrawr.gui.timing import RedrawLog
 from nmrawr.peaklists import ListDim, PeakList
 from nmrawr.plots import PALETTES, palette_colors
+from nmrawr.series import sample_indices
 
 log = logging.getLogger(__name__)
 
@@ -90,6 +92,8 @@ ZOOM_STEP = 1.5
 STACK_WARN_VERTICES = 3_000_000  # a stack this big may redraw slowly: the window says so
 MAX_DRAWN_VERTICES = 5_000_000  # contour drawing stops here and says why: drawing this many
 # takes about 170 ms a redraw in software (the FimH overlay, 590,000, about 20 ms)
+LIST_ALL = 40  # more datasets than this in a window: its tables list only those shown
+SHOW_AT_START = 10  # datasets shown when more than LIST_ALL open a window at once
 INLINE_MS = 150  # contour work done at once; the rest goes on between window events
 TICK_MS = 40  # contour work per slice in the background
 SHOW_EVERY_MS = 200  # partial results drawn at most this often, and at most a fifth of the
@@ -110,6 +114,7 @@ class Hub(QtCore.QObject):
     windows_changed = QtCore.Signal()
     peaklists_changed = QtCore.Signal()
     datasets_changed = QtCore.Signal()  # datasets opened outside the main window (a series)
+    dataset_read = QtCore.Signal(object)  # a Dataset's data were read (its noise is known)
     peaks_selected = QtCore.Signal()
     peaklist_edited = QtCore.Signal(object)  # the PeakList changed
 
@@ -118,6 +123,7 @@ class Hub(QtCore.QObject):
     def __init__(self, workspace: Workspace | None = None, keys: str = "Set 1") -> None:
         super().__init__()
         self.workspace = workspace or Workspace()
+        self.workspace.on_read = self._dataset_read
         self.cache = ContourCache()
         self.keys = keys
         self.keymap = dict(KEY_SETS[keys])
@@ -143,13 +149,18 @@ class Hub(QtCore.QObject):
         self._count += 1
         w = SpectraWindow(self, self._count)
         if datasets:
-            w.level_exponent = level_exponent(datasets)
-        for d in datasets:
-            w.add_dataset(d)
+            w.add_datasets(list(datasets))
         w.full()
         self.windows.append(w)
         self.windows_changed.emit()
         return w
+
+    def _dataset_read(self, dataset: Dataset) -> None:
+        """A dataset's data were read: keep the data in memory within the workspace's limit,
+        dropping first those of datasets no window shows."""
+        shown = [e.dataset for w in self.windows for e in w.entries if e.settings.shown]
+        self.workspace.trim(shown + [dataset])
+        self.dataset_read.emit(dataset)
 
     def forget(self, window: SpectraWindow) -> None:
         if window in self.windows:
@@ -756,6 +767,8 @@ class SpectraWindow(QtWidgets.QMainWindow):
         # levels are shown in units of 10**level_exponent (still raw intensities); set from the
         # first datasets and then kept, so the numbers stay comparable while stepping
         self.level_exponent: int | None = None
+        self.list_all = False  # a large window's tables list every dataset (`listed`)
+        self._settled = False  # levels set in this redraw for datasets drawn the first time
         self.palette = "temperature"  # overlay colours (nmrawr.plots.PALETTES)
         self.mode = "cursor"
         self.cause = "other"
@@ -980,9 +993,9 @@ class SpectraWindow(QtWidgets.QMainWindow):
         return action not in PLANE_ACTIONS or self.has_planes
 
     def selected(self) -> list[Entry]:
-        """The datasets ticked "selected": what the contour panel's buttons and the window's
-        level and plane actions change."""
-        chosen = [e for e in self.entries if e.settings.selected]
+        """The datasets ticked "selected" among those listed (`listed`): what the contour
+        panel's buttons and the window's level and plane actions change."""
+        chosen = [e for e in self.listed() if e.settings.selected]
         if self.entries and not chosen:
             self.statusBar().showMessage("no datasets selected (contour panel)", 3000)
         return chosen
@@ -1058,20 +1071,45 @@ class SpectraWindow(QtWidgets.QMainWindow):
     # ------------------------------------------------------------------ datasets
 
     def add_dataset(self, dataset: Dataset) -> Entry:
+        return self.add_datasets([dataset])[0]
+
+    def add_datasets(self, datasets: list[Dataset]) -> list[Entry]:
+        """Add ``datasets`` at the end, in order. A window given more than `LIST_ALL` at once,
+        when it has none, shows `SHOW_AT_START` of them spaced on a log scale along the order
+        (owner, 16 Dec 2026: hundreds of HDX spectra, usually viewed as a log-time sample);
+        otherwise every one added is shown. A dataset not shown is not read (its axes are
+        known): its levels are set when it is first drawn (`ContourSettings.pending`)."""
+        if not datasets:
+            return []
+        shown = set(range(len(datasets)))
+        if not self.entries and len(datasets) > LIST_ALL:
+            shown = set(sample_indices(range(len(datasets)), SHOW_AT_START, "log"))
+            msg = (f"{len(datasets)} datasets: {len(shown)} shown, spaced on a log scale along "
+                   "the order; the others are listed with List all (Contours) or in the "
+                   "series (Analysis)")  # fmt: skip
+            log.info("%s: %s", self.title, msg)
+            self.statusBar().showMessage(msg, 10000)
         if self.level_exponent is None:
-            self.level_exponent = level_exponent([dataset])
-        if self.axes is None:
-            self.axes = WindowAxes.for_dataset(dataset)
-        elif dataset.ndim == 3 and self.axes.z is None:
-            # the window's first 3D: planes through the axis left after x and y
-            options = dataset_dims(dataset, self.axes)
-            if options:
-                self.axes.add_z(dataset.spectrum.axes[options[0][2]])
-        entry = Entry(dataset, DatasetView.for_axes(dataset, self.axes),
-                      ContourSettings.for_dataset(dataset))  # fmt: skip
-        if entry.view is None:
-            self._not_shown(entry)
-        self.entries.append(entry)
+            self.level_exponent = level_exponent(
+                [d for i, d in enumerate(datasets) if i in shown])  # fmt: skip
+        added = []
+        for i, dataset in enumerate(datasets):
+            if self.axes is None:
+                self.axes = WindowAxes.for_dataset(dataset)
+            elif dataset.ndim == 3 and self.axes.z is None:
+                # the window's first 3D: planes through the axis left after x and y
+                options = dataset_dims(dataset, self.axes)
+                if options:
+                    self.axes.add_z(dataset.axes[options[0][2]])
+            if i in shown or dataset.noise_known:
+                settings = ContourSettings.for_dataset(dataset, shown=i in shown)
+            else:
+                settings = ContourSettings(shown=False, pending=True)
+            entry = Entry(dataset, DatasetView.for_axes(dataset, self.axes), settings)
+            if entry.view is None:
+                self._not_shown(entry)
+            self.entries.append(entry)
+            added.append(entry)
         self._recolor()
         self._update_axes()
         self.redraw_contours()
@@ -1083,7 +1121,36 @@ class SpectraWindow(QtWidgets.QMainWindow):
         self.update_peaks()
         self.peaks_tab.rebuild()
         self.analysis.series_tab.follow_window()
-        return entry
+        return added
+
+    @property
+    def large(self) -> bool:
+        """Whether the window has more datasets than its tables list (`LIST_ALL`)."""
+        return len(self.entries) > LIST_ALL
+
+    def listed(self) -> list[Entry]:
+        """The datasets the Contours and View tabs list, and what the panel's buttons and the
+        window's level and plane actions can change: all of them, or in a `large` window only
+        those shown (unless List all is ticked)."""
+        if not self.large or self.list_all:
+            return list(self.entries)
+        return [e for e in self.entries if e.settings.shown]
+
+    def shown_changed(self) -> None:
+        """Datasets were shown or hidden from outside the Contours tab (the series): its rows
+        follow in a large window."""
+        if self.large and not self.list_all:
+            self.table.rebuild()
+            self.view_tab.rebuild()
+            self._update_plane_controls()
+        else:
+            self.table.refresh()
+
+    def set_list_all(self, on: bool) -> None:
+        self.list_all = on
+        self.table.rebuild()
+        self.view_tab.rebuild()
+        self._update_plane_controls()
 
     def _datasets_changed(self) -> None:
         """Everything that follows the window's datasets and their order."""
@@ -1159,7 +1226,7 @@ class SpectraWindow(QtWidgets.QMainWindow):
                     continue
                 names = [n for n in e.dataset.nuclei]
                 if z in names and x in names and y in names:
-                    self.axes.add_z(e.dataset.spectrum.axes[names.index(z)])
+                    self.axes.add_z(e.dataset.axes[names.index(z)])
                     break
         self._remap()
         self.local_crosshairs = {c: {} for c in CROSSHAIRS}
@@ -1334,7 +1401,7 @@ class SpectraWindow(QtWidgets.QMainWindow):
             title = _NUCLEI.get(nucleus, nucleus)
             if repeated and shown is not None:  # which 1H: its label, else its dimension
                 dim = shown.view.x if axis == "x" else shown.view.y
-                label = shown.dataset.spectrum.axes[dim].label
+                label = shown.dataset.axes[dim].label
                 plain = label.strip().lstrip("0123456789").upper() in ("H", "C", "N", "F", "P")
                 n = dim_number(shown.dataset.ndim, dim)
                 title += f" (dim {n})" if plain else f" ({label})"
@@ -1347,6 +1414,7 @@ class SpectraWindow(QtWidgets.QMainWindow):
         come, with progress and Stop in the status bar. A newer request for a dataset replaces
         its pending work."""
         self._update_icon()
+        self._settled = False
         for z, e in enumerate(self.entries):
             if entries is not None and e not in entries:
                 continue
@@ -1399,12 +1467,26 @@ class SpectraWindow(QtWidgets.QMainWindow):
             else:  # a newer request: the count starts again for it
                 self._done, self._total = 0, len(self._queue)
                 self._show_progress()
+        if self._settled:  # levels set for datasets drawn for the first time
+            self.table.refresh()
         self.update_readout()
 
     def _signs(self, e: Entry) -> list[int]:
-        if e.view is None or not e.settings.shown:
+        if e.view is None or not e.settings.shown or e.dataset.error:
+            return []
+        if e.settings.pending and not self._settle(e):
             return []
         return [s for s, on in ((1, e.settings.positive), (-1, e.settings.negative)) if on]
+
+    def _settle(self, e: Entry) -> bool:
+        """Set the levels of a dataset added hidden, now that it is drawn (reading it)."""
+        try:
+            e.settings.settle(e.dataset)
+        except UnreadableDataset as exc:
+            self.statusBar().showMessage(f"cannot be read: {exc}", 10000)
+            return False
+        self._settled = True
+        return True
 
     @staticmethod
     def _ready_key(e: Entry, plane: int, sign: int, levels: np.ndarray) -> tuple:
@@ -1447,7 +1529,11 @@ class SpectraWindow(QtWidgets.QMainWindow):
             for sign in self._signs(e):
                 k = self._ready_key(e, plane, sign, levels)
                 if k not in self._ready:
-                    self._ready[k] = self._plane_lines(e, levels, sign, plane)
+                    try:
+                        self._ready[k] = self._plane_lines(e, levels, sign, plane)
+                    except UnreadableDataset as exc:  # the file went since it was opened
+                        self.statusBar().showMessage(f"cannot be read: {exc}", 10000)
+                        break
             self._done += 1
             if e not in touched:
                 touched.append(e)
@@ -1818,7 +1904,10 @@ class SpectraWindow(QtWidgets.QMainWindow):
         values = {}
         for c, (x, y) in positions.items():
             if x is not None and y is not None:
-                values[c] = e.view.value_at(e.dataset, x, y)
+                try:
+                    values[c] = e.view.value_at(e.dataset, x, y)
+                except UnreadableDataset:
+                    values[c] = float("nan")
         axes = (e.view.x_axis(e.dataset), e.view.y_axis(e.dataset))
         self.readout.show_state(positions, axes, values, e.dataset.name)
 
@@ -2201,6 +2290,15 @@ class ContourTable(QtWidgets.QWidget):
             b.setToolTip(tip)
             b.setFocusPolicy(QtCore.Qt.FocusPolicy.NoFocus)
             row_buttons.addWidget(b)
+        # a large window lists the datasets shown; this lists them all
+        self.list_all = QtWidgets.QCheckBox("List all")
+        self.list_all.setToolTip(f"More than {LIST_ALL} datasets: only those shown are listed "
+                                 "here and in the View tab (and changed by the buttons "
+                                 "below); tick to list them all")  # fmt: skip
+        self.list_all.setFocusPolicy(QtCore.Qt.FocusPolicy.NoFocus)
+        self.list_all.toggled.connect(window.set_list_all)
+        self.list_all.hide()
+        row_buttons.addWidget(self.list_all)
         row_buttons.addStretch(1)
         buttons = QtWidgets.QHBoxLayout()
         for text, slot, tip in (
@@ -2256,11 +2354,12 @@ class ContourTable(QtWidgets.QWidget):
         lay.setColumnStretch(1, 1)
         lay.setRowStretch(0, 1)
         self._widgets: list[dict[str, QtWidgets.QWidget]] = []
+        self.rows: list[Entry] = []  # the datasets listed, a row each (`SpectraWindow.listed`)
 
     def current_entry(self) -> Entry | None:
         """The dataset of the highlighted row (else says so)."""
         row = self.grid.currentRow()
-        entries = self.window_.entries
+        entries = self.rows
         if 0 <= row < len(entries):
             return entries[row]
         self.window_.statusBar().showMessage("click a dataset's row first", 3000)
@@ -2270,15 +2369,16 @@ class ContourTable(QtWidgets.QWidget):
         e = self.current_entry()
         if e is not None:
             self.window_.move_dataset(e, step)
-            self.grid.selectRow(self.window_.entries.index(e))
+            if e in self.rows:
+                self.grid.selectRow(self.rows.index(e))
 
     def remove_current(self) -> None:
         e = self.current_entry()
         if e is not None:
-            row = self.window_.entries.index(e)
+            row = self.rows.index(e)
             self.window_.remove_dataset(e)
-            if self.window_.entries:
-                self.grid.selectRow(min(row, len(self.window_.entries) - 1))
+            if self.rows:
+                self.grid.selectRow(min(row, len(self.rows) - 1))
 
     def _row_menu(self, pos: QtCore.QPoint) -> None:
         row = self.grid.rowAt(pos.y())
@@ -2295,9 +2395,9 @@ class ContourTable(QtWidgets.QWidget):
         menu.exec(self.grid.viewport().mapToGlobal(pos))
 
     def set_all(self, name: str, on: bool) -> None:
-        """Tick (or untick) the column ``name`` (`TICKS`) for every dataset."""
+        """Tick (or untick) the column ``name`` (`TICKS`) for every dataset listed."""
         w = self.window_
-        for e in w.entries:
+        for e in self.rows:
             setattr(e.settings, self._TICK_ATTRS[name], on)
         if name == "selected":
             w._update_plane_controls()
@@ -2345,7 +2445,7 @@ class ContourTable(QtWidgets.QWidget):
     def same_as_current(self) -> None:
         """The selected datasets to the level, climb and lines of the current row (the one last
         edited or clicked; the first when none is)."""
-        entries = self.window_.entries
+        entries = self.rows
         if not entries:
             return
         row = self.grid.currentRow()
@@ -2357,7 +2457,13 @@ class ContourTable(QtWidgets.QWidget):
         self.refresh()
 
     def rebuild(self) -> None:
-        entries = self.window_.entries
+        w_ = self.window_
+        entries = self.rows = w_.listed()
+        self.list_all.setVisible(w_.large)
+        self.list_all.setText(f"List all {len(w_.entries)}")
+        self.list_all.blockSignals(True)
+        self.list_all.setChecked(w_.list_all)
+        self.list_all.blockSignals(False)
         self.grid.setRowCount(0)  # deletes the old rows' widgets
         self.grid.setRowCount(len(entries))
         self._widgets = []
@@ -2401,7 +2507,7 @@ class ContourTable(QtWidgets.QWidget):
 
     def refresh(self) -> None:
         """Show the current settings (after keys or buttons changed them)."""
-        for e, w in zip(self.window_.entries, self._widgets, strict=True):
+        for e, w in zip(self.rows, self._widgets, strict=True):
             s = e.settings
             values = {"shown": s.shown, "selected": s.selected, "pos": s.positive,
                       "neg": s.negative, "level": s.level, "count": s.count,
@@ -2414,13 +2520,21 @@ class ContourTable(QtWidgets.QWidget):
                 else:
                     wid.setValue(v)
                 wid.blockSignals(False)
-            w["level"].setToolTip(f"{s.level:.4g}: {s.in_noise(e.dataset):.3g} x noise "
-                                  f"(noise {e.dataset.noise:.3g})")  # fmt: skip
+            for name in ("level", "count", "climb"):
+                w[name].setEnabled(not s.pending)
+            if s.pending:
+                tip = "not read yet: set automatically when it is first shown"
+            elif e.dataset.noise_known:
+                tip = (f"{s.level:.4g}: {s.in_noise(e.dataset):.3g} x noise "
+                       f"(noise {e.dataset.noise:.3g})")  # fmt: skip
+            else:
+                tip = f"{s.level:.4g} (noise not known: not read yet)"
+            w["level"].setToolTip(tip)
             for name in ("pos_color", "neg_color"):
                 color = getattr(s, name)
                 w[name].setStyleSheet(_swatch(color))
                 w[name].setToolTip(color)
-        first = next((e.settings for e in self.window_.entries if e.settings.selected), None)
+        first = next((e.settings for e in self.rows if e.settings.selected), None)
         for name, box in self.controls.items():
             box.setEnabled(first is not None)
             if first is not None:
@@ -2437,7 +2551,8 @@ class ContourTable(QtWidgets.QWidget):
             self.window_._update_plane_controls()
             return
         # the current row, for "Same as current"
-        self.grid.setCurrentCell(self.window_.entries.index(e), self.col("dataset"))
+        if e in self.rows:
+            self.grid.setCurrentCell(self.rows.index(e), self.col("dataset"))
         if name in ("level", "climb", "count"):  # spin boxes, which repeat when held
             self.window_.levels_changed([e])
         else:
@@ -2584,8 +2699,9 @@ class ViewTab(QtWidgets.QWidget):
                        self.zbar):  # fmt: skip
             widget.setEnabled(has_z)
         self.mapping.setRowCount(0)
-        self.mapping.setRowCount(len(w.entries))
-        for row, e in enumerate(w.entries):
+        listed = w.listed()
+        self.mapping.setRowCount(len(listed))
+        for row, e in enumerate(listed):
             self.mapping.setItem(row, 0, QtWidgets.QTableWidgetItem(e.dataset.name))
             dims = self._dims(e)
             for col, axis in enumerate(("x", "y", "z"), start=1):
@@ -2593,12 +2709,12 @@ class ViewTab(QtWidgets.QWidget):
                     self.mapping.setItem(row, col, QtWidgets.QTableWidgetItem("-"))
                     continue
                 combo = QtWidgets.QComboBox()
-                for i, ax in enumerate(e.dataset.spectrum.axes):
+                for i, ax in enumerate(e.dataset.axes):
                     combo.addItem(f"{ax.label} ({axis_name(ax)}, dim "
                                   f"{dim_number(e.dataset.ndim, i)})", i)  # fmt: skip
                 combo.setCurrentIndex(combo.findData(dims[col - 1]))
                 want = w.axes.nucleus(axis)
-                got = axis_name(e.dataset.spectrum.axes[dims[col - 1]])
+                got = axis_name(e.dataset.axes[dims[col - 1]])
                 if e.view is None:
                     combo.setToolTip("not shown: its nuclei do not match the window's; choose "
                                      "its dimensions to show it")  # fmt: skip
@@ -2617,7 +2733,7 @@ class ViewTab(QtWidgets.QWidget):
         """``e``'s dimensions on x, y, z: as shown, or (not shown) dimensions 1, 2, 3."""
         if e.view is not None:
             return e.view.x, e.view.y, e.view.plane_axis
-        return default_axes(e.dataset.spectrum)
+        return default_axes(e.dataset)
 
     def show_paste(self) -> None:
         view = self.window_.hub.copied_view

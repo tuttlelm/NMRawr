@@ -134,6 +134,7 @@ class MainWindow(QtWidgets.QMainWindow):
         self.resize(760, 700)
 
         self.datasets = QtWidgets.QTreeWidget()
+        self._dataset_items: dict[int, QtWidgets.QTreeWidgetItem] = {}
         self.datasets.setHeaderLabels(["dataset", "axes", "noise", "file"])
         self.datasets.setSelectionMode(
             QtWidgets.QAbstractItemView.SelectionMode.ExtendedSelection)  # fmt: skip
@@ -226,6 +227,7 @@ class MainWindow(QtWidgets.QMainWindow):
         hub.windows_changed.connect(self._list_windows)
         hub.peaklists_changed.connect(self._list_peaklists)
         hub.datasets_changed.connect(self._list_datasets)
+        hub.dataset_read.connect(self._dataset_read)
         hub.peaklist_edited.connect(lambda pl: self._list_peaklists())
         self._disk_due: list[tuple[str, str]] = []  # files changed on disk, to ask about
         self._asking_disk = False
@@ -269,14 +271,18 @@ class MainWindow(QtWidgets.QMainWindow):
         keys.addAction("Show keys...", self.show_keys)
 
     def open_paths(self, paths) -> list[Dataset]:
-        opened = []
+        opened, failed = [], []
         for p in paths:
             try:
                 opened.append(self.hub.workspace.open(p))
             except Exception as exc:  # noqa: BLE001 (any reader error is shown, not fatal)
                 log.error("%s: cannot be read: %s", p, exc)
-                QtWidgets.QMessageBox.warning(self, "Open", f"{p}\n\ncannot be read: {exc}")
+                failed.append(f"{p}: {exc}")
         self._list_datasets()
+        if failed:  # one message for all of them (hundreds of files may be opened at once)
+            more = f"\n... and {len(failed) - 10} more (see the log)" if len(failed) > 10 else ""
+            QtWidgets.QMessageBox.warning(self, "Open", f"{len(failed)} cannot be read:\n\n"
+                                          + "\n".join(failed[:10]) + more)  # fmt: skip
         return opened
 
     def open_dialog(self) -> None:
@@ -286,12 +292,33 @@ class MainWindow(QtWidgets.QMainWindow):
 
     def _list_datasets(self) -> None:
         self.datasets.clear()
+        self._dataset_items = {}
         for d in self.hub.workspace.datasets:
-            item = QtWidgets.QTreeWidgetItem([d.name, d.describe(), f"{d.noise:.3g}", d.path])
+            item = QtWidgets.QTreeWidgetItem([d.name, d.describe(), "", d.path])
             item.setData(0, QtCore.Qt.ItemDataRole.UserRole, d.name)
+            self._show_noise(item, d)
             self.datasets.addTopLevelItem(item)
+            self._dataset_items[id(d)] = item
         for i in range(4):
             self.datasets.resizeColumnToContents(i)
+
+    @staticmethod
+    def _show_noise(item: QtWidgets.QTreeWidgetItem, d: Dataset) -> None:
+        """The noise once known (a dataset is read when first drawn)."""
+        if d.error:
+            item.setText(2, "cannot be read")
+            item.setToolTip(2, d.error)
+        elif d.noise_known:
+            item.setText(2, f"{d.noise:.3g}")
+            item.setToolTip(2, "")
+        else:
+            item.setText(2, "")
+            item.setToolTip(2, "not read yet: read when first shown")
+
+    def _dataset_read(self, d: Dataset) -> None:
+        item = self._dataset_items.get(id(d))
+        if item is not None:
+            self._show_noise(item, d)
 
     def selected(self) -> list[Dataset]:
         names = [i.data(0, QtCore.Qt.ItemDataRole.UserRole) for i in self.datasets.selectedItems()]
@@ -315,8 +342,7 @@ class MainWindow(QtWidgets.QMainWindow):
         name, ok = QtWidgets.QInputDialog.getItem(self, "Add to window", "window", names, 0, False)
         if ok:
             w = self.hub.windows[names.index(name)]
-            for d in chosen:
-                w.add_dataset(d)
+            w.add_datasets(chosen)
             w.raise_()
 
     # ------------------------------------------------------------------ peak lists

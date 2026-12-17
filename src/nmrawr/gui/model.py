@@ -8,7 +8,8 @@ from __future__ import annotations
 
 import logging
 import os
-from collections.abc import Sequence
+import time
+from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -25,45 +26,163 @@ log = logging.getLogger(__name__)
 
 __all__ = [
     "CROSSHAIRS",
+    "MEMORY_LIMIT",
     "ContourSettings",
     "Crosshairs",
     "Dataset",
     "DatasetView",
     "PlotSettings",
+    "UnreadableDataset",
     "Workspace",
 ]
 
 
-@dataclass(eq=False)
-class Dataset:
-    """A spectrum read once, with its noise and largest absolute value (for the levels)."""
+MEMORY_LIMIT = 2**30  # bytes of spectrum data a workspace keeps read (`Workspace.trim`)
 
-    spectrum: Spectrum
-    name: str
-    path: str = ""
-    noise: float = 1.0
-    top: float = 1.0
+
+class UnreadableDataset(Exception):
+    """A dataset's data could not be read (its file gone, changed or not readable)."""
+
+
+class Dataset:
+    """A spectrum and what the viewer needs of it (docs/GUI.md, "Hundreds of spectra"): its
+    axes, known from the moment it is opened, and its data, noise and largest absolute value
+    (for the levels), read the first time they are asked for. With ``read`` (how to read the
+    spectrum again), the data can be dropped (`unload`) and are read again when needed; the
+    noise and largest value are kept.
+
+    ``spectrum`` given: read already. Otherwise ``axes`` and ``read`` are needed. ``noise``
+    and ``top`` are measured when the data are first read, unless given.
+    """
+
+    def __init__(self, spectrum: Spectrum | None = None, name: str = "", path: str = "",
+                 noise: float | None = None, top: float | None = None, *,
+                 axes: Sequence[Axis] | None = None,
+                 read: Callable[[], Spectrum] | None = None) -> None:  # fmt: skip
+        if spectrum is None and (axes is None or read is None):
+            raise ValueError("a dataset needs its spectrum, or its axes and how to read it")
+        self._spectrum = spectrum
+        self.axes: tuple[Axis, ...] = tuple(spectrum.axes if spectrum is not None else axes)
+        self.name = name or (spectrum.name if spectrum is not None else "") or Path(path).stem
+        self.path = path
+        self._noise = noise
+        self._top = top
+        self._read = read
+        self.error = ""  # why the data could not be read (it is not tried again)
+        self.used = 0.0  # when the data were last asked for (time.monotonic)
+        self.on_read: Callable[[Dataset], None] | None = None  # called after each read
 
     @classmethod
-    def from_spectrum(cls, spectrum: Spectrum, name: str | None = None, path: str = "") -> Dataset:
+    def from_spectrum(cls, spectrum: Spectrum, name: str | None = None, path: str = "",
+                      read: Callable[[], Spectrum] | None = None) -> Dataset:  # fmt: skip
+        """A dataset read already, its noise measured now."""
+        d = cls(spectrum, name or spectrum.name or Path(path).stem, path, read=read)
+        d._measure()
+        return d
+
+    def __repr__(self) -> str:
+        return f"Dataset({self.name!r}, {self.describe()}, {'read' if self.loaded else 'not read'})"
+
+    # ---------------------------------------------------------------- data, read when needed
+
+    @property
+    def spectrum(self) -> Spectrum:
+        """The spectrum with its data, read now if it is not (`UnreadableDataset` if it cannot
+        be)."""
+        self.used = time.monotonic()
+        if self._spectrum is None:
+            self._load()
+        return self._spectrum
+
+    @property
+    def loaded(self) -> bool:
+        """Whether the data are in memory."""
+        return self._spectrum is not None
+
+    @property
+    def nbytes(self) -> int:
+        """Bytes of data in memory (0 when not read)."""
+        return int(self._spectrum.data.nbytes) if self._spectrum is not None else 0
+
+    def unload(self) -> bool:
+        """Drop the data (read again when needed); only when they can be read again."""
+        if self._spectrum is None or self._read is None:
+            return False
+        self._spectrum = None
+        return True
+
+    def _load(self) -> None:
+        if self.error:
+            raise UnreadableDataset(f"{self.name}: {self.error}")
+        try:
+            spectrum = self._read()
+        except Exception as exc:  # noqa: BLE001 (any reader error: the dataset cannot be read)
+            self.error = str(exc) or type(exc).__name__
+            log.error("%s: cannot be read: %s", self.name, self.error)
+            raise UnreadableDataset(f"{self.name}: {self.error}") from exc
+        sizes = tuple(ax.size for ax in spectrum.axes)
+        if sizes != tuple(ax.size for ax in self.axes):
+            self.error = (f"its size changed since it was opened ({self.describe()}; now "
+                          f"{' x '.join(map(str, sizes[::-1]))})")  # fmt: skip
+            log.error("%s: %s", self.name, self.error)
+            raise UnreadableDataset(f"{self.name}: {self.error}")
+        self._spectrum = spectrum
+        self.axes = tuple(spectrum.axes)
+        if self._noise is None or self._top is None:
+            self._measure()
+        log.debug("%s: read (%.1f MB)", self.name, self.nbytes / 1e6)
+        if self.on_read is not None:
+            self.on_read(self)
+
+    def _measure(self) -> None:
+        spectrum = self._spectrum
         noise = estimate_noise(spectrum).sigma
         top = float(np.nanmax(np.abs(spectrum.data))) if spectrum.data.size else 1.0
         if not noise > 0:
             noise = top / 1000 if top > 0 else 1.0
-            log.warning("%s: no noise estimate; levels start from %.3g", name, noise)
-        return cls(spectrum, name or spectrum.name or Path(path).stem, path, noise, top)
+            log.warning("%s: no noise estimate; levels start from %.3g", self.name, noise)
+        self._noise, self._top = noise, top
+
+    @property
+    def noise(self) -> float:
+        """The noise (read the data first if they have not been)."""
+        if self._noise is None:
+            self.spectrum  # noqa: B018 (reading measures it)
+        return self._noise
+
+    @noise.setter
+    def noise(self, value: float) -> None:
+        self._noise = value
+
+    @property
+    def top(self) -> float:
+        """The largest absolute value (read the data first if they have not been)."""
+        if self._top is None:
+            self.spectrum  # noqa: B018 (reading measures it)
+        return self._top
+
+    @top.setter
+    def top(self, value: float) -> None:
+        self._top = value
+
+    @property
+    def noise_known(self) -> bool:
+        """Whether the noise is known without reading the data."""
+        return self._noise is not None
+
+    # ---------------------------------------------------------------- from the axes alone
 
     @property
     def ndim(self) -> int:
-        return self.spectrum.ndim
+        return len(self.axes)
 
     @property
     def nuclei(self) -> tuple[str, ...]:
-        return tuple(ax.nucleus or ax.label for ax in self.spectrum.axes)
+        return tuple(ax.nucleus or ax.label for ax in self.axes)
 
     def describe(self) -> str:
         """``1H x 15N, 919 x 256``: the axes from the direct dimension."""
-        axes = self.spectrum.axes[::-1]
+        axes = self.axes[::-1]
         return (" x ".join(ax.nucleus or ax.label for ax in axes) + ", "
                 + " x ".join(str(ax.size) for ax in axes))  # fmt: skip
 
@@ -74,7 +193,7 @@ def dim_number(ndim: int, axis: int) -> int:
     return ndim - axis
 
 
-def default_axes(spectrum: Spectrum) -> tuple[int, int, int | None]:
+def default_axes(spectrum: Spectrum | Dataset) -> tuple[int, int, int | None]:
     """(x, y, plane) array axes: dimension 1 (the direct one) across, dimension 2 up, and for
     a 3D planes through dimension 3 (owner, 14 Dec 2026: every view is useful, so the default
     follows the dimensions; 13C-1H planes through 15N for an HNCACB, 1H-1H planes through 15N
@@ -127,8 +246,8 @@ class WindowAxes:
     def for_dataset(cls, dataset: Dataset) -> WindowAxes:
         """Dimension 1 across, 2 up, and for a 3D its middle plane through dimension 3
         (`default_axes`)."""
-        x, y, p = default_axes(dataset.spectrum)
-        axes = dataset.spectrum.axes
+        x, y, p = default_axes(dataset)
+        axes = dataset.axes
         out = cls(axis_name(axes[x]), axis_name(axes[y]))
         if p is not None:
             out.add_z(axes[p])
@@ -163,7 +282,7 @@ def dataset_dims(dataset: Dataset, axes: WindowAxes) -> list[tuple[int, int, int
     nuclei match, the default first (for a nucleus that appears twice, as 1H in a 15N NOESY,
     the later array axis, the direct one, goes across). Empty when it cannot (a nucleus
     missing)."""
-    names = [axis_name(ax) for ax in dataset.spectrum.axes]
+    names = [axis_name(ax) for ax in dataset.axes]
     ndim = len(names)
     if ndim not in (2, 3):
         return []
@@ -220,13 +339,13 @@ class DatasetView:
         return cls.for_axes(dataset, WindowAxes.for_dataset(dataset))
 
     def x_axis(self, dataset: Dataset) -> Axis:
-        return dataset.spectrum.axes[self.x]
+        return dataset.axes[self.x]
 
     def y_axis(self, dataset: Dataset) -> Axis:
-        return dataset.spectrum.axes[self.y]
+        return dataset.axes[self.y]
 
     def plane_axis_obj(self, dataset: Dataset) -> Axis | None:
-        return None if self.plane_axis is None else dataset.spectrum.axes[self.plane_axis]
+        return None if self.plane_axis is None else dataset.axes[self.plane_axis]
 
     def n_planes(self, dataset: Dataset) -> int:
         ax = self.plane_axis_obj(dataset)
@@ -318,8 +437,12 @@ _SUPERSCRIPT = str.maketrans("-0123456789", "⁻⁰¹²³⁴⁵⁶⁷⁸⁹")
 
 def level_exponent(datasets: Sequence[Dataset]) -> int:
     """The power of ten a window shows its levels in (still the spectra's raw intensity units),
-    so that the automatic level at the datasets' median noise reads between 1 and 10."""
-    noise = float(np.median([d.noise for d in datasets])) if len(datasets) else 1.0
+    so that the automatic level at the datasets' median noise reads between 1 and 10. Only
+    the datasets whose noise is known count (the first is read when none is)."""
+    known = [d.noise for d in datasets if d.noise_known]
+    if not known and len(datasets):
+        known = [datasets[0].noise]
+    noise = float(np.median(known)) if known else 1.0
     return int(np.floor(np.log10(AUTO_LEVEL * noise))) if noise > 0 else 0
 
 
@@ -350,6 +473,9 @@ class ContourSettings:
     level: float = 1.0
     climb: float = AUTO_CLIMB
     count: int = 20
+    # level, climb and lines not set yet: set as `for_dataset` would when the dataset is first
+    # drawn (a dataset added hidden is not read until then)
+    pending: bool = False
 
     @classmethod
     def for_dataset(cls, dataset: Dataset, **kwargs) -> ContourSettings:
@@ -386,6 +512,13 @@ class ContourSettings:
     def automatic(self, dataset: Dataset) -> None:
         """The level to `AUTO_LEVEL` x the dataset's noise; the climb and lines are kept."""
         self.level = AUTO_LEVEL * dataset.noise
+        self.pending = False
+
+    def settle(self, dataset: Dataset) -> None:
+        """Pending settings (see ``pending``) to the automatic level and auto contours."""
+        if self.pending:
+            self.automatic(dataset)
+            self.auto_contours(dataset)
 
     def in_noise(self, dataset: Dataset) -> float:
         """The level as a multiple of the dataset's noise."""
@@ -430,13 +563,48 @@ class Crosshairs:
 
 
 class Workspace:
-    """The datasets and peak lists open in the viewer, each read once (docs/GUI.md,
-    "Principles" 7), and the shared crosshairs."""
+    """The datasets and peak lists open in the viewer, each opened once (docs/GUI.md,
+    "Principles" 7), and the shared crosshairs.
 
-    def __init__(self) -> None:
+    A dataset's data are read when first needed; ``memory_limit`` bounds the bytes of data
+    kept (`trim`). ``on_read`` is called with each dataset after its data are read.
+    """
+
+    def __init__(self, memory_limit: int = MEMORY_LIMIT) -> None:
         self.datasets: list[Dataset] = []
         self.peaklists: list[PeakList] = []
         self.crosshairs = Crosshairs()
+        self.memory_limit = memory_limit
+        self.on_read: Callable[[Dataset], None] | None = None
+        self._paths: dict[str, Dataset] = {}  # by real path, so opening many stays quick
+
+    @property
+    def nbytes(self) -> int:
+        """Bytes of spectrum data in memory."""
+        return sum(d.nbytes for d in self.datasets)
+
+    def trim(self, keep: Iterable[Dataset] = ()) -> list[Dataset]:
+        """Drop the data of the datasets used least recently, except those in ``keep`` (the
+        ones shown), until the data kept fit in ``memory_limit``; returns those dropped. Their
+        data are read again when needed."""
+        keep_ids = {id(d) for d in keep}
+        total = self.nbytes
+        dropped = []
+        for d in sorted((d for d in self.datasets if d.loaded and id(d) not in keep_ids),
+                        key=lambda d: d.used):  # fmt: skip
+            if total <= self.memory_limit:
+                break
+            n = d.nbytes
+            if d.unload():
+                total -= n
+                dropped.append(d)
+        if dropped:
+            log.debug("dropped the data of %d datasets (%.0f MB kept)", len(dropped), total / 1e6)
+        return dropped
+
+    def _read_one(self, dataset: Dataset) -> None:
+        if self.on_read is not None:
+            self.on_read(dataset)
 
     def open_peaklists(self, path: str | Path) -> list[PeakList]:
         """The peak lists of ``path`` (one, or several from an NMR-STAR or NEF file), read now
@@ -470,13 +638,21 @@ class Workspace:
         raise KeyError(name)
 
     def open(self, path: str | Path) -> Dataset:
-        """The dataset of ``path``, read now unless it is open already."""
+        """The dataset of ``path`` unless it is open already: its axes now, its data when
+        first needed (formats whose axes cannot be read alone are read whole now)."""
         key = os.path.realpath(path)
-        for d in self.datasets:
-            if d.path and os.path.realpath(d.path) == key:
-                return d
-        spectrum = io.read_spectrum(path)
-        return self.add(Dataset.from_spectrum(spectrum, Path(path).stem, str(path)))
+        known = self._paths.get(key)
+        if known is not None and known in self.datasets:
+            return known
+        path_s = str(path)
+
+        def read() -> Spectrum:
+            return io.read_spectrum(path_s)
+
+        axes = io.read_spectrum_axes(path)
+        if axes is None:
+            return self.add(Dataset.from_spectrum(read(), Path(path).stem, path_s, read=read))
+        return self.add(Dataset(None, Path(path).stem, path_s, axes=axes, read=read))
 
     def add(self, dataset: Dataset) -> Dataset:
         names = {d.name for d in self.datasets}
@@ -485,7 +661,13 @@ class Workspace:
             dataset.name = f"{base} ({n})"
             n += 1
         self.datasets.append(dataset)
-        log.info("opened %s: %s, noise %.3g", dataset.name, dataset.describe(), dataset.noise)
+        if dataset.path:
+            self._paths.setdefault(os.path.realpath(dataset.path), dataset)
+        dataset.on_read = self._read_one
+        if dataset.noise_known:
+            log.info("opened %s: %s, noise %.3g", dataset.name, dataset.describe(), dataset.noise)
+        else:
+            log.info("opened %s: %s", dataset.name, dataset.describe())
         return dataset
 
     def by_name(self, name: str) -> Dataset:

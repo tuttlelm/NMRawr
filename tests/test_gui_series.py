@@ -25,6 +25,8 @@ CHECK = QtCore.Qt.ItemDataRole.CheckStateRole
 @pytest.fixture
 def main(qtbot, tmp_path, monkeypatch):
     monkeypatch.setattr("nmrawr.gui.model.io.read_spectrum", lambda path: hsqc())
+    # the files are fakes: read whole (by the fake), not their axes first
+    monkeypatch.setattr("nmrawr.gui.model.io.read_spectrum_axes", lambda path: None)
     m = MainWindow(Hub())
     qtbot.addWidget(m)
     folder = tmp_path / "data"
