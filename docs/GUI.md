@@ -222,7 +222,20 @@ mouse, so it can be seen to be dragged (owner, 16 Dec 2026).
   Spectra window, one per window, working on that window's datasets and lists; it can be
   moved, floated as its own window and docked again. Its contents (how the window works with
   titration and other series data) are to be settled; the peak inspector and the series
-  table are candidates.
+  table are candidates. Owner, 16 Dec 2026: the series belongs to the Spectra window (the
+  window groups the datasets analysed together), and the flyout is where its table goes, with
+  tall panes for tables of datasets and the analysis that follows: a Series tab, then the peak
+  table and related ones. A series can have hundreds of spectra (the Oct 2026 HDX sets hold
+  600-800), so a window must be able to show only a subset of them. Built the same day: the
+  flyout (Analysis, a toggle at the right end of the toolbar, hidden to start; the whole
+  height of the window) with the Series tab ("Series: the part track review needs first").
+- **The main window's dataset list** (owner, 16 Dec 2026): its fixed height makes it hard to
+  see what is open. Resizing and popping it out are wanted; groups maybe later. Once sample
+  and conditions are linked to datasets, an expanded dataset table, sortable by any of them,
+  belongs here. Built the same day: Datasets, Peak lists and Spectra windows are panels
+  stacked in the main window (the log below them), resized by dragging the borders between
+  them, and each floated as a window of its own (as tall as wanted) and docked again; they
+  cannot be closed. The Series frame first built there went to the analysis flyout.
 
 The owner's example (a screenshot of the view settings they use now, 14 Dec 2026) is the
 model for the **view tab**:
@@ -790,6 +803,155 @@ dependency), and NEF. The helper lists what a deposition still needs (authors, c
 spectrometer and software details), and checks the file with pynmrstar's validation before
 upload.
 
+### Series: the part track review needs first
+
+Agreed with the owner and built, 16 Dec 2026 (`nmrawr.series`, without Qt; the Series tab
+of each Spectra window's analysis flyout, `gui.analysis`). Only what track review needs comes
+first; the full sample records above come later. Owner's answers: points left out of the track
+stay in the series; a hand list stays with its point; the series is its own file (below,
+"File"); the series belongs to a Spectra window, since the window groups the datasets
+analysed together (first built as a frame in the main window, moved the same day); a window
+is the starting point of a series but holds none until the user starts one; one series per
+window for now (whether a window can hold two, such as WT and L34K overlaid, is to be worked
+through).
+
+**What the tracker needs:** the points in order, each point's dataset and peak list, and a
+value per point for the progress (temperature, ratio, concentration, pH). Those values are
+needed only when the progress follows them (`track_series(progress=values)`). That is a
+**series**:
+
+| field | holds |
+|---|---|
+| name | "FimH L34K temperature" |
+| sample | the sample label only ("FimH L34K"), for titles and later for the sample records |
+| factor | temperature (K), ratio (ligand : protein), concentration (µM), pH, time (min; HDX, values typed for now), or none (order only) |
+| points, in order | name (the tracker's `peaklist` key), dataset, peak list (the one the tracker links; either may be missing), hand list (optional), value, and "in the track" (yes/no) |
+
+- **A hand list stays with its point** (owner, 16 Dec 2026), beside the list the tracker
+  links. It is not replaced by the tracker's output. It serves three uses: the seeds at the
+  reference point, a comparison with the tracks, and, when the user asks, fixed links.
+  Disagreements in the comparison are shown, not taken as tracker errors, because a hand list
+  may hold peaks that were not moved, or that were copied forward from an earlier point.
+
+- **Order** is the table's order: the order the datasets were selected in, then Sort (by
+  value; equal values keep their order, so a repeat stays after the first) and Up/Down.
+  Points are named after their files to start; Name gives short names from the values
+  ("283K", "2", "pH 6.5"; a repeat "298K (2)").
+- **Points left out of the track** (owner, 16 Dec 2026: as proposed) stay in the series,
+  appear in overlays and are skipped by the tracker. The data have such points in each kind of series:
+  - FimH L34K Oct 2026: expno 9 is 298 K again, after 313 K, a check that the heating did not
+    change the sample;
+  - `cnAD_ABD1_chsqcRatio3p1` sits beside `...3p1b` and `...3p1fullSW`;
+  - `cnAD_ABD123_...Ratio2p0` sits beside `...Ratio2p0sum2`;
+  - an expno marked with an "x" (a bad run).
+
+  Two points with the same value can't both be in the track, and the window says so.
+- **The progress default follows the factor**, as in "Tracker options": values for
+  temperature and pH, "shared" for ratio and concentration (the values are still shown and
+  used for the order), and equal steps for none. An infinite ratio (`RatioInf`) orders last
+  and can't serve as a progress value. If the user picks "values" anyway, the window says so.
+- **The temperature is the set temperature.** The calibrated temperature belongs to the
+  sample records (above). The tracker needs only the order and the spacing.
+
+**Suggested values, never applied silently.** New and Suggest fill a column of suggestions
+beside the values, each with its source in the tooltip; Accept takes those of the points
+selected (all when none is), and a value can be typed (`inf` too). A value's source is kept
+in the file (`source`; empty when typed). Other sources that say otherwise are named, and the
+suggestion is marked "!" (a name saying `283K` on expno 3, whose acqus says 288 K). New also
+chooses the factor most files suggest a value for. Sources, in the order they are tried:
+- Bruker `acqus` `TE`: when the dataset's name ends `_N` and a folder `N` with `acqus` sits
+  beside it. In FimH Oct 2026, `fimH_L34K_temp_1.nv` … `_9.nv` match expnos 1–9 (277.9958 K
+  rounds to 278.0 K; the precise value goes in the tooltip);
+- a number in the file name: `283K`, `Ratio0p567` (p = decimal point), `RatioInf`. Any letters
+  after the number (b, fullSW, sum2) are shown, so repeats are visible;
+- NMRViewJ `.par` properties `protcon` and `ligcon` (ratio ligcon / protcon, concentration
+  ligcon). These are rare: 8 files in the test data, all from `synthetic_cAD`.
+
+None of these is right every time: the owner names files by hand, and the same data may be
+processed twice under two schemes (FimH Oct 2026: `temp_3.nv` and `temp_288K.nv`). So the
+source is always shown.
+
+**File** (owner, 16 Dec 2026: its own file, option A). A series is saved as its own small
+file, by default beside the data (`<name>.series.toml`), not in the session (sessions hold only
+the view, principle 3) and not inside the tracker project: one series can be tracked several
+ways (another reference point, with or without spectra) without copying it, a corrected value
+reaches every run, and overlays, temperature coefficients and Kd fits use it without a
+tracker project. The tracker project (step 4, "Files") refers to the series by path and holds
+only the tracker's settings; the decisions are their own CSV. Paths in the series are relative
+to its file when they lie in its folder or below (else absolute), and the folder it was saved
+in is written too, so a series file moved on its own still finds its data. A notebook reads
+it with `nmrawr.series.read_series`. TOML is read with Python's `tomllib` and written by
+NMRawr itself (the file is flat), so no new dependency. Later, when sample records exist, a
+series can take its values from them instead of having them typed.
+
+```toml
+# NMRawr series (docs/GUI.md, "Series")
+format = "nmrawr series"
+version = 1
+name = "FimH L34K temperature"
+sample = "FimH L34K"
+factor = "temperature"
+unit = "K"
+folder = "/data/tuttle/nmrdata/FimH/TempTitr_Oct2026/FimH_L34K_tempTitr"
+
+[[point]]
+name = "278K"
+dataset = "fimH_L34K_temp_1.nv"
+value = 278.0
+source = "acqus TE 277.9958 (expno 1)"
+
+[[point]]
+name = "298K after"
+dataset = "fimH_L34K_temp_9.nv"
+value = 298.0
+track = false
+note = "return to 298 K after 313 K"
+```
+
+**In the window:** the Series tab of the window's analysis flyout (Analysis, at the right end
+of the toolbar; the whole height of the window, widened by its edge, floated and docked again):
+- before a series: Start series (the window's datasets in order, the factor most files suggest
+  a value for, suggestions shown) and Open series... (a file whose datasets join the window;
+  File, Open series... in the main window opens one in a new window);
+- name, sample and factor; the points as a table (shown, point, dataset, peak list, hand
+  list, value, suggestion, in track); the peak list and hand list cells choose among the open
+  lists that have files, and Peak list... and Hand list... take any file; files not found are
+  red;
+- **the window's datasets are the points, in the window's order**: a dataset added to the
+  window is added as a point (no value), one taken out goes, moving one in the window (the
+  Contours tab's Up and Down) moves its point, and Sort, Up and Down in the series order the
+  window. A point whose dataset was not found or not read stays, marked;
+- colours: the points in the track from the window's palette in series order (the palette
+  chosen for the factor when the series starts or the factor changes: temperature, or
+  titration for ratio and concentration), the points left out grey (proposed dashed; grey
+  needs no new line style); colours set by hand are kept until then;
+- what stops the series being tracked, under the table (`Series.problems`);
+- Save, Save as..., Close series (the datasets stay); the flyout's title marks unsaved
+  changes, and closing the window or quitting asks about them;
+- a session keeps the window's series by its file (relative and absolute, as datasets) and
+  whether the flyout is shown; the session's colours are kept when it opens;
+- Not built: dragging rows and dropping lists on cells (Up/Down and the choices above do it).
+
+**Which points are drawn** (owner, 16 Dec 2026: HDX series of hundreds of spectra; the usual
+view of them is a sample in log time, N spectra spaced on a log or linear scale): the shown
+column (the dataset's "shown" in the Contours tab), and All, In track, and Sample: N points of
+the track spaced log or linear along their values (along the order when the factor is none or
+a value is missing; `Series.sample_points`, `series.sample_indices`), always the first and
+the last, each point once. Log spacing is of the values themselves when all are positive
+(times after mixing), else of the distance from the first plus the smallest step. Stepping
+through the points one at a time is not built.
+
+**Hundreds of spectra: not yet.** Datasets are still read whole when opened: 35 ms and about
+1.3 MB each for the Oct 2026 HDX spectra, so a set of 810 would take about 28 s and 1 GB, and
+the Contours tab makes a row of controls per dataset. Next: read a dataset when it is first
+shown (its header when opened), keep those shown recently up to a memory limit, and a Contours
+tab that lists the shown datasets only (or pages them).
+
+The "Track" panel (step 4) then takes a series, and the reference point is one of its points.
+
+**Not in this step:** molecules, concentrations of each component, buffer, a second factor
+(pH and temperature together), shift lists, the titration table, BMRB.
+
 **Names: dataset, peak list, sample, conditions** (agreed with the owner, 14 Dec 2026). The
 word "sample" means different things in different places:
 - a **dataset** is a spectrum file (`fimH_WTMann_temp_3.nv`);
@@ -881,9 +1043,11 @@ says when one differs from its default.
 
 ## Files
 
-- **Project file** (TOML, as hxex): datasets and series order with series values, lists per
-  point, picking settings, reference and seeds, tracker options. Paths relative to the project
-  file where inside its folder.
+- **Series file** (`.series.toml`, built 16 Dec 2026; owner: its own file): see "Series: the
+  part track review needs first".
+- **Project file** (TOML, as hxex): the series it tracks (by path), picking settings,
+  reference and seeds, tracker options. Paths relative to the project file where inside its
+  folder.
 - **Decisions table** (CSV): one row per decision: track identity (label, or seed peak list and
   peak), peak list, action, peak number and position (so a decision can be matched again by
   position after re-picking), and when it was made. The library reads it and passes it to
@@ -1088,8 +1252,9 @@ the peak table column `sample` was renamed to `peaklist` ("Names").
    peak tables, the peak inspector, and saving and opening sessions (built; "Sessions")
    (library items 8-12).
    Useful alone; none of it needs the tracker.
-3. **Samples and conditions:** the model and sample records, the "Samples" panel, shift lists
-   per sample + conditions, the titration table (library items 13, 14 and 16).
+3. **Samples and conditions:** first the series ("Series: the part track review needs
+   first"; owner, 16 Dec 2026; built the same day). Then the model and sample records, the "Samples" panel, shift
+   lists per sample + conditions, the titration table (library items 13, 14 and 16).
 4. **Track review, read only:** run the tracker or load a result; tracks on the overlay,
    flagged list, track view, the "Track" panel and advanced settings.
 5. **Editing tracks:** library items 1-7, decisions, undo, recalculate, the tracker project

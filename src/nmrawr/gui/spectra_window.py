@@ -26,6 +26,7 @@ from PySide6 import QtCore, QtGui, QtWidgets
 
 from nmrawr import io
 from nmrawr.gui import icons
+from nmrawr.gui.analysis import AnalysisPanel
 from nmrawr.gui.contours import (
     ContourCache,
     Lines,
@@ -108,6 +109,7 @@ class Hub(QtCore.QObject):
     keymap_changed = QtCore.Signal()
     windows_changed = QtCore.Signal()
     peaklists_changed = QtCore.Signal()
+    datasets_changed = QtCore.Signal()  # datasets opened outside the main window (a series)
     peaks_selected = QtCore.Signal()
     peaklist_edited = QtCore.Signal(object)  # the PeakList changed
 
@@ -816,6 +818,23 @@ class SpectraWindow(QtWidgets.QMainWindow):
         show.setText("Settings")
         show.setToolTip("Show or hide the settings (contours, view)")
         self.toolbar.addAction(show)
+        # the analysis flyout (docs/GUI.md, "analysis"): at the right, widened by its edge,
+        # floated as its own window and docked again; hidden until asked for
+        self.analysis = AnalysisPanel(self)
+        flyout = QtWidgets.QDockWidget("Analysis", self)
+        flyout.setObjectName("analysis")
+        flyout.setWidget(self.analysis)
+        self.addDockWidget(QtCore.Qt.DockWidgetArea.RightDockWidgetArea, flyout)
+        # the whole height of the window, the settings panel beside it (tall tables)
+        self.setCorner(QtCore.Qt.Corner.BottomRightCorner,
+                       QtCore.Qt.DockWidgetArea.RightDockWidgetArea)  # fmt: skip
+        flyout.hide()
+        self.analysis_dock = flyout
+        show = self.analysis_action = flyout.toggleViewAction()
+        show.setText("Analysis")
+        show.setToolTip("Show or hide the analysis panel (the series of this window's "
+                        "datasets)")  # fmt: skip
+        self.toolbar.addAction(show)
         # the crosshair fields (owner's layout, 16 Dec 2026): positions typed in move them
         self.readout = CrosshairBar(self.set_crosshair)
         self.statusBar().addWidget(self.readout, 1)
@@ -1063,6 +1082,7 @@ class SpectraWindow(QtWidgets.QMainWindow):
         self._update_title()
         self.update_peaks()
         self.peaks_tab.rebuild()
+        self.analysis.series_tab.follow_window()
         return entry
 
     def _datasets_changed(self) -> None:
@@ -1076,6 +1096,21 @@ class SpectraWindow(QtWidgets.QMainWindow):
         self._update_title()
         self.update_peaks()
         self.peaks_tab.rebuild()
+        self.analysis.series_tab.follow_window()
+
+    @property
+    def series(self):
+        """The window's series (`nmrawr.series.Series`), None until one is started."""
+        return self.analysis.series_tab.series
+
+    def series_changed(self) -> None:
+        """The series changed (started, edited, saved, ended): the flyout's title says so."""
+        tab = self.analysis.series_tab
+        s = tab.series
+        self.analysis_dock.setWindowTitle(
+            "Analysis" if s is None
+            else f"Analysis: {s.name}" + (" *" if tab.is_modified() else ""))  # fmt: skip
+        self.analysis_action.setText("Analysis")  # the toolbar button keeps its name
 
     def move_dataset(self, e: Entry, step: int) -> None:
         """Move ``e`` ``step`` rows down (negative: up) in the window's list. Later rows are
@@ -1264,10 +1299,14 @@ class SpectraWindow(QtWidgets.QMainWindow):
 
     def _recolor(self) -> None:
         """One dataset: positive black, negative red. An overlay: the window's palette in list
-        order, negatives a paler tint of each."""
+        order, negatives a paler tint of each; with a series, its points left out of the track
+        grey."""
         if len(self.entries) == 1:
             s = self.entries[0].settings
             s.pos_color, s.neg_color = SINGLE_COLORS
+            return
+        if self.series is not None:
+            self.analysis.series_tab.colour(redraw=False)
             return
         for e, c in zip(self.entries, palette_colors(self.palette, len(self.entries)),
                         strict=True):  # fmt: skip
@@ -1947,6 +1986,10 @@ class SpectraWindow(QtWidgets.QMainWindow):
             local_crosshairs=copy.deepcopy(self.local_crosshairs),
             settings_shown=not self.settings_dock.isHidden(),
             settings_tab=self.tabs.tabText(self.tabs.currentIndex()),
+            analysis_shown=not self.analysis_dock.isHidden(),
+            analysis_tab=self.analysis.tabText(self.analysis.currentIndex()),
+            series=str(self.series.path) if self.series is not None and self.series.path
+            else "",
             entries=[EntryState(index[id(e.dataset)], e.dims, copy.deepcopy(e.settings))
                      for e in self.entries],  # fmt: skip
             peaklists=[PeakListState(list_index[id(e.peaklist)], copy.deepcopy(e.view),
@@ -2002,6 +2045,14 @@ class SpectraWindow(QtWidgets.QMainWindow):
             self.vb.setRange(xRange=st.view[0], yRange=st.view[1], padding=0)
         else:
             self.full()
+        self.analysis_dock.setVisible(st.analysis_shown)
+        for i in range(self.analysis.count()):
+            if self.analysis.tabText(i) == st.analysis_tab:
+                self.analysis.setCurrentIndex(i)
+        if st.series:
+            self.analysis.series_tab.open(st.series, restore=True)
+        elif st.series_absolute:
+            log.warning("%s: its series %s was not found", self.title, st.series_absolute)
 
     # ------------------------------------------------------------------ timing
 
@@ -2021,6 +2072,9 @@ class SpectraWindow(QtWidgets.QMainWindow):
         self._flush.start()
 
     def closeEvent(self, ev) -> None:  # noqa: N802
+        if not self.analysis.series_tab.may_close():
+            ev.ignore()
+            return
         self._queue.clear()
         self._job.stop()
         self.timing.flush()

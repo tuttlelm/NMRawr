@@ -108,6 +108,10 @@ class WindowState:
     local_crosshairs: dict[str, dict[str, float]] = field(default_factory=dict)
     settings_shown: bool = True
     settings_tab: str = "Contours"
+    analysis_shown: bool = False
+    analysis_tab: str = "Series"
+    series: str = ""  # the window's series file (as found when read; "" for none or missing)
+    series_absolute: str = ""  # as written
     entries: list[EntryState] = field(default_factory=list)
     peaklists: list[PeakListState] = field(default_factory=list)
 
@@ -162,6 +166,10 @@ def to_dict(session: Session, folder: Path) -> dict:
            "peaklists": _refs(session.peaklists, "peak list", folder)}  # fmt: skip
     out["crosshairs"] = session.crosshairs
     out["windows"] = [dataclasses.asdict(w) for w in session.windows]
+    for w in out["windows"]:  # a series file: relative where it can be, and absolute
+        if w.get("series"):
+            w["series_absolute"] = Path(os.path.abspath(w["series"])).as_posix()
+            w["series"] = _stored_path(w["series"], folder)
     return out
 
 
@@ -198,10 +206,19 @@ def _pair(value, n: int):
     return tuple(tuple(v) if isinstance(v, list) else v for v in value)
 
 
-def _window(data: dict, n_datasets: int, n_peaklists: int = 0) -> WindowState | None:
+def _window(data: dict, n_datasets: int, n_peaklists: int = 0,
+            folder: Path | None = None) -> WindowState | None:  # fmt: skip
     w = build(WindowState, data, "window")
     if w is None:
         return None
+    if not isinstance(w.series, str) or not isinstance(w.series_absolute, str):
+        w.series, w.series_absolute = "", ""
+    if w.series or w.series_absolute:
+        found = _find(w.series, w.series_absolute, folder or Path())
+        if found is None:
+            log.warning("session: the series of window %r was not found (%s)", w.title,
+                        w.series_absolute or w.series)  # fmt: skip
+        w.series = found or ""
     w.geometry = _pair(w.geometry, 4)
     w.view = _pair(w.view, 2)
     if w.axes is not None:
@@ -261,7 +278,7 @@ def from_dict(data: dict, folder: Path) -> Session:
         return out
 
     datasets, peaklists = refs("datasets"), refs("peaklists")
-    windows = [w for w in (_window(x, len(datasets), len(peaklists))
+    windows = [w for w in (_window(x, len(datasets), len(peaklists), folder)
                            for x in data.get("windows", [])) if w is not None]  # fmt: skip
     crosshairs = data.get("crosshairs", {})
     return Session(datasets, windows, crosshairs if isinstance(crosshairs, dict) else {},

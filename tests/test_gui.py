@@ -590,7 +590,9 @@ def test_contours_panel_comes_back_after_closing(qtbot, hub):
     dock.close()
     assert not dock.isVisible()
     show = next(a for a in w.toolbar.actions() if a.text() == "Settings")
-    assert w.toolbar.actions()[-1] is show and show.isCheckable()  # at the right end, a toggle
+    # at the right end, toggles: Settings, then the analysis flyout (hidden to start)
+    assert w.toolbar.actions()[-2] is show and show.isCheckable()
+    assert w.toolbar.actions()[-1].text() == "Analysis" and not w.analysis_dock.isVisible()
     assert not show.isChecked()
     show.trigger()
     assert dock.isVisible() and show.isChecked()
@@ -1074,8 +1076,13 @@ def test_datasets_moved_and_removed_in_the_contours_table(qtbot, hub):
 def test_main_window_sections_have_their_buttons(qtbot, hub):
     main = MainWindow(hub)
     qtbot.addWidget(main)
-    boxes = {g.title(): [b.text() for b in g.findChildren(QtWidgets.QPushButton)]
-             for g in main.findChildren(QtWidgets.QGroupBox)}  # fmt: skip
+    boxes = {title: [b.text() for b in d.findChildren(QtWidgets.QPushButton)]
+             for title, d in main.docks.items()}  # fmt: skip
+    # panels that can be floated and docked again, not closed (nothing would bring them back)
+    feats = QtWidgets.QDockWidget.DockWidgetFeature
+    for d in main.docks.values():
+        assert d.features() & feats.DockWidgetFloatable
+        assert not d.features() & feats.DockWidgetClosable
     assert boxes["Spectra windows"] == ["Show", "Rename...", "Save as session...", "Close"]
     assert "Reload" in boxes["Peak lists"] and "New window" in boxes["Datasets"]
     for view in (main.datasets, main.peaklists, main.windows):

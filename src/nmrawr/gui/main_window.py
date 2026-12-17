@@ -1,7 +1,8 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """The main window of the viewer: the datasets and peak lists open, the Spectra windows,
-sessions, the key layout and the log (docs/GUI.md, "Windows", "Sessions", "Peak lists").
-Tracker review panels come later (step 4)."""
+sessions, the key layout and the log (docs/GUI.md, "Windows", "Sessions", "Peak lists"). The
+lists are panels that can be resized, floated as windows of their own and docked again. A
+series belongs to a Spectra window (its analysis flyout, `analysis`)."""
 
 from __future__ import annotations
 
@@ -12,11 +13,13 @@ from pathlib import Path
 from PySide6 import QtCore, QtGui, QtWidgets
 
 from nmrawr.gui import session as sessions
+from nmrawr.gui.analysis import SERIES_FILTER
 from nmrawr.gui.keys import KEY_SETS, describe
 from nmrawr.gui.model import Dataset
 from nmrawr.gui.peaks import PEAKLIST_FILTER, save_dialog, save_to
 from nmrawr.gui.session import DatasetRef, Session
 from nmrawr.gui.spectra_window import Hub, SpectraWindow
+from nmrawr.series import Series
 
 log = logging.getLogger(__name__)
 
@@ -78,11 +81,15 @@ class UnsavedDialog(QtWidgets.QDialog):
             lay.addWidget(self.session_box)
         self.list_boxes: list[tuple[object, QtWidgets.QCheckBox]] = []
         for pl in lists:
-            box = QtWidgets.QCheckBox(f"peak list {pl.name}")
+            if isinstance(pl, Series):
+                box = QtWidgets.QCheckBox(f"series {pl.name}")
+                box.setToolTip(f"to {pl.path}" if pl.path else "asks where (no file yet)")
+            else:
+                box = QtWidgets.QCheckBox(f"peak list {pl.name}")
+                box.setToolTip(f"to {pl.path} (the old file kept as .bak)"
+                               if pl.path and Path(pl.path).suffix.lower() == ".xpk"
+                               else "asks where (no .xpk file yet)")  # fmt: skip
             box.setChecked(True)
-            box.setToolTip(f"to {pl.path} (the old file kept as .bak)"
-                           if pl.path and Path(pl.path).suffix.lower() == ".xpk"
-                           else "asks where (no .xpk file yet)")  # fmt: skip
             lay.addWidget(box)
             self.list_boxes.append((pl, box))
         lay.addWidget(QtWidgets.QLabel("Items not selected are not saved; their changes are "
@@ -124,7 +131,7 @@ class MainWindow(QtWidgets.QMainWindow):
         self._settings = settings
         self.recent: list[str] = self._read_recent()
         self.setWindowTitle("NMRawr")
-        self.resize(760, 520)
+        self.resize(760, 700)
 
         self.datasets = QtWidgets.QTreeWidget()
         self.datasets.setHeaderLabels(["dataset", "axes", "noise", "file"])
@@ -178,13 +185,17 @@ class MainWindow(QtWidgets.QMainWindow):
                 ("Close", self.close_window, "Close the window selected"),
             )),
         )  # fmt: skip
-        left = QtWidgets.QWidget()
-        lay = QtWidgets.QVBoxLayout(left)
-        lay.setContentsMargins(4, 4, 4, 4)
-        for title, view, stretch, actions in sections:
-            box = QtWidgets.QGroupBox(title)
+        # each section a panel (owner, 16 Dec 2026: the dataset list's fixed height hid what
+        # was open): stacked at the top, the border between two dragged to resize them, and
+        # each can be floated as a window of its own (as tall as wanted) and docked again
+        self.setDockNestingEnabled(True)
+        self.setStyleSheet("QMainWindow::separator { background: #c4c9cf; width: 6px; "
+                           "height: 6px; } QMainWindow::separator:hover { background: #7f8a96; }")
+        self.docks: dict[str, QtWidgets.QDockWidget] = {}
+        for title, view, _stretch, actions in sections:
+            box = QtWidgets.QWidget()
             inner = QtWidgets.QVBoxLayout(box)
-            inner.setContentsMargins(6, 6, 6, 6)
+            inner.setContentsMargins(6, 2, 6, 6)
             inner.addWidget(view, 1)
             row = QtWidgets.QHBoxLayout()
             for text, slot, tip in actions:
@@ -194,19 +205,27 @@ class MainWindow(QtWidgets.QMainWindow):
                 row.addWidget(b)
             row.addStretch(1)
             inner.addLayout(row)
-            lay.addWidget(box, stretch)
+            dock = QtWidgets.QDockWidget(title, self)
+            dock.setObjectName(title)
+            dock.setWidget(box)
+            dock.setFeatures(QtWidgets.QDockWidget.DockWidgetFeature.DockWidgetMovable
+                             | QtWidgets.QDockWidget.DockWidgetFeature.DockWidgetFloatable)
+            dock.setToolTip("Drag the border below to resize; double-click the title (or its "
+                            "button) to float it as its own window, and again to dock it")
+            self.addDockWidget(QtCore.Qt.DockWidgetArea.TopDockWidgetArea, dock,
+                               QtCore.Qt.Orientation.Vertical)  # fmt: skip
+            self.docks[title] = dock
             view.setContextMenuPolicy(QtCore.Qt.ContextMenuPolicy.CustomContextMenu)
             view.customContextMenuRequested.connect(
                 lambda pos, v=view, a=actions: self._section_menu(v, a, pos))  # fmt: skip
-        split = QtWidgets.QSplitter(QtCore.Qt.Orientation.Vertical)
-        split.addWidget(left)
-        split.addWidget(self.log_pane)
-        split.setSizes([360, 160])
-        self.setCentralWidget(split)
+        self.resizeDocks(list(self.docks.values()), [s * 100 for *_, s, _ in sections],
+                         QtCore.Qt.Orientation.Vertical)  # fmt: skip
+        self.setCentralWidget(self.log_pane)
 
         self._make_menus()
         hub.windows_changed.connect(self._list_windows)
         hub.peaklists_changed.connect(self._list_peaklists)
+        hub.datasets_changed.connect(self._list_datasets)
         hub.peaklist_edited.connect(lambda pl: self._list_peaklists())
         self._disk_due: list[tuple[str, str]] = []  # files changed on disk, to ask about
         self._asking_disk = False
@@ -218,6 +237,8 @@ class MainWindow(QtWidgets.QMainWindow):
         act.setShortcut(QtGui.QKeySequence.StandardKey.Open)
         act.triggered.connect(self.open_dialog)
         m.addAction("Open &peak lists...", self.open_peaklists_dialog)
+        act = m.addAction("Open se&ries...", self.open_series_dialog)
+        act.setToolTip("A series file in a new Spectra window")
         m.addSeparator()
         m.addAction("Open &session...", self.open_session_dialog)
         self.recent_menu = m.addMenu("Open &recent")
@@ -617,6 +638,28 @@ class MainWindow(QtWidgets.QMainWindow):
         names, axes; zoom, crosshairs, planes and window places do not count)."""
         return bool(self.hub.windows) and self._session_state() != self._saved_state
 
+    def unsaved_series(self) -> list[Series]:
+        """The Spectra windows' series with changes not saved."""
+        return [w.series for w in self.hub.windows if w.analysis.series_tab.is_modified()]
+
+    def open_series_dialog(self) -> None:
+        path, _ = QtWidgets.QFileDialog.getOpenFileName(self, "Open series", "", SERIES_FILTER)
+        if path:
+            self.open_series(path)
+
+    def open_series(self, path: str | Path) -> SpectraWindow | None:
+        """A new Spectra window with the series in ``path`` (its datasets, in order) and its
+        analysis panel shown."""
+        w = self.hub.new_window()
+        if w.analysis.series_tab.open(path) is None:
+            w.close()
+            return None
+        self._list_datasets()
+        w.analysis_dock.show()
+        w.full()
+        w.show()
+        return w
+
     def unsaved_lists(self) -> list:
         """The peak lists with edits not saved (empty lists left out)."""
         return [pl for pl in self.hub.workspace.peaklists
@@ -644,7 +687,10 @@ class MainWindow(QtWidgets.QMainWindow):
         """Save ``pl`` to the NEF, ``.xpk`` or Sparky file it was read from or last saved to
         (the old file kept as ``.bak``; a file changed by another program since asks first, as
         does one whose format leaves something out); a list without one (new, or read from
-        another format) asks where."""
+        another format) asks where. A series is saved to its file (or asks where)."""
+        if isinstance(pl, Series):
+            tab = next(w.analysis.series_tab for w in self.hub.windows if w.series is pl)
+            return tab.save() is not None
         if pl.path and Path(pl.path).suffix.lower() in self.hub.SAVE_SUFFIXES:
             return save_to(self, self.hub, pl, pl.path) is not None
         return save_dialog(self, self.hub, pl) is not None
@@ -813,9 +859,11 @@ class MainWindow(QtWidgets.QMainWindow):
         box.exec()
 
     def closeEvent(self, ev) -> None:  # noqa: N802
-        if not self.may_close_session("Quit", self.unsaved_lists()):
+        if not self.may_close_session("Quit", self.unsaved_lists() + self.unsaved_series()):
             ev.ignore()
             return
+        for w in self.hub.windows:  # saved or discarded in the question just answered
+            w.analysis.series_tab.forget_changes()
         for w in list(self.hub.windows) + list(self.hub.tables):
             w.close()
         self.log_pane.detach()
