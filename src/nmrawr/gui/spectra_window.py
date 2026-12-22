@@ -749,9 +749,9 @@ def _tint(color: str, amount: float = 0.55) -> str:
     return QtGui.QColor(r, g, b).name()
 
 
-class Flyout(QtWidgets.QDockWidget):
-    """The analysis panel: closing it (its own close button) narrows the window again
-    (`SpectraWindow.set_analysis_shown`)."""
+class Panel(QtWidgets.QDockWidget):
+    """A Spectra window's panel (settings, analysis): closing it with its own close button
+    shrinks the window again, as the toolbar's toggle does (`SpectraWindow.set_panel_shown`)."""
 
     def __init__(self, title: str, window: SpectraWindow) -> None:
         super().__init__(title, window)
@@ -762,7 +762,7 @@ class Flyout(QtWidgets.QDockWidget):
             super().closeEvent(ev)
             return
         ev.ignore()
-        self._window.set_analysis_shown(False)
+        self._window.set_panel_shown(self, False)
 
 
 class SpectraWindow(QtWidgets.QMainWindow):
@@ -831,7 +831,11 @@ class SpectraWindow(QtWidgets.QMainWindow):
         self.tabs.addTab(self.table, "Contours")
         self.tabs.addTab(self.view_tab, "View")
         self.tabs.addTab(self.peaks_tab, "Peaks")
-        dock = QtWidgets.QDockWidget("Settings", self)
+        # panels (objectName): their width or height when last closed, and the window's x or
+        # y before and after opening one moved it (`set_panel_shown`)
+        self._panel_size: dict[str, int] = {}
+        self._panel_moved: dict[str, tuple[int, int] | None] = {}
+        dock = Panel("Settings", self)
         dock.setObjectName("settings")
         dock.setWidget(self.tabs)
         self.addDockWidget(QtCore.Qt.DockWidgetArea.BottomDockWidgetArea, dock)
@@ -846,14 +850,18 @@ class SpectraWindow(QtWidgets.QMainWindow):
         spacer.setSizePolicy(QtWidgets.QSizePolicy.Policy.Expanding,
                              QtWidgets.QSizePolicy.Policy.Preferred)  # fmt: skip
         self.toolbar.addWidget(spacer)
-        show = dock.toggleViewAction()
-        show.setText("Settings")
+        # opening and closing it makes the window taller and shorter, keeping the spectrum
+        show = self.settings_action = QtGui.QAction("Settings", self, checkable=True)
+        show.setChecked(True)
+        show.triggered.connect(self.set_settings_shown)
+        dock.visibilityChanged.connect(lambda: self.settings_action.setChecked(
+            not self.settings_dock.isHidden()))
         show.setToolTip("Show or hide the settings (contours, view)")
         self.toolbar.addAction(show)
         # the analysis flyout (docs/GUI.md, "analysis"): at the right, widened by its edge,
         # floated as its own window and docked again; hidden until asked for
         self.analysis = AnalysisPanel(self)
-        flyout = Flyout("Analysis", self)
+        flyout = Panel("Analysis", self)
         flyout.setObjectName("analysis")
         flyout.setWidget(self.analysis)
         self.addDockWidget(QtCore.Qt.DockWidgetArea.RightDockWidgetArea, flyout)
@@ -862,8 +870,6 @@ class SpectraWindow(QtWidgets.QMainWindow):
                        QtCore.Qt.DockWidgetArea.RightDockWidgetArea)  # fmt: skip
         flyout.hide()
         self.analysis_dock = flyout
-        self._flyout_width: int | None = None  # its width when last closed
-        self._flyout_moved: tuple[int, int] | None = None  # window x before and after opening
         # opening and closing it widens and narrows the window, so the spectrum keeps its size
         show = self.analysis_action = QtGui.QAction("Analysis", self, checkable=True)
         show.triggered.connect(self.set_analysis_shown)
@@ -991,52 +997,91 @@ class SpectraWindow(QtWidgets.QMainWindow):
         self._update_plane_controls()
 
     def set_analysis_shown(self, on: bool) -> None:
-        """Open or close the analysis flyout. Docked, it widens the window by its width when
-        opened and narrows it again when closed, so the spectrum keeps its size (owner,
-        22 Dec 2026: the spectrum changed size on each open and close). Where the screen has
-        no room, the window moves left first; a maximised window cannot grow, so there the
-        spectrum gives way."""
-        dock = self.analysis_dock
+        """Open or close the analysis flyout (`set_panel_shown`)."""
+        self.set_panel_shown(self.analysis_dock, on)
+
+    def set_settings_shown(self, on: bool) -> None:
+        """Open or close the settings panel (`set_panel_shown`)."""
+        self.set_panel_shown(self.settings_dock, on)
+
+    def set_panel_shown(self, dock: QtWidgets.QDockWidget, on: bool) -> None:
+        """Open or close a docked panel. It grows the window by its width (at the left or
+        right) or height (at the top or bottom) when opened and shrinks it again when closed,
+        so the spectrum keeps its size and shape (owner, 22 Dec 2026: the spectrum changed
+        size on each open and close; its aspect ratio matters for figures). Where the screen
+        has no room, the window moves left or up first, and back when the panel closes; a
+        maximised window cannot grow, so there the spectrum gives way. A floating panel
+        does not change the window."""
         if on == (not dock.isHidden()):
             return
         if dock.isFloating():
             dock.setVisible(on)
             return
-        plot = self.centralWidget().width()
+        area = self.dockWidgetArea(dock)
+        across = area in (QtCore.Qt.DockWidgetArea.LeftDockWidgetArea,
+                          QtCore.Qt.DockWidgetArea.RightDockWidgetArea)  # fmt: skip
+        orient = QtCore.Qt.Orientation.Horizontal if across else QtCore.Qt.Orientation.Vertical
+
+        def extent(w: QtWidgets.QWidget) -> int:
+            return w.width() if across else w.height()
+
+        def corner() -> int:
+            return self.frameGeometry().x() if across else self.frameGeometry().y()
+
+        plot = extent(self.centralWidget())
+        name = dock.objectName()
+        before = corner()
         if on:
+            # room first (the panel's size when closed, else what it asks for), so that the
+            # panel gets it; then whatever the spectrum still lost
+            hint = dock.sizeHint()
+            size = self._panel_size.get(name) or (hint.width() if across else hint.height())
+            self._grow(size, across)
             dock.show()
-            if self._flyout_width:
-                self.resizeDocks([dock], [self._flyout_width], QtCore.Qt.Orientation.Horizontal)
+            self.resizeDocks([dock], [size], orient)
         else:
-            self._flyout_width = dock.width()
+            self._panel_size[name] = extent(dock)
             dock.hide()
         self.layout().activate()
-        x = self.frameGeometry().x()
-        self._widen(plot - self.centralWidget().width())
+        self._grow(plot - extent(self.centralWidget()), across)
         if on:
-            moved = self.frameGeometry().x()
-            self._flyout_moved = (x, moved) if moved != x else None
+            after = corner()
+            self._panel_moved[name] = (before, after) if after != before else None
         else:
-            # moved left to open: back, if the window has not been moved since
-            if self._flyout_moved and self._flyout_moved[1] == x:
-                self.move(self._flyout_moved[0], self.frameGeometry().y())
-            self._flyout_moved = None
+            # moved to open: back, if the window has not been moved since
+            moved = self._panel_moved.pop(name, None)
+            if moved and moved[1] == before:
+                frame = self.frameGeometry()
+                if across:
+                    self.move(moved[0], frame.y())
+                else:
+                    self.move(frame.x(), moved[0])
 
-    def _widen(self, dx: int) -> None:
-        """Make the window ``dx`` pixels wider (narrower when negative), moving it left when
-        the screen's right edge is in the way, as far as the screen allows."""
-        if dx == 0 or self.isMaximized() or self.isFullScreen():
+    def _grow(self, d: int, across: bool) -> None:
+        """Make the window ``d`` pixels wider (``across``) or taller (smaller when negative),
+        moving it left or up when the screen's edge is in the way, as far as the screen
+        allows."""
+        if d == 0 or self.isMaximized() or self.isFullScreen():
             return
         frame = self.frameGeometry()
-        left = frame.x()
-        if dx > 0:
+        x, y = frame.x(), frame.y()
+        if d > 0:
             avail = self.available_geometry()
-            over = frame.right() + dx - avail.right()
-            if over > 0:
-                left = max(avail.left(), frame.x() - over)
-                dx = min(dx, avail.right() - frame.right() + frame.x() - left)
-        self.move(left, frame.y())
-        self.resize(self.width() + dx, self.height())
+            if across:
+                over = frame.right() + d - avail.right()
+                if over > 0:
+                    x = max(avail.left(), frame.x() - over)
+                    d = min(d, avail.right() - frame.right() + frame.x() - x)
+            else:
+                over = frame.bottom() + d - avail.bottom()
+                if over > 0:
+                    y = max(avail.top(), frame.y() - over)
+                    d = min(d, avail.bottom() - frame.bottom() + frame.y() - y)
+        self.move(x, y)
+        if across:
+            self.resize(self.width() + d, self.height())
+        else:
+            self.resize(self.width(), self.height() + d)
         self.layout().activate()
 
     def available_geometry(self) -> QtCore.QRect:

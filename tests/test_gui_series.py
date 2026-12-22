@@ -329,7 +329,7 @@ def test_pinned_datasets_stay_drawn_while_stepping(main, tmp_path):
     assert s.points[0].name == NAMES[0]
 
 
-def test_analysis_panel_keeps_the_spectrum_size(main, qtbot):
+def test_panels_keep_the_spectrum_size(main, qtbot):
     w = _window(main)
     w.available_geometry = lambda: QtCore.QRect(0, 0, 2400, 1600)
     w.setGeometry(900, 100, 1300, 600)
@@ -347,3 +347,20 @@ def test_analysis_panel_keeps_the_spectrum_size(main, qtbot):
     w.analysis_action.trigger()
     w.analysis_action.trigger()
     assert w.centralWidget().width() == plot and w.width() == 1300
+    # the settings panel, below: the window's height, moving up at the screen's bottom edge
+    w.setGeometry(100, 900, 1300, 600)
+    size = w.centralWidget().size()
+    y = w.frameGeometry().y()
+    w.settings_dock.close()
+    assert not w.settings_action.isChecked() and w.centralWidget().size() == size
+    assert w.height() < 600
+    w.settings_action.trigger()
+    assert w.settings_dock.isVisible() and w.centralWidget().size() == size
+    assert w.height() == 600 and w.frameGeometry().y() == y
+    w.move(100, 1200)
+    w.settings_action.trigger()
+    w.settings_action.trigger()  # moved up to open, back down after closing
+    assert w.centralWidget().size() == size and w.frameGeometry().bottom() <= 1600
+    assert w.frameGeometry().y() < 1200
+    w.settings_action.trigger()
+    assert w.frameGeometry().y() == 1200

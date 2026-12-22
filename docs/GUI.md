@@ -234,10 +234,12 @@ mouse, so it can be seen to be dragged (owner, 16 Dec 2026).
   Owner, 22 Dec 2026: closing the flyout made the spectrum take the whole window, and the
   spectrum changed size on each open and close. Now opening it widens the window by the
   flyout's width and closing it (the toolbar toggle or its own close button) narrows it again,
-  so the spectrum keeps its size (`SpectraWindow.set_analysis_shown`). At the screen's right
-  edge the window moves left to make room, and back when the flyout closes; a maximised window
-  cannot grow, so there the spectrum gives way. The flyout opens at the width it had when
-  closed. Floated, it does not change the window.
+  so the spectrum keeps its size (`SpectraWindow.set_panel_shown`). The settings panel does
+  the same with the window's height (owner, same day: the spectrum's aspect ratio matters,
+  above all for figures). At the screen's right or bottom edge the window moves left or up to
+  make room, and back when the panel closes; a maximised window cannot grow, so there the
+  spectrum gives way. A panel opens at the size it had when closed; a panel moved to another
+  side follows the side it is on; floated, it does not change the window.
 - **The main window's dataset list** (owner, 16 Dec 2026): its fixed height makes it hard to
   see what is open. Resizing and popping it out are wanted; groups maybe later. Once sample
   and conditions are linked to datasets, an expanded dataset table, sortable by any of them,
