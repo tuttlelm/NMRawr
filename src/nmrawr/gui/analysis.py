@@ -63,7 +63,7 @@ def _realpath(path: str) -> str:
 
 
 def _snapshot(s: Series) -> tuple:
-    return (s.name, s.sample, s.factor, s.unit,
+    return (s.name, s.sample, s.factor, s.unit, s.t0,
             tuple(dataclasses.astuple(p) for p in s.points))  # fmt: skip
 
 
@@ -208,6 +208,8 @@ class SeriesModel(QtCore.QAbstractTableModel):
             return None
         if c == _SHOWN:
             e = self.tab.entry(p)
+            if role == R.DisplayRole and e is not None and e.settings.pinned:
+                return "pinned"
             if role == R.CheckStateRole and e is not None:
                 return (QtCore.Qt.CheckState.Checked if e.settings.shown
                         else QtCore.Qt.CheckState.Unchecked)  # fmt: skip
@@ -444,6 +446,26 @@ class SeriesTab(QtWidgets.QWidget):
         shown.addWidget(self.sample_n)
         shown.addWidget(self.spacing)
         shown.addWidget(b)
+        shown.addStretch(1)
+        lay.addLayout(shown)
+        # one point at a time (the window's keys: comma and full stop)
+        shown = QtWidgets.QHBoxLayout()
+        shown.addWidget(QtWidgets.QLabel("step"))
+        for text, n, action in (("<", -1, "dataset_prev"), (">", 1, "dataset_next")):
+            b = QtWidgets.QToolButton()
+            b.setText(text)
+            b.setToolTip(f"Draw the {'previous' if n < 0 else 'next'} point alone, with the "
+                         f"points pinned (right click) as references; the window's keys: "
+                         f"{', '.join(window.hub.keymap.get(action, ()))}")
+            b.clicked.connect(lambda checked=False, n=n: self.sw.step_datasets(n))
+            shown.addWidget(b)
+        self.step_count = QtWidgets.QSpinBox()
+        self.step_count.setRange(1, 1000)
+        self.step_count.setValue(window.step_count)
+        self.step_count.setPrefix("step shows ")
+        self.step_count.setToolTip("How many points in a row a step draws")
+        self.step_count.valueChanged.connect(lambda v: setattr(self.sw, "step_count", v))
+        shown.addWidget(self.step_count)
         shown.addStretch(1)
         lay.addLayout(shown)
 
@@ -745,6 +767,41 @@ class SeriesTab(QtWidgets.QWidget):
         on = {id(e): p.track for p in self.series.points if (e := self.entry(p)) is not None}
         self.set_shown(on)
 
+    def point_of(self, e) -> Point | None:
+        """The point of the window's dataset entry ``e``, or None."""
+        if self.series is None:
+            return None
+        return next((p for p in self.series.points if self.entry(p) is e), None)
+
+    def point_text(self, e) -> str:
+        """The point of entry ``e`` for the status bar: its name when not the dataset's, and
+        its value ("283K", "20.4 min"); empty without a series."""
+        p = self.point_of(e)
+        if p is None:
+            return ""
+        parts = [p.name] if p.name != e.dataset.name else []
+        if p.value is not None:
+            unit = self.series.unit
+            parts.append(_value_text(p.value) + (f" {unit}" if unit else ""))
+        return ", ".join(parts)
+
+    def stepped(self, at: int, k: int) -> None:
+        """The window stepped to its datasets ``at`` to ``at + k - 1``: their points are
+        selected in the table and scrolled to."""
+        if self.series is None:
+            return
+        index = {id(e): i for i, e in enumerate(self.sw.entries)}
+        rows = [r for r, p in enumerate(self.series.points)
+                if (e := self.entry(p)) is not None and at <= index[id(e)] < at + k]
+        sel = self.table.selectionModel()
+        sel.clearSelection()
+        flags = (QtCore.QItemSelectionModel.SelectionFlag.Select
+                 | QtCore.QItemSelectionModel.SelectionFlag.Rows)  # fmt: skip
+        for r in rows:
+            sel.select(self.model.index(r, 0), flags)
+        if rows:
+            self.table.scrollTo(self.model.index(rows[0], 0))
+
     def show_sample(self, n: int, spacing: str = "log") -> None:
         """Draw ``n`` points of the track spaced ``spacing`` (`Series.sample_points`); the rest are
         hidden."""
@@ -966,8 +1023,22 @@ class SeriesTab(QtWidgets.QWidget):
         self.sw.series_changed()
         return True
 
+    def pin(self, on: bool) -> None:
+        """Pin the points selected (drawn at every step, as references), or unpin them."""
+        if self.series is None:
+            return
+        entries = [e for r in self._rows() if (e := self.entry(self.series.points[r]))]
+        if not entries:
+            self._status("select the points to pin first")
+            return
+        self.sw.set_pinned(entries, on)
+
     def _menu(self, pos: QtCore.QPoint) -> None:
         menu = QtWidgets.QMenu(self)
+        menu.addAction("Pin", lambda: self.pin(True)).setToolTip(
+            "Draw the points selected at every step through the points, as references")
+        menu.addAction("Unpin", lambda: self.pin(False))
+        menu.addSeparator()
         for action in self.actions:
             if action is None:
                 menu.addSeparator()

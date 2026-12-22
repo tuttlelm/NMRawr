@@ -9,7 +9,7 @@ import pytest
 pytest.importorskip("PySide6")
 pytest.importorskip("pyqtgraph")
 
-from PySide6 import QtCore  # noqa: E402
+from PySide6 import QtCore, QtWidgets  # noqa: E402
 
 from nmrawr import series as S  # noqa: E402
 from nmrawr.gui import session as sessions  # noqa: E402
@@ -229,6 +229,13 @@ def test_time_series_from_t0_and_a_table(main, tmp_path, monkeypatch):
     tab._set_t0()
     assert s.t0 == "2026-10-14 15:55:30 -0700" and tab.t0.text() == s.t0
     assert round(tab.model.suggestion(s.points[0]).value * 60) == 622
+    assert tab.is_modified()
+    tab.forget_changes()
+    tab.t0.setText("2026-10-14 15:55:31")
+    tab._set_t0()
+    assert tab.is_modified()  # t0 alone is a change to save
+    tab.t0.setText("2026-10-14 15:55:30 -0700")
+    tab._set_t0()
     tab.t0.setText("yesterday")
     tab._set_t0()
     assert s.t0 == "2026-10-14 15:55:30 -0700"  # kept; the field says it is wrong
@@ -248,3 +255,95 @@ def test_time_series_from_t0_and_a_table(main, tmp_path, monkeypatch):
     # another factor hides the time row
     tab.factor.setCurrentIndex(tab.factor.findData("temperature"))
     assert not tab.form.isRowVisible(tab.time_row) and not tab.unit.isVisibleTo(tab)
+
+
+def test_stepping_through_the_points(main):
+    w = _window(main)
+    assert w.actions_["dataset_next"].isVisible()
+
+    def shown():
+        return [e.settings.shown for e in w.entries]
+
+    # without a series: the window's datasets one at a time
+    w.do("dataset_next")
+    assert shown() == [False, True, False, False]
+    assert w.statusBar().currentMessage() == "dataset 2 of 4: fimH_temp_283K"
+    w.do("dataset_prev")
+    w.do("dataset_prev")
+    assert shown() == [True, False, False, False]
+    assert w.statusBar().currentMessage() == "at the first dataset"
+    # with a series, sorted: its points in order, the value in the status bar
+    tab = w.analysis.series_tab
+    s = tab.start()
+    tab.accept()
+    tab.sort()
+    assert _names(w)[0] == "fimH_temp_283K" and shown() == [False, True, False, False]
+    w.do("dataset_next")  # on from the dataset shown, which moved with the sort
+    assert shown() == [False, False, True, False] and tab._rows() == [2]
+    assert w.statusBar().currentMessage() == "dataset 3 of 4: fimH_temp_298K_9 (298 K)"
+    # several at a time, stopping at the end
+    tab.step_count.setValue(2)
+    w.do("dataset_next_10")
+    assert shown() == [False, False, True, True] and tab._rows() == [2, 3]
+    assert w.statusBar().currentMessage().startswith("datasets 3-4 of 4")
+    # shown by hand: the next step goes on from the first shown
+    tab.show_all()
+    tab.step_count.setValue(1)
+    w.do("dataset_next")
+    assert shown() == [False, True, False, False]
+    s.points[1].name = "warm"
+    assert tab.point_text(w.entries[1]) == "warm, 298 K"
+
+
+def test_pinned_datasets_stay_drawn_while_stepping(main, tmp_path):
+    w = _window(main)
+    tab = w.analysis.series_tab
+    s = tab.start()
+
+    def shown():
+        return [e.settings.shown for e in w.entries]
+
+    tab.show_sample(2)  # first and last
+    tab.table.selectRow(3)
+    tab.pin(True)
+    assert w.entries[3].settings.pinned
+    assert tab.model.data(tab.model.index(3, 0)) == "pinned"
+    w.do("dataset_next")
+    assert shown() == [False, True, False, True]
+    w.do("dataset_next")
+    w.do("dataset_next")  # the pinned one, last: drawn once
+    assert shown() == [False, False, False, True]
+    # pinned in the Contours tab: shown at once, kept by a session
+    cb = w.table.grid.cellWidget(0, w.table.col("pinned")).findChild(QtWidgets.QCheckBox)
+    cb.setChecked(True)
+    assert w.entries[0].settings.pinned and shown() == [True, False, False, True]
+    w.do("dataset_prev")
+    assert shown() == [True, False, True, True]
+    assert tab._rows() == [2]  # a step selects its point
+    tab.table.selectRow(3)
+    tab.pin(False)
+    w.do("dataset_prev")
+    assert shown() == [True, True, False, False]
+    sess = main.hub.session()
+    assert [c.contours.pinned for c in sess.windows[0].entries] == [True, False, False, False]
+    assert s.points[0].name == NAMES[0]
+
+
+def test_analysis_panel_keeps_the_spectrum_size(main, qtbot):
+    w = _window(main)
+    w.available_geometry = lambda: QtCore.QRect(0, 0, 2400, 1600)
+    w.setGeometry(900, 100, 1300, 600)
+    w.show()
+    qtbot.waitExposed(w)
+    plot = w.centralWidget().width()
+    x = w.frameGeometry().x()
+    w.analysis_action.trigger()  # opened: the window grows (moving left, at the screen edge)
+    assert w.analysis_dock.isVisible() and w.analysis_action.isChecked()
+    assert w.centralWidget().width() == plot
+    assert w.frameGeometry().right() <= 2400 and w.frameGeometry().x() < x
+    w.analysis_dock.close()  # its own close button: back as it was
+    assert not w.analysis_dock.isVisible() and not w.analysis_action.isChecked()
+    assert w.centralWidget().width() == plot and w.frameGeometry().x() == x
+    w.analysis_action.trigger()
+    w.analysis_action.trigger()
+    assert w.centralWidget().width() == plot and w.width() == 1300

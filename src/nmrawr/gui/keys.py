@@ -8,6 +8,9 @@ otherwise, and "Set 2", where the arrow keys always pan and Page Up / Page Down 
 Every binding can be changed. On macOS, Qt reports the Command key as Ctrl, so ``Ctrl+Up`` is
 Command + up there.
 
+The comma and full stop step through the window's datasets one at a time (``<`` and ``>``,
+Shift on most keyboards, ten at a time), showing each alone, with the datasets pinned as references.
+
 Where one key has several actions (``Up``: next plane, else pan up), the first in `ACTIONS`
 order that applies is taken; plane actions apply only when the window shows a 3D plane.
 """
@@ -24,6 +27,10 @@ ACTIONS: dict[str, str] = {
     "plane_prev": "previous plane",
     "plane_next_10": "10 planes on",
     "plane_prev_10": "10 planes back",
+    "dataset_next": "show the next dataset alone, with those pinned (a series: the next point)",
+    "dataset_prev": "show the previous dataset alone, with those pinned",
+    "dataset_next_10": "10 datasets on",
+    "dataset_prev_10": "10 datasets back",
     "zoom_in": "zoom in",
     "zoom_out": "zoom out",
     "full": "full spectrum",
@@ -63,6 +70,10 @@ _COMMON: dict[str, tuple[str, ...]] = {
     "undo": ("Ctrl+Z",),
     "plane_next_10": ("Shift+PgUp",),
     "plane_prev_10": ("Shift+PgDown",),
+    "dataset_next": (".",),
+    "dataset_prev": (",",),
+    "dataset_next_10": (">",),
+    "dataset_prev_10": ("<",),
 }
 
 KEY_SETS: dict[str, dict[str, tuple[str, ...]]] = {

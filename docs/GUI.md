@@ -231,6 +231,13 @@ mouse, so it can be seen to be dragged (owner, 16 Dec 2026).
   600-800), so a window must be able to show only a subset of them. Built the same day: the
   flyout (Analysis, a toggle at the right end of the toolbar, hidden to start; the whole
   height of the window) with the Series tab ("Series: the part track review needs first").
+  Owner, 22 Dec 2026: closing the flyout made the spectrum take the whole window, and the
+  spectrum changed size on each open and close. Now opening it widens the window by the
+  flyout's width and closing it (the toolbar toggle or its own close button) narrows it again,
+  so the spectrum keeps its size (`SpectraWindow.set_analysis_shown`). At the screen's right
+  edge the window moves left to make room, and back when the flyout closes; a maximised window
+  cannot grow, so there the spectrum gives way. The flyout opens at the width it had when
+  closed. Floated, it does not change the window.
 - **The main window's dataset list** (owner, 16 Dec 2026): its fixed height makes it hard to
   see what is open. Resizing and popping it out are wanted; groups maybe later. Once sample
   and conditions are linked to datasets, an expanded dataset table, sortable by any of them,
@@ -300,6 +307,7 @@ Names in the window (key layouts, modes, menus) do not refer to other programs (
   | Shift + up / down, in a 3D plane view | pan up and down (where the plain keys step planes) |
   | Page Up / Page Down | step through planes, as well (Shift: 10 planes; Fn + up / down on a Mac laptop) |
   | numeric keypad 8, 2, 4, 6 | pan, where there is a keypad |
+  | `,` / `.` | the previous / next dataset alone (the series' points); `<` / `>`: 10 at a time |
 
   Decided with the owner (14 Dec 2026):
   - **Key map in the settings.** Every key can be changed, and two layouts come with it:
@@ -966,8 +974,26 @@ column (the dataset's "shown" in the Contours tab), and All, In track, and Sampl
 the track spaced log or linear along their values (along the order when the factor is none or
 a value is missing; `Series.sample_points`, `series.sample_indices`), always the first and
 the last, each point once. Log spacing is of the values themselves when all are positive
-(times after mixing), else of the distance from the first plus the smallest step. Stepping
-through the points one at a time is not built.
+(times after mixing), else of the distance from the first plus the smallest step.
+
+**Stepping through the points** (built 22 Dec 2026): comma and full stop in the Spectra
+window (`<` and `>`, Shift on most keyboards: 10 at a time), the toolbar's Dataset - and
+Dataset +, and the Series tab's `<` and `>` draw the previous or next dataset alone; "step
+shows N" draws N in a row. It is the window's (`SpectraWindow.step_datasets`), so it works
+without a series; with one, the window is in series order, so a step is the next point, its
+row is selected in the table, and the status bar gives its value ("dataset 31 of 606:
+L34K_Mannose_hdx50_31 (157.196 min)"). A step goes on from the datasets the last step drew;
+after the shown datasets are changed otherwise (by hand, All, Sample), from the first one
+shown. It stops at either end.
+
+**Pinned datasets** (owner, 22 Dec 2026: any datasets the user chooses, as references): any
+number of datasets can be pinned, in the Contours tab's "pinned" column or with Pin and Unpin
+on the series table's right-click menu (the points selected; the shown column says "pinned").
+A pinned dataset is drawn at every step beside the one stepped to (the H2O reference of an
+HDX series, say), and shown at once when pinned. Pinned is a contour setting, so a session
+keeps it; the series file does not. It is not the tracker's reference point (step 4), which
+is chosen separately. Sample, All and In track ignore it. On the 606 L34K spectra: 70 ms a step to a spectrum not yet
+read, 24 ms back to one read.
 
 **Hundreds of spectra** (built 16 Dec 2026; `tests/test_gui_many.py`). Before, every dataset
 was read whole on opening (10 ms to read and 14 ms for the noise per Oct 2026 HDX spectrum,
@@ -996,8 +1022,8 @@ of 100, growing as the square. Now:
   error message for those that cannot be read.
 
 Measured with the 606 L34K 50% D2O spectra: opening 0.2 s, a window 0.6 s (10 read), Start
-series 0.5 s, Sample 12 0.4 s, List all 1.8 s. Not built: stepping through the points one at
-a time; levels set for every dataset at once in a large window (Same as current changes the
+series 0.5 s, Sample 12 0.4 s, List all 1.8 s. Stepping through the points: built (above).
+Not built: levels set for every dataset at once in a large window (Same as current changes the
 listed ones; the others get their automatic level when first shown); the memory limit as a
 setting.
 

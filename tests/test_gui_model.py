@@ -272,6 +272,11 @@ def test_key_names_and_actions():
     assert keys.action_for(set1, "Shift++") == "zoom_in"
     assert keys.action_for(set1, "F") == "full"
     assert keys.action_for(set1, "Q") is None
+    # stepping through the datasets; Shift + comma comes as "Shift+<" on a US keyboard
+    assert keys.action_for(set2, ".") == "dataset_next"
+    assert keys.action_for(set1, ",") == "dataset_prev"
+    assert keys.action_for(set1, "Shift+<") == "dataset_prev_10"
+    assert keys.action_for(set1, "Shift+>") == "dataset_next_10"
     # a changed binding
     custom = dict(set1, full=("Home",))
     assert keys.action_for(custom, "Home") == "full" and keys.action_for(custom, "F") is None

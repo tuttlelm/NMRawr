@@ -465,6 +465,7 @@ class ContourSettings:
     shown: bool = True
     selected: bool = True  # operated on by the panel's buttons and the window's level and
     # plane actions
+    pinned: bool = False  # drawn at every step through the datasets (a reference)
     positive: bool = True
     negative: bool = True
     pos_color: str = "#1f3a93"

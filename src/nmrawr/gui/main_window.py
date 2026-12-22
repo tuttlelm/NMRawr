@@ -681,7 +681,7 @@ class MainWindow(QtWidgets.QMainWindow):
             w.close()
             return None
         self._list_datasets()
-        w.analysis_dock.show()
+        w.set_analysis_shown(True)
         w.full()
         w.show()
         return w

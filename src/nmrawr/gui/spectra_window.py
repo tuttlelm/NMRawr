@@ -749,6 +749,22 @@ def _tint(color: str, amount: float = 0.55) -> str:
     return QtGui.QColor(r, g, b).name()
 
 
+class Flyout(QtWidgets.QDockWidget):
+    """The analysis panel: closing it (its own close button) narrows the window again
+    (`SpectraWindow.set_analysis_shown`)."""
+
+    def __init__(self, title: str, window: SpectraWindow) -> None:
+        super().__init__(title, window)
+        self._window = window
+
+    def closeEvent(self, ev) -> None:  # noqa: N802
+        if self.isFloating():
+            super().closeEvent(ev)
+            return
+        ev.ignore()
+        self._window.set_analysis_shown(False)
+
+
 class SpectraWindow(QtWidgets.QMainWindow):
     """A Spectra window: a separate top-level window with its own datasets, contour settings
     and view. It is "Spectra N" (``number``) until renamed (``name``)."""
@@ -768,6 +784,9 @@ class SpectraWindow(QtWidgets.QMainWindow):
         # first datasets and then kept, so the numbers stay comparable while stepping
         self.level_exponent: int | None = None
         self.list_all = False  # a large window's tables list every dataset (`listed`)
+        self.step_count = 1  # datasets a step shows (`step_datasets`)
+        # where the last step went (the next starts there) and what it drew, not pinned
+        self._stepped: tuple[Entry, list[Entry]] | None = None
         self._settled = False  # levels set in this redraw for datasets drawn the first time
         self.palette = "temperature"  # overlay colours (nmrawr.plots.PALETTES)
         self.mode = "cursor"
@@ -834,7 +853,7 @@ class SpectraWindow(QtWidgets.QMainWindow):
         # the analysis flyout (docs/GUI.md, "analysis"): at the right, widened by its edge,
         # floated as its own window and docked again; hidden until asked for
         self.analysis = AnalysisPanel(self)
-        flyout = QtWidgets.QDockWidget("Analysis", self)
+        flyout = Flyout("Analysis", self)
         flyout.setObjectName("analysis")
         flyout.setWidget(self.analysis)
         self.addDockWidget(QtCore.Qt.DockWidgetArea.RightDockWidgetArea, flyout)
@@ -843,8 +862,12 @@ class SpectraWindow(QtWidgets.QMainWindow):
                        QtCore.Qt.DockWidgetArea.RightDockWidgetArea)  # fmt: skip
         flyout.hide()
         self.analysis_dock = flyout
-        show = self.analysis_action = flyout.toggleViewAction()
-        show.setText("Analysis")
+        self._flyout_width: int | None = None  # its width when last closed
+        self._flyout_moved: tuple[int, int] | None = None  # window x before and after opening
+        # opening and closing it widens and narrows the window, so the spectrum keeps its size
+        show = self.analysis_action = QtGui.QAction("Analysis", self, checkable=True)
+        show.triggered.connect(self.set_analysis_shown)
+        flyout.visibilityChanged.connect(lambda: show.setChecked(not flyout.isHidden()))
         show.setToolTip("Show or hide the analysis panel (the series of this window's "
                         "datasets)")  # fmt: skip
         self.toolbar.addAction(show)
@@ -953,6 +976,7 @@ class SpectraWindow(QtWidgets.QMainWindow):
         self.actions_: dict[str, QtGui.QAction] = {}
         labels = {"mode": "Cursor", "zoom_in": "Zoom +", "zoom_out": "Zoom -", "full": "Full",
                   "expand": "Expand", "plane_prev": "Plane -", "plane_next": "Plane +",
+                  "dataset_prev": "Dataset -", "dataset_next": "Dataset +",
                   "levels_down": "Levels -", "levels_up": "Levels +"}  # fmt: skip
         for name, text in labels.items():
             act = QtGui.QAction(text, self)
@@ -965,6 +989,60 @@ class SpectraWindow(QtWidgets.QMainWindow):
         self.plane_label = QtWidgets.QLabel()
         tb.addWidget(self.plane_label)
         self._update_plane_controls()
+
+    def set_analysis_shown(self, on: bool) -> None:
+        """Open or close the analysis flyout. Docked, it widens the window by its width when
+        opened and narrows it again when closed, so the spectrum keeps its size (owner,
+        22 Dec 2026: the spectrum changed size on each open and close). Where the screen has
+        no room, the window moves left first; a maximised window cannot grow, so there the
+        spectrum gives way."""
+        dock = self.analysis_dock
+        if on == (not dock.isHidden()):
+            return
+        if dock.isFloating():
+            dock.setVisible(on)
+            return
+        plot = self.centralWidget().width()
+        if on:
+            dock.show()
+            if self._flyout_width:
+                self.resizeDocks([dock], [self._flyout_width], QtCore.Qt.Orientation.Horizontal)
+        else:
+            self._flyout_width = dock.width()
+            dock.hide()
+        self.layout().activate()
+        x = self.frameGeometry().x()
+        self._widen(plot - self.centralWidget().width())
+        if on:
+            moved = self.frameGeometry().x()
+            self._flyout_moved = (x, moved) if moved != x else None
+        else:
+            # moved left to open: back, if the window has not been moved since
+            if self._flyout_moved and self._flyout_moved[1] == x:
+                self.move(self._flyout_moved[0], self.frameGeometry().y())
+            self._flyout_moved = None
+
+    def _widen(self, dx: int) -> None:
+        """Make the window ``dx`` pixels wider (narrower when negative), moving it left when
+        the screen's right edge is in the way, as far as the screen allows."""
+        if dx == 0 or self.isMaximized() or self.isFullScreen():
+            return
+        frame = self.frameGeometry()
+        left = frame.x()
+        if dx > 0:
+            avail = self.available_geometry()
+            over = frame.right() + dx - avail.right()
+            if over > 0:
+                left = max(avail.left(), frame.x() - over)
+                dx = min(dx, avail.right() - frame.right() + frame.x() - left)
+        self.move(left, frame.y())
+        self.resize(self.width() + dx, self.height())
+        self.layout().activate()
+
+    def available_geometry(self) -> QtCore.QRect:
+        """The part of the window's screen it may use."""
+        screen = self.screen() or QtGui.QGuiApplication.primaryScreen()
+        return screen.availableGeometry()
 
     def _update_tooltips(self) -> None:
         for name, act in self.actions_.items():
@@ -1008,12 +1086,16 @@ class SpectraWindow(QtWidgets.QMainWindow):
         """Carry out a key-map action (a key or a toolbar button)."""
         pan = {"pan_left": (-1, 0), "pan_right": (1, 0), "pan_up": (0, -1), "pan_down": (0, 1)}
         planes = {"plane_next": 1, "plane_prev": -1, "plane_next_10": 10, "plane_prev_10": -10}
+        steps = {"dataset_next": 1, "dataset_prev": -1, "dataset_next_10": 10,
+                 "dataset_prev_10": -10}  # fmt: skip
         if action in pan:
             dx, dy = pan[action]
             self.cause = "pan"
             self.vb.move_view(dx * PAN_STEP * self.vb.width(), dy * PAN_STEP * self.vb.height())
         elif action in planes:
             self.step_planes(planes[action])
+        elif action in steps:
+            self.step_datasets(steps[action])
         elif action in ("zoom_in", "zoom_out"):
             s = 1 / ZOOM_STEP if action == "zoom_in" else ZOOM_STEP
             self.cause = "zoom"
@@ -1822,7 +1904,54 @@ class SpectraWindow(QtWidgets.QMainWindow):
         if self.axes.step_z(ref.view.plane_axis_obj(ref.dataset), n):
             self.set_z_range(*self.axes.z_range)
 
+    def step_datasets(self, n: int) -> None:
+        """Show `step_count` datasets, ``n`` rows on (negative: back) from the first the last
+        step showed, and the pinned datasets (`ContourSettings.pinned`, references) with them;
+        nothing else. When the datasets shown were changed since (by hand, a sample), from the
+        first shown that is not pinned. The series follows the window's order, so this steps
+        through its points; stops at either end."""
+        if len(self.entries) < 2:
+            return
+        k = max(1, min(self.step_count, len(self.entries)))
+        pinned = {id(x) for x in self.entries if x.settings.pinned}
+        shown = [x for x in self.entries if x.settings.shown]
+        drawn = [x for x in shown if id(x) not in pinned]
+        if self._stepped and self._stepped[0] in self.entries and drawn == self._stepped[1]:
+            e = self._stepped[0]
+        else:
+            e = (drawn or shown or self.entries)[0]
+        at = max(0, min(len(self.entries) - k, self.entries.index(e) + n))
+        block = {i for i, x in enumerate(self.entries) if at <= i < at + k or id(x) in pinned}
+        self._stepped = (self.entries[at],
+                         [x for x in self.entries[at:at + k] if id(x) not in pinned])
+        if shown == [x for i, x in enumerate(self.entries) if i in block]:
+            end = "first" if n < 0 else "last"
+            self.statusBar().showMessage(f"at the {end} dataset", 3000)
+            return
+        self.analysis.series_tab.set_shown(
+            {id(x): i in block for i, x in enumerate(self.entries)})
+        self.analysis.series_tab.stepped(at, k)
+        first = self.entries[at].dataset.name
+        rows = f"{at + 1}" if k == 1 else f"{at + 1}-{at + k}"
+        text = f"{'dataset' if k == 1 else 'datasets'} {rows} of {len(self.entries)}: {first}"
+        point = self.analysis.series_tab.point_text(self.entries[at])
+        self.statusBar().showMessage(text + (f" ({point})" if point else ""), 10000)
+
+    def set_pinned(self, entries: list[Entry], on: bool) -> None:
+        """Pin ``entries`` (drawn at every step, as references; shown now) or unpin them."""
+        for e in entries:
+            e.settings.pinned = on
+        if on:
+            self.analysis.series_tab.set_shown({id(e): True for e in entries})
+        else:
+            self.table.refresh()
+            self.analysis.series_tab.model.layoutChanged.emit()
+        names = ", ".join(e.dataset.name for e in entries)
+        self.statusBar().showMessage(f"{'pinned' if on else 'unpinned'}: {names}", 4000)
+
     def _update_plane_controls(self) -> None:
+        for name in ("dataset_prev", "dataset_next"):
+            self.actions_[name].setVisible(len(self.entries) > 1)
         ref = self.first_3d() if self.axes is not None else None
         for name in ("plane_prev", "plane_next"):
             self.actions_[name].setVisible(ref is not None)
@@ -2239,7 +2368,7 @@ def _width_box() -> QtWidgets.QDoubleSpinBox:
 class ContourTable(QtWidgets.QWidget):
     """Contour settings, one row per dataset of the window (docs/GUI.md, "Contour settings")."""
 
-    COLUMNS = ("shown", "selected", "dataset", "+", "+ colour", "-", "- colour", "level",
+    COLUMNS = ("shown", "pinned", "selected", "dataset", "+", "+ colour", "-", "- colour", "level",
                "lines", "climb", "width")  # fmt: skip
     TICKS = ("shown", "selected", "+", "-")  # tick-box columns: Select all, Select none
     _TICK_ATTRS = {"shown": "shown", "selected": "selected", "+": "positive", "-": "negative"}
@@ -2254,6 +2383,8 @@ class ContourTable(QtWidgets.QWidget):
         self.grid = QtWidgets.QTableWidget(0, len(self.COLUMNS))
         self.grid.setHorizontalHeaderLabels(list(self.COLUMNS))
         tips = {
+            "pinned": "Drawn at every step through the datasets (comma and full stop), as "
+                      "a reference",
             "selected": "What the buttons and controls below, and the window's level and plane "
                         "keys, scrolling and toolbar buttons, change",
             "level": "The lowest contour, in the spectra's raw intensity units, times the power "
@@ -2473,8 +2604,8 @@ class ContourTable(QtWidgets.QWidget):
         self.update_palette_previews()
         for row, e in enumerate(entries):
             w: dict[str, QtWidgets.QWidget] = {}
-            for name, col in (("shown", "shown"), ("selected", "selected"), ("pos", "+"),
-                              ("neg", "-")):  # fmt: skip
+            for name, col in (("shown", "shown"), ("pinned", "pinned"),
+                              ("selected", "selected"), ("pos", "+"), ("neg", "-")):
                 cb = QtWidgets.QCheckBox()
                 cb.toggled.connect(lambda v, e=e, n=name: self._set(e, n, v))
                 self.grid.setCellWidget(row, self.col(col), check_cell(cb))
@@ -2509,7 +2640,8 @@ class ContourTable(QtWidgets.QWidget):
         """Show the current settings (after keys or buttons changed them)."""
         for e, w in zip(self.rows, self._widgets, strict=True):
             s = e.settings
-            values = {"shown": s.shown, "selected": s.selected, "pos": s.positive,
+            values = {"shown": s.shown, "pinned": s.pinned, "selected": s.selected,
+                      "pos": s.positive,
                       "neg": s.negative, "level": s.level, "count": s.count,
                       "climb": s.climb, "width": s.width}  # fmt: skip
             for name, v in values.items():
@@ -2544,6 +2676,9 @@ class ContourTable(QtWidgets.QWidget):
                 box.blockSignals(False)
 
     def _set(self, e: Entry, name: str, value) -> None:
+        if name == "pinned":
+            self.window_.set_pinned([e], value)
+            return
         attr = {"pos": "positive", "neg": "negative"}.get(name, name)
         setattr(e.settings, attr, value)
         if name == "selected":
