@@ -9,8 +9,9 @@ stored relative to the file when they lie in its folder or below, and the folder
 is stored too, so a series moved on its own still finds its data.
 
 Values are never guessed silently: `suggest` proposes a value for a file with its source (the
-Bruker ``acqus`` temperature, a number in the file name, NMRViewJ ``.par`` concentrations), and
-the caller (the user, in the window) accepts it or not (`Series.accept`).
+Bruker ``acqus`` temperature, a number in the file name, NMRViewJ ``.par`` concentrations, and
+for a time series the Bruker acquisition time from a start time ``t0`` or a table of times,
+`TimeTable`), and the caller (the user, in the window) accepts it or not (`Series.accept`).
 """
 
 from __future__ import annotations
@@ -23,6 +24,7 @@ import re
 import tomllib
 from collections.abc import Sequence
 from dataclasses import dataclass, field
+from datetime import datetime, tzinfo
 from pathlib import Path, PurePath
 
 log = logging.getLogger(__name__)
@@ -33,7 +35,14 @@ __all__ = [
     "Point",
     "Series",
     "Suggestion",
+    "TIME_UNITS",
+    "TimeTable",
+    "bruker_expno",
+    "bruker_zone",
     "from_files",
+    "guess_factor",
+    "parse_t0",
+    "read_time_table",
     "read_series",
     "sample_indices",
     "suggest",
@@ -47,6 +56,8 @@ VERSION = 1
 # factor: its unit. "none": the order alone (the tracker's progress in equal steps)
 FACTORS: dict[str, str] = {"temperature": "K", "ratio": "", "concentration": "µM", "pH": "",
                            "time": "min", "none": ""}  # fmt: skip
+TIME_UNITS: dict[str, float] = {"s": 1.0, "min": 60.0, "h": 3600.0}  # seconds per unit
+T0_FORMAT = "%Y-%m-%d %H:%M:%S %z"  # how a series writes its t0
 # the tracker's progress by default (docs/GUI.md, "Tracker options")
 _PROGRESS = {"temperature": "values", "pH": "values", "ratio": "shared",
              "concentration": "shared", "time": "values", "none": "index"}  # fmt: skip
@@ -100,14 +111,31 @@ class Series:
     points: list[Point] = field(default_factory=list)
     sample: str = ""
     factor: str = "none"
-    unit: str | None = None  # None: the factor's own (`FACTORS`)
+    unit: str | None = None  # None: the factor's own (`FACTORS`); time: s, min or h
     path: Path | None = None  # the file read or last written
+    # time: when the exchange (or reaction) started, with its zone ("2026-10-19 09:19:42
+    # -0700"; `parse_t0`); the Bruker acquisition times are measured from it
+    t0: str = ""
 
     def __post_init__(self) -> None:
         if self.factor not in FACTORS:
             raise ValueError(f"factor {self.factor!r}: one of {', '.join(FACTORS)}")
         if self.unit is None:
             self.unit = FACTORS[self.factor]
+        if self.factor == "time" and self.unit not in TIME_UNITS:
+            raise ValueError(f"time unit {self.unit!r}: one of {', '.join(TIME_UNITS)}")
+        if self.t0:
+            parse_t0(self.t0)  # checked: with a zone
+
+    def set_time_unit(self, unit: str) -> None:
+        """Change the unit of a time series, converting the values (the same times)."""
+        if self.factor != "time" or unit not in TIME_UNITS:
+            raise ValueError(f"time unit {unit!r} for a {self.factor} series")
+        scale = TIME_UNITS[self.unit] / TIME_UNITS[unit]
+        for p in self.points:
+            if p.value is not None:
+                p.value = p.value * scale
+        self.unit = unit
 
     def point(self, name: str) -> Point:
         for p in self.points:
@@ -164,6 +192,10 @@ class Series:
             if len(names) > 1:
                 out.append(f"{' and '.join(names)} have the same value ({_number(v)}); only one "
                            "can be in the track")  # fmt: skip
+        if self.factor == "time":
+            early = [p.name for p in tracked if p.value is not None and p.value <= 0]
+            if early:
+                out.append(f"at or before t0 (time not positive): {', '.join(early)}")
         values = [p.value for p in tracked if p.value is not None]
         steps = [b - a for a, b in zip(values, values[1:], strict=False)]
         if any(s > 0 for s in steps) and any(s < 0 for s in steps):
@@ -196,9 +228,12 @@ class Series:
         p.value = suggestion.value
         p.source = suggestion.source
 
-    def suggestions(self) -> list[Suggestion | None]:
-        """A suggested value per point (`suggest`, from the point's first file)."""
-        return [suggest(p.file, self.factor) if p.file else None for p in self.points]
+    def suggestions(self, table: TimeTable | None = None) -> list[Suggestion | None]:
+        """A suggested value per point (`suggest`, from the point's first file); for a time
+        series, from ``table`` and, when ``t0`` is set, the Bruker acquisition times."""
+        t0 = parse_t0(self.t0) if self.t0 else None
+        return [suggest(p.file, self.factor, unit=self.unit, t0=t0, table=table, name=p.name)
+                if p.file or table is not None else None for p in self.points]  # fmt: skip
 
     def name_points(self) -> None:
         """Name each point with a value after it (`value_name`); a name used twice gets
@@ -294,6 +329,16 @@ def _num(text: str) -> float:
     return math.inf if text.lower() == "inf" else float(text.replace("p", "."))
 
 
+def bruker_expno(path: str | Path) -> tuple[Path, int] | None:
+    """The Bruker experiment a dataset ``..._N`` was made from, when the folder ``N`` sits
+    beside it: (the dataset folder holding the expnos, N)."""
+    path = Path(path)
+    m = re.search(r"_(\d+)$", path.stem)
+    if not m or not (path.parent / m.group(1)).is_dir():
+        return None
+    return path.parent, int(m.group(1))
+
+
 def _acqus_te(path: Path) -> tuple[float, str] | None:
     """The set temperature of the Bruker experiment a dataset ``..._N`` was made from: folder
     ``N`` beside it with an ``acqus``."""
@@ -363,16 +408,204 @@ def _from_par(path: Path, factor: str) -> tuple[float, str] | None:
 def _same(a: float, b: float, factor: str) -> bool:
     if math.isinf(a) or math.isinf(b):
         return a == b
+    if factor == "time":  # seconds: within a second, or 0.1 %
+        return abs(a - b) <= max(1.0, 1e-3 * max(abs(a), abs(b)))
     tol = 0.5 if factor == "temperature" else 1e-3 * max(abs(a), abs(b), 1e-12)
     return abs(a - b) <= tol
 
 
-def suggest(path: str | Path, factor: str) -> Suggestion | None:
+# ---------------------------------------------------------------------- times
+
+
+def parse_t0(text: str, zone: tzinfo | None = None) -> datetime:
+    """A start time: ``2026-10-19 09:19:42 -0700`` (seconds and zone optional; ISO 8601 such
+    as ``2026-10-19T09:19:42-07:00`` too). Without a zone in the text, ``zone`` is taken;
+    without either, ValueError (the Bruker audit trail's times carry a zone, and an HDX series
+    may run across a change of summer time)."""
+    s = " ".join(text.split())
+    when = None
+    try:
+        when = datetime.fromisoformat(s)
+    except ValueError:
+        for fmt in ("%Y-%m-%d %H:%M:%S %z", "%Y-%m-%d %H:%M %z", "%Y-%m-%d %H:%M:%S.%f %z"):
+            try:
+                when = datetime.strptime(s, fmt)
+                break
+            except ValueError:
+                continue
+    if when is None:
+        raise ValueError(f"t0 {text!r}: not a time such as 2026-10-19 09:19:42 -0700")
+    if when.tzinfo is None:
+        if zone is None:
+            raise ValueError(f"t0 {text!r}: no time zone (such as -0700)")
+        when = when.replace(tzinfo=zone)
+    return when
+
+
+def format_t0(when: datetime) -> str:
+    """``when`` as a series writes its t0 (`T0_FORMAT`)."""
+    return when.strftime(T0_FORMAT)
+
+
+def bruker_zone(paths: Sequence[str | Path]) -> tzinfo | None:
+    """The time zone of the first Bruker experiment among ``paths`` (datasets ``..._N``) whose
+    audit trail says when its acquisition ended: for a start time typed without a zone, the
+    zone the spectrometer kept then."""
+    from nmrawr import hdx  # pandas and scipy: heavier than this module
+
+    found = sorted((e for e in map(bruker_expno, paths) if e is not None), key=lambda e: e[1])
+    for folder, expno in found:
+        try:
+            audit = (folder / str(expno) / "audita.txt").read_text(errors="replace")
+        except OSError:
+            continue
+        entries = hdx._AUDIT_ENTRY.findall(audit)
+        if entries:
+            return hdx._parse_time(entries[-1][0]).tzinfo
+    return None
+
+
+def _bruker_time(path: Path, t0: datetime) -> tuple[float, str, str] | None:
+    """(seconds from ``t0``, source, extra) of the Bruker experiment of dataset ``path``: the
+    middle of its recorded scans (`nmrawr.hdx.read_bruker_times`)."""
+    found = bruker_expno(path)
+    if found is None:
+        return None
+    folder, expno = found
+    from nmrawr import hdx  # pandas and scipy: heavier than this module
+
+    try:
+        row = hdx.read_bruker_times(folder, t0, expnos=[expno]).iloc[0]
+    except (OSError, ValueError) as exc:
+        log.debug("%s: no acquisition time (%s)", path.name, exc)
+        return None
+    source = (f"acqus and audit trail, middle of the scans {row['mid']:%Y-%m-%d %H:%M:%S} "
+              f"(expno {expno}), from t0 {format_t0(t0)}")  # fmt: skip
+    return float(row["t"]), source, "aborted" if row["aborted"] else ""
+
+
+@dataclass
+class TimeTable:
+    """Times read from a table (`read_time_table`): ``times`` in seconds by key, the key an
+    expno (``key == "expno"``, matched with the dataset's ``..._N``) or a name (matched with
+    the dataset's file name, with or without its suffix, or the point's name). ``source``
+    names the table and column."""
+
+    times: dict[str, float]
+    key: str
+    source: str
+
+    def lookup(self, path: str | Path | None, name: str = "") -> tuple[float, str] | None:
+        """(seconds, source) for a point (its first file ``path`` and its ``name``)."""
+        if self.key == "expno":
+            found = bruker_expno(path) if path else None
+            if found is None:
+                m = re.search(r"_(\d+)$", Path(path).stem) if path else None
+                keys = [m.group(1)] if m else []
+            else:
+                keys = [str(found[1])]
+        else:
+            keys = [Path(path).name, Path(path).stem] if path else []
+            keys.append(name)
+        for k in keys:
+            if k in self.times:
+                return self.times[k], f"{self.source} ({self.key} {k})"
+        return None
+
+
+def table_columns(path: str | Path) -> list[str]:
+    """The column names of a table of times (CSV, or tab separated)."""
+    import pandas as pd  # heavier than this module
+
+    return [str(c) for c in pd.read_csv(path, sep=None, engine="python", nrows=0).columns]
+
+
+def guess_time_columns(columns: Sequence[str]) -> tuple[str | None, str | None, str]:
+    """(key column, time column, unit) a table's column names suggest: the key ``expno``,
+    else ``dataset``, ``file``, ``name`` or ``point``; the time ``t`` (seconds, as
+    `nmrawr.hdx.read_bruker_times` writes it), else a column named for time, its unit from the
+    name (``time_min``, ``t (h)``; seconds otherwise)."""
+    low = {c.lower().strip(): c for c in columns}
+    key = next((low[k] for k in ("expno", "dataset", "file", "name", "point") if k in low), None)
+    col = low.get("t")
+    unit = "s"
+    if col is None:
+        col = next((c for c in columns if re.match(r"(?i)\s*(t|time)(?![a-z])", c)), None)
+    if col is not None:
+        m = re.search(r"(?i)(?:[_ (\[])(s|sec|min|h|hr|hours?)\)?\]?\s*$", col)
+        if m:
+            unit = {"sec": "s", "hr": "h", "hour": "h", "hours": "h"}.get(m.group(1).lower(),
+                                                                         m.group(1).lower())
+    return key, col, unit
+
+
+def read_time_table(path: str | Path, key: str, column: str, unit: str = "s") -> TimeTable:
+    """Times from a table (CSV, or tab separated): column ``key`` names the point (an expno
+    when it is called ``expno``; else a dataset's file name or a point name) and column
+    ``column`` its time in ``unit`` (`TIME_UNITS`). A key given twice with different times is
+    left out (ambiguous) and logged; rows without a time are skipped."""
+    import pandas as pd  # heavier than this module
+
+    if unit not in TIME_UNITS:
+        raise ValueError(f"time unit {unit!r}: one of {', '.join(TIME_UNITS)}")
+    path = Path(path)
+    df = pd.read_csv(path, sep=None, engine="python")
+    for c in (key, column):
+        if c not in df.columns:
+            names = ", ".join(map(str, df.columns))
+            raise ValueError(f"{path.name}: no column {c!r} (columns: {names})")
+    times: dict[str, float] = {}
+    twice: set[str] = set()
+    for k, v in zip(df[key], pd.to_numeric(df[column], errors="coerce"), strict=True):
+        if pd.isna(k) or pd.isna(v):
+            continue
+        k = str(int(k)) if isinstance(k, float) and float(k).is_integer() else str(k).strip()
+        seconds = float(v) * TIME_UNITS[unit]
+        if k in times and not _same(times[k], seconds, "time"):
+            twice.add(k)
+        times.setdefault(k, seconds)
+    for k in twice:
+        del times[k]
+    if twice:
+        log.warning("%s: %s given different times; left out: %s", path.name, key,
+                    ", ".join(sorted(twice)))  # fmt: skip
+    kind = "expno" if key.lower().strip() == "expno" else key
+    return TimeTable(times, kind, f"table {path.name}, {column}")
+
+
+def guess_factor(series: Series) -> str:
+    """The factor most of the points' files suggest a value for, among those whose suggested
+    values differ (a temperature the same at every point is not what the series changes); a
+    run of Bruker experiments that differ in no factor is taken for a time series (its values
+    need a start time or a table). ``"none"`` when nothing fits."""
+    files = [p.file for p in series.points if p.file]
+    best, count = "none", 0
+    for f in ("temperature", "ratio", "concentration", "pH"):
+        found = [g for g in (suggest(x, f) for x in files) if g is not None]
+        if len({g.value for g in found}) > 1 and len(found) > count:
+            best, count = f, len(found)
+    if best == "none" and sum(bruker_expno(x) is not None for x in files) >= 3:
+        best = "time"
+    return best
+
+
+def suggest(path: str | Path | None, factor: str, *, unit: str | None = None,
+            t0: datetime | None = None, table: TimeTable | None = None,
+            name: str = "") -> Suggestion | None:  # fmt: skip
     """A value for the file ``path`` in a series of ``factor``, or None. Sources, first found
     first: the Bruker ``acqus`` set temperature (``TE``, rounded to 0.1 K) when the file is
     ``..._N`` with a folder ``N`` beside it; a number in the file name (``283K``,
     ``Ratio0p567``, ``RatioInf``, ``50uM``, ``pH6p5``); NMRViewJ ``.par`` properties
-    (``ligcon``, ``protcon``). Other sources that say otherwise are named in ``conflict``."""
+    (``ligcon``, ``protcon``). Other sources that say otherwise are named in ``conflict``.
+
+    Time (in ``unit``, default `FACTORS`): ``table`` (`TimeTable`, chosen by the user, so
+    first), then with ``t0`` the Bruker acquisition time (`nmrawr.hdx.read_bruker_times`: the
+    middle of the recorded scans, after ``t0``); ``extra`` says "aborted" when the audit trail
+    does."""
+    if factor == "time":
+        return _suggest_time(path, unit or FACTORS["time"], t0, table, name)
+    if path is None:
+        return None
     path = Path(path)
     found: list[Suggestion] = []
     if factor == "temperature":
@@ -393,6 +626,28 @@ def suggest(path: str | Path, factor: str) -> Suggestion | None:
     others = [s.source for s in found[1:] if not _same(s.value, first.value, factor)]
     first.conflict = "; ".join(others)
     return first
+
+
+def _suggest_time(path, unit: str, t0: datetime | None, table: TimeTable | None,
+                  name: str) -> Suggestion | None:  # fmt: skip
+    if unit not in TIME_UNITS:
+        raise ValueError(f"time unit {unit!r}: one of {', '.join(TIME_UNITS)}")
+    found: list[tuple[float, str, str]] = []  # seconds, source, extra
+    if table is not None:
+        got = table.lookup(path, name)
+        if got:
+            found.append((got[0], got[1], ""))
+    if t0 is not None and path is not None:
+        got = _bruker_time(Path(path), t0)
+        if got:
+            found.append(got)
+    if not found:
+        return None
+    seconds, source, extra = found[0]
+    extra = extra or next((x for _, _, x in found[1:] if x), "")
+    others = [f"{s} says {_number(v / TIME_UNITS[unit])} {unit}" for v, s, _ in found[1:]
+              if not _same(v, seconds, "time")]  # fmt: skip
+    return Suggestion(seconds / TIME_UNITS[unit], source, extra, "; ".join(others))
 
 
 # ---------------------------------------------------------------------- files
@@ -430,6 +685,8 @@ def write_series(series: Series, path: str | Path) -> Path:
              f"name = {_string(series.name)}", f"sample = {_string(series.sample)}",
              f"factor = {_string(series.factor)}", f"unit = {_string(series.unit or '')}",
              f"folder = {_string(folder.as_posix())}"]  # fmt: skip
+    if series.t0:
+        lines.append(f"t0 = {_string(series.t0)}")
     for p in series.points:
         lines += ["", "[[point]]", f"name = {_string(p.name)}"]
         for f in _FILES:
@@ -484,7 +741,7 @@ def read_series(path: str | Path) -> Series:
                             note=str(d.get("note", "")), **files))  # fmt: skip
     series = Series(str(data.get("name", path.name.removesuffix(SUFFIX))), points,
                     str(data.get("sample", "")), str(data.get("factor", "none")),
-                    data.get("unit"), path)  # fmt: skip
+                    data.get("unit"), path, str(data.get("t0", "")))  # fmt: skip
     for name, f, p in series.missing():
         log.warning("series %s: %s's %s not found (%s)", path.name, name, f, p)
     return series

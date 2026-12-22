@@ -201,3 +201,131 @@ def test_series_sample_uses_points_in_the_track_and_their_values():
     idx = s.sample_points(4, "log")
     assert idx[0] == 0 and idx[-1] == 29 and 1 not in idx
     assert s.default_progress() == "values" and s.unit == "min"
+
+
+# ---------------------------------------------------------------------- time (HDX)
+
+HDX = DATA / "FimH/HDX_NMR/Oct2026_600MHz"
+
+
+def _hdx_folder(tmp_path, n=4, aborted=()):
+    """Expnos 1..n every 5 min from 16:03:08 (PDT), each with a dataset ``hdx_N.nv`` beside it;
+    the scans are recorded from 24 s after zg starts, for 280 s."""
+    from datetime import datetime, timedelta, timezone
+
+    from tests.test_hdx import _write_expno
+
+    pdt = timezone(timedelta(hours=-7))
+    first = datetime(2026, 10, 14, 16, 3, 8, tzinfo=pdt)
+    files = []
+    for e in range(1, n + 1):
+        start = first + timedelta(minutes=5 * (e - 1))
+        _write_expno(tmp_path, e, start, start + timedelta(seconds=24),
+                     start + timedelta(seconds=304), aborted=e in aborted)  # fmt: skip
+        files.append(_touch(tmp_path / f"hdx_{e}.nv"))
+    return files
+
+
+def test_t0_read_with_a_zone():
+    from datetime import timedelta, timezone
+
+    pdt = timezone(timedelta(hours=-7))
+    want = S.parse_t0("2026-10-14 15:55:30 -0700")
+    assert want.utcoffset() == timedelta(hours=-7)
+    assert S.parse_t0("2026-10-14T15:55:30-07:00") == want
+    assert S.parse_t0("2026-10-14 15:55:30", pdt) == want
+    assert S.parse_t0("2026-10-14  15:55 -0700") == want.replace(second=0)
+    assert S.format_t0(want) == "2026-10-14 15:55:30 -0700"
+    with pytest.raises(ValueError, match="no time zone"):
+        S.parse_t0("2026-10-14 15:55:30")
+    with pytest.raises(ValueError, match="not a time"):
+        S.parse_t0("Wed Oct 14")
+    with pytest.raises(ValueError, match="no time zone"):
+        Series("t", factor="time", t0="2026-10-14 15:55:30")
+
+
+def test_times_suggested_from_bruker_experiments_and_t0(tmp_path):
+    files = _hdx_folder(tmp_path, aborted=(3,))
+    s = S.from_files(files, name="hdx")
+    assert S.guess_factor(s) == "time"  # expnos that differ in nothing else
+    s.factor, s.unit = "time", "min"
+    assert s.suggestions() == [None] * 4  # no t0, no table
+    zone = S.bruker_zone(files)
+    s.t0 = S.format_t0(S.parse_t0("2026-10-14 15:55:30", zone))
+    assert s.t0 == "2026-10-14 15:55:30 -0700"
+    got = s.suggestions()
+    # t0 to zg 458 s, then 24 s to the scans and half of 280 s: 622 s
+    assert [round(g.value * 60, 3) for g in got] == [622.0, 922.0, 1222.0, 1522.0]
+    assert "expno 1" in got[0].source and "middle of the scans" in got[0].source
+    assert got[2].extra == "aborted" and got[0].extra == ""
+    s.set_time_unit("s")
+    for i, g in enumerate(s.suggestions()):
+        s.accept(i, g)
+    assert [p.value for p in s.points] == [622.0, 922.0, 1222.0, 1522.0]
+    s.set_time_unit("h")
+    assert s.points[0].value == pytest.approx(622 / 3600)
+    path = S.write_series(s, tmp_path / "hdx")
+    back = S.read_series(path)
+    assert back.t0 == s.t0 and back.unit == "h" and back.factor == "time"
+    assert "t0 = \"2026-10-14 15:55:30 -0700\"" in path.read_text()
+    # an expno before t0 (a reference in H2O) is named
+    s.points[0].value = -0.1
+    assert "at or before t0 (time not positive): hdx_1" in s.problems()
+
+
+def test_times_from_a_table_before_the_bruker_times(tmp_path, caplog):
+    files = _hdx_folder(tmp_path)
+    s = S.from_files(files, "time", "hdx")
+    s.t0 = "2026-10-14 15:55:30 -0700"
+    table = tmp_path / "times.csv"
+    table.write_text("expno,t,flagged\n1,622,False\n2,922.4,False\n3,2000,False\n"
+                     "4,1522,False\n4,1600,False\n")  # fmt: skip
+    cols = S.table_columns(table)
+    assert S.guess_time_columns(cols) == ("expno", "t", "s")
+    tt = S.read_time_table(table, "expno", "t", "s")
+    assert "4" not in tt.times and "different times" in caplog.text  # ambiguous: left out
+    got = s.suggestions(tt)
+    assert [round(g.value, 3) for g in got] == [round(622 / 60, 3), round(922.4 / 60, 3),
+                                                round(2000 / 60, 3), round(1522 / 60, 3)]
+    assert got[0].source == "table times.csv, t (expno 1)" and got[0].conflict == ""
+    assert got[1].conflict == ""  # within a second
+    assert got[2].conflict.startswith("acqus and audit trail")
+    assert got[2].conflict.endswith("says 20.3667 min")
+    assert got[3].source.startswith("acqus")  # not in the table: the Bruker time
+    # by name, in hours, without t0
+    named = tmp_path / "named.tsv"
+    named.write_text("dataset\ttime (h)\nhdx_1.nv\t0.5\nhdx_2\t1\n")
+    key, col, unit = S.guess_time_columns(S.table_columns(named))
+    assert (key, col, unit) == ("dataset", "time (h)", "h")
+    s.t0 = ""
+    got = s.suggestions(S.read_time_table(named, key, col, unit))
+    assert [g and g.value for g in got] == [30.0, 60.0, None, None]
+    with pytest.raises(ValueError, match="no column"):
+        S.read_time_table(named, "expno", col, unit)
+    assert S.guess_time_columns(["point", "time_min"]) == ("point", "time_min", "min")
+
+
+def test_constant_temperature_is_not_the_factor(tmp_path):
+    for e, te in ((1, 298.0), (2, 298.0), (3, 298.0)):
+        _touch(tmp_path / str(e) / "acqus", f"##$TE= {te}\n")
+    files = [_touch(tmp_path / f"x_{e}.nv") for e in (1, 2, 3)]
+    assert S.guess_factor(S.from_files(files)) == "time"
+    _touch(tmp_path / "3" / "acqus", "##$TE= 303.0\n")
+    assert S.guess_factor(S.from_files(files)) == "temperature"
+
+
+@pytest.mark.skipif(not (HDX / "claude_analysis").is_dir(), reason="no test data")
+def test_fimh_hdx_times_from_acqus_match_the_analysis_table():
+    """L34K + Man 50 % D2O, t0 Mon Oct 19 09:19:42 PDT 2026 (the owner's mixing time): the
+    times from acqus and the audit trail are those of the analysis's times table."""
+    folder = HDX / "FimHL34K_Mannose_HDX_50percent"
+    files = [folder / f"L34K_Mannose_hdx50_{e}.nv" for e in (1, 2, 3, 300, 553)]
+    s = S.from_files(files, "time", "L34K 50")
+    s.t0 = S.format_t0(S.parse_t0("2026-10-19 09:19:42", S.bruker_zone(files)))
+    table = HDX / "claude_analysis/times_L34K_Man_50.csv"
+    key, col, unit = S.guess_time_columns(S.table_columns(table))
+    got = s.suggestions(S.read_time_table(table, key, col, unit))
+    assert all(g is not None and g.conflict == "" for g in got)
+    assert got[0].value < 0  # expno 1: the H2O reference, before t0
+    assert got[1].value == pytest.approx(611.912 / 60)
+    assert got[4].extra == "aborted"  # the audit trail says so (kept, flagged)

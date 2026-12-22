@@ -211,3 +211,40 @@ def test_series_without_values_samples_by_order():
     s = S.Series("t", [S.Point(str(i), dataset=str(i)) for i in range(20)])
     assert s.sample_points(5, "log") == [0, 1, 3, 8, 19]
     assert s.sample_points(5, "linear") == [0, 5, 9, 14, 19]  # 9.5: a tie goes to the lower
+
+
+def test_time_series_from_t0_and_a_table(main, tmp_path, monkeypatch):
+    from tests.test_series import _hdx_folder
+
+    folder = tmp_path / "hdx"
+    folder.mkdir()
+    files = _hdx_folder(folder)
+    w = main.hub.new_window(main.open_paths(files))
+    tab = w.analysis.series_tab
+    s = tab.start()
+    assert s.factor == "time" and s.unit == "min"
+    assert tab.unit.isVisibleTo(tab) and tab.form.isRowVisible(tab.time_row)
+    assert [tab.model.suggestion(p) for p in s.points] == [None] * 4  # t0 still to come
+    tab.t0.setText("2026-10-14 15:55:30")  # no zone: the spectrometer's
+    tab._set_t0()
+    assert s.t0 == "2026-10-14 15:55:30 -0700" and tab.t0.text() == s.t0
+    assert round(tab.model.suggestion(s.points[0]).value * 60) == 622
+    tab.t0.setText("yesterday")
+    tab._set_t0()
+    assert s.t0 == "2026-10-14 15:55:30 -0700"  # kept; the field says it is wrong
+    table = folder / "times.csv"
+    table.write_text("expno,t\n1,600\n2,922\n")
+    monkeypatch.setattr("nmrawr.gui.analysis.ask_time_table",
+                        lambda parent, start="": (str(table), "expno", "t", "s"))  # fmt: skip
+    tab.choose_time_table()
+    g = tab.model.suggestion(s.points[0])
+    assert g.value == 10.0 and g.conflict and tab.table_label.text() == "2 times"
+    tab.accept()
+    tab._set_unit("s")
+    assert s.unit == "s" and s.points[0].value == pytest.approx(600.0)
+    assert tab.model.headerData(5, QtCore.Qt.Orientation.Horizontal) == "value (s)"
+    tab.set_time_table(None)
+    assert round(tab.model.suggestion(s.points[0]).value) == 622
+    # another factor hides the time row
+    tab.factor.setCurrentIndex(tab.factor.findData("temperature"))
+    assert not tab.form.isRowVisible(tab.time_row) and not tab.unit.isVisibleTo(tab)

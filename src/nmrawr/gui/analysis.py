@@ -32,6 +32,7 @@ log = logging.getLogger(__name__)
 
 __all__ = [
     "SERIES_FILTER",
+    "ask_time_table",
     "AnalysisPanel",
     "SeriesModel",
     "SeriesTab",
@@ -40,6 +41,7 @@ __all__ = [
 ]
 
 SERIES_FILTER = f"NMRawr series (*{S.SUFFIX});;All files (*)"
+TABLE_FILTER = "Tables (*.csv *.tsv *.txt);;All files (*)"
 LEFT_OUT_COLOR = "#9a9a9a"  # points left out of the track
 _PALETTE = {"ratio": "titration", "concentration": "titration"}  # else "temperature"
 COLUMNS = ("shown", "point", "dataset", "peak list", "hand list", "value", "suggestion",
@@ -77,6 +79,51 @@ def parse_value(text: str) -> float | None:
     if not text:
         return None
     return float(text)  # float() reads "inf", "Inf", "1e3"
+
+
+def ask_time_table(parent, start: str = "") -> tuple[str, str, str, str] | None:
+    """A table of times: (file, key column, time column, unit), or None. The columns are
+    chosen from the file's, starting from `series.guess_time_columns`."""
+    path, _ = QtWidgets.QFileDialog.getOpenFileName(parent, "Times from a table", start,
+                                                    TABLE_FILTER)  # fmt: skip
+    if not path:
+        return None
+    try:
+        columns = S.table_columns(path)
+    except Exception as exc:  # noqa: BLE001 (any reader error is shown)
+        QtWidgets.QMessageBox.warning(parent, "Times from a table", f"{path}\n\n{exc}")
+        return None
+    key, col, unit = S.guess_time_columns(columns)
+    dlg = QtWidgets.QDialog(parent)
+    dlg.setWindowTitle("Times from a table")
+    form = QtWidgets.QFormLayout(dlg)
+    form.addRow(QtWidgets.QLabel(Path(path).name))
+    boxes = {}
+    for label, current, tip in (
+        ("point", key, "The column naming each point: an expno (a column called expno, "
+         "matched with the dataset's _N), else a dataset's file name or a point's name"),
+        ("time", col, "The column of times"),
+    ):  # fmt: skip
+        box = QtWidgets.QComboBox()
+        box.addItems(columns)
+        if current is not None:
+            box.setCurrentText(current)
+        box.setToolTip(tip)
+        form.addRow(label, box)
+        boxes[label] = box
+    units = QtWidgets.QComboBox()
+    units.addItems(list(S.TIME_UNITS))
+    units.setCurrentText(unit)
+    units.setToolTip("The unit of the time column")
+    form.addRow("unit", units)
+    buttons = QtWidgets.QDialogButtonBox(QtWidgets.QDialogButtonBox.StandardButton.Ok
+                                         | QtWidgets.QDialogButtonBox.StandardButton.Cancel)
+    buttons.accepted.connect(dlg.accept)
+    buttons.rejected.connect(dlg.reject)
+    form.addRow(buttons)
+    if dlg.exec() != QtWidgets.QDialog.DialogCode.Accepted:
+        return None
+    return path, boxes["point"].currentText(), boxes["time"].currentText(), units.currentText()
 
 
 def ask_unsaved_series(parent, name: str) -> str | None:
@@ -272,6 +319,7 @@ class SeriesTab(QtWidgets.QWidget):
         self.series: Series | None = None
         self._saved: tuple | None = None  # snapshot when read or saved
         self._window_keys: set[str] = set()  # the window's datasets at the last follow
+        self.time_table: S.TimeTable | None = None  # times chosen for Suggest (not saved)
 
         self.pages = QtWidgets.QStackedLayout(self)
         start = QtWidgets.QWidget()
@@ -314,9 +362,44 @@ class SeriesTab(QtWidgets.QWidget):
             "temperature, pH and time, is estimated for ratio and concentration, and goes in "
             "equal steps for none")  # fmt: skip
         self.factor.currentIndexChanged.connect(self._set_factor)
+        self.unit = QtWidgets.QComboBox()
+        self.unit.addItems(list(S.TIME_UNITS))
+        self.unit.setToolTip("The unit of the times (changing it converts the values)")
+        self.unit.activated.connect(lambda i: self._set_unit(self.unit.itemText(i)))
+        factor_row = QtWidgets.QHBoxLayout()
+        factor_row.addWidget(self.factor, 1)
+        factor_row.addWidget(self.unit)
+        # time: the start time, and a table of times
+        self.t0 = QtWidgets.QLineEdit()
+        self.t0.setPlaceholderText("2026-10-19 09:19:42 -0700")
+        self.t0.setToolTip(
+            "When the exchange started (mixing, or resuspension in D2O). The Bruker "
+            "acquisition times are measured from it: the middle of each experiment's recorded "
+            "scans (acqus and the audit trail). Without a zone, the spectrometer's (from the "
+            "first experiment's audit trail).")  # fmt: skip
+        self.t0.editingFinished.connect(self._set_t0)
+        table = QtWidgets.QPushButton("Times from table...")
+        table.setToolTip("Times from a table (CSV or tab separated), by expno, file name or "
+                         "point name; suggested before the Bruker times, and named where "
+                         "they differ")  # fmt: skip
+        table.clicked.connect(self.choose_time_table)
+        self.table_label = QtWidgets.QLabel()
+        self.table_clear = QtWidgets.QToolButton()
+        self.table_clear.setText("x")
+        self.table_clear.setToolTip("Forget the table of times")
+        self.table_clear.clicked.connect(lambda: self.set_time_table(None))
+        self.time_row = QtWidgets.QWidget()
+        row = QtWidgets.QHBoxLayout(self.time_row)
+        row.setContentsMargins(0, 0, 0, 0)
+        row.addWidget(self.t0, 1)
+        row.addWidget(table)
+        row.addWidget(self.table_label)
+        row.addWidget(self.table_clear)
+        self.form = form
         form.addRow("series", self.name)
         form.addRow("sample", self.sample)
-        form.addRow("factor", self.factor)
+        form.addRow("factor", factor_row)
+        form.addRow("t0", self.time_row)
         lay.addLayout(form)
 
         self.model = SeriesModel(self)
@@ -366,7 +449,8 @@ class SeriesTab(QtWidgets.QWidget):
 
         self.actions = (
             ("Suggest", self.suggest, "Suggest values from the files (acqus TE, the file name, "
-             ".par concentrations); nothing changes until accepted"),
+             ".par concentrations; for time, the table of times and the Bruker times from "
+             "t0); nothing changes until accepted"),
             ("Accept", self.accept, "Take the suggestions of the points selected (all points "
              "when none is)"),
             ("Sort", self.sort, "Order the points (and the window's datasets) by value"),
@@ -428,6 +512,7 @@ class SeriesTab(QtWidgets.QWidget):
     def _bind(self, s: Series, saved: tuple | None, colour: bool = True) -> None:
         self.series = s
         self._saved = saved
+        self.time_table = None  # a table belongs to the series it was chosen for
         self._window_keys = {_key(e.dataset.path) for e in self.sw.entries if e.dataset.path}
         self.model.suggestions = {}
         self.pages.setCurrentIndex(1)
@@ -446,6 +531,13 @@ class SeriesTab(QtWidgets.QWidget):
         self.factor.blockSignals(True)
         self.factor.setCurrentIndex(self.factor.findData(s.factor))
         self.factor.blockSignals(False)
+        timed = s.factor == "time"
+        self.unit.setVisible(timed)
+        if timed:
+            self.unit.setCurrentText(s.unit)
+        self.form.setRowVisible(self.time_row, timed)
+        self.t0.setText(s.t0)
+        self._show_table()
         self.model.reset()
         self._show_problems()
         self.table.resizeColumnsToContents()
@@ -481,11 +573,80 @@ class SeriesTab(QtWidgets.QWidget):
         if s is None or f == s.factor:
             return
         s.factor, s.unit = f, S.FACTORS[f]
-        if any(self.model.suggestions.values()):
+        if any(self.model.suggestions.values()) or f == "time":
             self.suggest(quiet=True)
         self.colour(set_palette=True)
-        self.model.reset()
+        self._show_fields()
         self._edited()
+
+    def _set_unit(self, unit: str) -> None:
+        s = self.series
+        if s is None or s.factor != "time" or unit == s.unit:
+            return
+        s.set_time_unit(unit)
+        self.suggest(quiet=True)
+        self._show_fields()
+        self._edited()
+
+    def _set_t0(self) -> None:
+        """The start time typed: checked, a zone added when none was given, and the times
+        suggested again."""
+        s = self.series
+        if s is None:
+            return
+        text = self.t0.text().strip()
+        if text == s.t0:
+            return
+        if not text:
+            s.t0 = ""
+        else:
+            zone = None
+            try:
+                S.parse_t0(text)
+            except ValueError:
+                zone = S.bruker_zone([p.file for p in s.points if p.file])
+            try:
+                s.t0 = S.format_t0(S.parse_t0(text, zone))
+            except ValueError as exc:
+                self._status(f"{exc}", 8000)
+                self.t0.setStyleSheet("color: #c0392b")
+                return
+            if zone is not None:
+                self._status(f"t0 {s.t0}: the zone of the first experiment's audit trail")
+        self.t0.setStyleSheet("")
+        self.t0.setText(s.t0)
+        self._edited()
+        self.suggest()
+
+    def choose_time_table(self) -> None:
+        s = self.series
+        if s is None:
+            return
+        start = str(s.path.parent) if s.path else ""
+        got = ask_time_table(self, start)
+        if got is None:
+            return
+        path, key, column, unit = got
+        try:
+            table = S.read_time_table(path, key, column, unit)
+        except Exception as exc:  # noqa: BLE001 (any reader error is shown)
+            log.error("%s: no times read: %s", path, exc)
+            QtWidgets.QMessageBox.warning(self, "Times from a table", f"{path}\n\n{exc}")
+            return
+        self.set_time_table(table)
+
+    def set_time_table(self, table: S.TimeTable | None) -> None:
+        """Use ``table`` for the suggested times (None: no table)."""
+        self.time_table = table
+        self._show_table()
+        if self.series is not None and self.series.factor == "time":
+            self.suggest()
+
+    def _show_table(self) -> None:
+        t = self.time_table
+        self.table_label.setText("" if t is None else f"{len(t.times)} times")
+        self.table_label.setToolTip("" if t is None else t.source)
+        self.table_clear.setVisible(t is not None)
 
     # ------------------------------------------------------------------ the window
 
@@ -609,34 +770,30 @@ class SeriesTab(QtWidgets.QWidget):
             self._status("datasets not read from a file cannot be in a series")
             return None
         s = S.from_files(files, name=self.sw.title)
-        s.factor, s.unit = self._guess_factor(s)
+        s.factor = S.guess_factor(s)
+        s.unit = S.FACTORS[s.factor]
         self._bind(s, None)
-        self.suggest(quiet=True)
+        self.suggest(quiet=s.factor != "time")
         log.info("%s: series started, %d points, factor %s", self.sw.title, len(s.points),
                  s.factor)  # fmt: skip
         return s
-
-    @staticmethod
-    def _guess_factor(s: Series) -> tuple[str, str]:
-        """The factor most of the points' files suggest a value for (the user can change it);
-        none when no factor does."""
-        best, count = "none", 0
-        for f in ("temperature", "ratio", "concentration", "pH"):
-            n = sum(S.suggest(p.file, f) is not None for p in s.points if p.file)
-            if n > count:
-                best, count = f, n
-        return best, S.FACTORS[best]
 
     def suggest(self, quiet: bool = False) -> None:
         s = self.series
         if s is None:
             return
-        self.model.suggestions = {id(p): g for p, g in zip(s.points, s.suggestions(),
+        table = self.time_table if s.factor == "time" else None
+        self.model.suggestions = {id(p): g for p, g in zip(s.points, s.suggestions(table),
                                                             strict=True)}  # fmt: skip
         self.model.reset()
         self.table.resizeColumnsToContents()
         n = sum(g is not None for g in self.model.suggestions.values())
-        if not quiet:
+        if quiet:
+            return
+        if s.factor == "time" and not s.t0 and table is None:
+            self._status("time: give t0 (when the exchange started) or a table of times, then "
+                         "Suggest", 10000)  # fmt: skip
+        else:
             self._status(f"{n} of {len(s.points)} values suggested; Accept takes them")
 
     def accept(self) -> None:

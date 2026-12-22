@@ -826,7 +826,8 @@ needed only when the progress follows them (`track_series(progress=values)`). Th
 |---|---|
 | name | "FimH L34K temperature" |
 | sample | the sample label only ("FimH L34K"), for titles and later for the sample records |
-| factor | temperature (K), ratio (ligand : protein), concentration (µM), pH, time (min; HDX, values typed for now), or none (order only) |
+| factor | temperature (K), ratio (ligand : protein), concentration (µM), pH, time (min, s or h; HDX: "Times" below), or none (order only) |
+| t0 | time only: when the exchange started, with its zone (`2026-10-19 09:19:42 -0700`) |
 | points, in order | name (the tracker's `peaklist` key), dataset, peak list (the one the tracker links; either may be missing), hand list (optional), value, and "in the track" (yes/no) |
 
 - **A hand list stays with its point** (owner, 16 Dec 2026), beside the list the tracker
@@ -860,7 +861,10 @@ beside the values, each with its source in the tooltip; Accept takes those of th
 selected (all when none is), and a value can be typed (`inf` too). A value's source is kept
 in the file (`source`; empty when typed). Other sources that say otherwise are named, and the
 suggestion is marked "!" (a name saying `283K` on expno 3, whose acqus says 288 K). New also
-chooses the factor most files suggest a value for. Sources, in the order they are tried:
+chooses the factor most files suggest a value for, among those whose values differ from point
+to point (a temperature the same at every expno is not what the series changes); a run of
+Bruker expnos that differ in nothing else is taken for a time series. Sources, in the order
+they are tried:
 - Bruker `acqus` `TE`: when the dataset's name ends `_N` and a folder `N` with `acqus` sits
   beside it. In FimH Oct 2026, `fimH_L34K_temp_1.nv` … `_9.nv` match expnos 1–9 (277.9958 K
   rounds to 278.0 K; the precise value goes in the tooltip);
@@ -872,6 +876,27 @@ chooses the factor most files suggest a value for. Sources, in the order they ar
 None of these is right every time: the owner names files by hand, and the same data may be
 processed twice under two schemes (FimH Oct 2026: `temp_3.nv` and `temp_288K.nv`). So the
 source is always shown.
+
+**Times** (owner, 16 Dec 2026: from acqus with a start time the user gives, or from a table;
+built the same day). A time series (HDX) has two sources, both suggestions as above:
+- **a table of times** (Times from table...: CSV or tab separated), chosen by the user, so
+  tried first. The user picks the column naming the points (`expno`, matched with the
+  dataset's `_N`; else a dataset's file name, with or without its suffix, or a point's name),
+  the time column and its unit (s, min, h), each guessed from the column names: the analysis
+  folders' `times_<sample>.csv` (`expno`, `t` in s) need no change. A point named twice with
+  different times is left out and logged, not resolved. The table is not saved with the
+  series; each value accepted keeps its source;
+- **the Bruker acquisition time, from t0**: the middle of the expno's recorded scans (`DATE` in
+  `acqus` to the end of `zg` in the audit trail; `hdx.read_bruker_times`) minus t0. t0 is
+  typed by the user (the mixing or resuspension time; never taken from the titles, which have
+  been copied between sets) and saved in the series; typed without a zone it takes the zone
+  of the first expno's audit trail (-0700 in Oct 2026), and is shown with it. An expno whose
+  audit trail says "acquisition aborted" is marked "aborted".
+
+Where both give a time and they differ by more than a second (or 0.1 %), the table's is
+suggested and the Bruker one is named with its value. The unit can be changed, converting the
+values. Points at or before t0 (the H2O reference, expno 1 of the 50 % sets) are named under
+the table, since a decay fit needs positive times.
 
 **File** (owner, 16 Dec 2026: its own file, option A). A series is saved as its own small
 file, by default beside the data (`<name>.series.toml`), not in the session (sessions hold only
@@ -915,7 +940,8 @@ of the toolbar; the whole height of the window, widened by its edge, floated and
 - before a series: Start series (the window's datasets in order, the factor most files suggest
   a value for, suggestions shown) and Open series... (a file whose datasets join the window;
   File, Open series... in the main window opens one in a new window);
-- name, sample and factor; the points as a table (shown, point, dataset, peak list, hand
+- name, sample and factor (time: its unit, and a row with t0 and Times from table...); the
+  points as a table (shown, point, dataset, peak list, hand
   list, value, suggestion, in track); the peak list and hand list cells choose among the open
   lists that have files, and Peak list... and Hand list... take any file; files not found are
   red;
@@ -973,8 +999,7 @@ Measured with the 606 L34K 50% D2O spectra: opening 0.2 s, a window 0.6 s (10 re
 series 0.5 s, Sample 12 0.4 s, List all 1.8 s. Not built: stepping through the points one at
 a time; levels set for every dataset at once in a large window (Same as current changes the
 listed ones; the others get their automatic level when first shown); the memory limit as a
-setting. Start series still suggests temperature for HDX expnos (acqus TE is there); a time
-factor from acqus is to come.
+setting.
 
 The "Track" panel (step 4) then takes a series, and the reference point is one of its points.
 
