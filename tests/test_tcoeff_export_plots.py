@@ -60,13 +60,40 @@ def test_write_pymol_script(tmp_path):
     assert "alter (prot and chain A) and resi 4 and name CA, b=0.3" in text
     assert "alter (prot and chain A) and resi 4 and name NE1, b=0.15" in text
     assert "show spheres, (prot and chain A) and resi 4 and name NE1" in text
-    assert "color nmrawr_c" in text and "and resi 2 and name N+CA+C+O" in text
+    assert "color nmrawr_prot_and_chain_A_" in text and "and resi 2 and name N+CA+C+O" in text
     assert "resi \\-3 and name CA" in text  # negative number escaped
     assert "cmd.count_atoms(s) == 0" in text  # numbering check
     # the same value gets the same colour
     c4 = [ln for ln in text.splitlines() if ln.endswith("resi 4 and name N+CA+C+O")][0]
     cm3 = [ln for ln in text.splitlines() if ln.endswith("resi \\-3 and name N+CA+C+O")][0]
     assert c4.split()[1] == cm3.split()[1]
+
+
+def _colour_names(text):
+    return {ln.split()[1].rstrip(",") for ln in text.splitlines() if ln.startswith("set_color ")}
+
+
+def test_pymol_colour_names_are_per_selection(tmp_path):
+    """Two scripts must not share colour names: PyMOL's ``set_color`` redefines a colour
+    everywhere it is used, so sharing them would repaint whichever object was coloured first
+    with the other script's palette."""
+    vals = pd.DataFrame({"label": ["2.HN", "4.HN"], "v": [0.1, 0.9]})
+    tab = export.residue_values(vals, "v")
+    scale = export.ColorScale("coolwarm", 0.0, 1.0)
+    names = []
+    for sample in ("WT and polymer", "L34K and polymer"):
+        p = tmp_path / f"{sample.split()[0]}.pml"
+        export.write_pymol_script(tab, p, sample, scale=scale)
+        names.append(_colour_names(p.read_text()))
+    assert names[0] and names[1]
+    assert not (names[0] & names[1]), "colour names collide between selections"
+    # the same selection is reproducible, and an explicit prefix is honoured
+    q = tmp_path / "again.pml"
+    export.write_pymol_script(tab, q, "WT and polymer", scale=scale)
+    assert _colour_names(q.read_text()) == names[0]
+    r = tmp_path / "pref.pml"
+    export.write_pymol_script(tab, r, "WT and polymer", scale=scale, color_prefix="mine_c")
+    assert _colour_names(r.read_text()) == {"mine_c0", "mine_c1"}
 
 
 def test_write_pymol_script_numbering_and_clashes(tmp_path):

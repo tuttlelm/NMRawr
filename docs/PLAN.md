@@ -641,6 +641,21 @@ Candidates from the FimH temperature checks (Dec 2026; scripts in
 
 ## Notes
 
+- **PyMOL colour names are per script (fixed Dec 2026).** `write_pymol_script` used to name
+  its colours `nmrawr_c0`, `nmrawr_c1`, ... . PyMOL's `set_color` redefines a colour
+  *everywhere it is already in use*, so running several of these scripts in one session (one
+  per sample, which is the normal way to compare samples on structures) left every object
+  painted with the last script's palette. The colours are now named after the selection, with
+  a `color_prefix` argument to override; the colour bar and the structure still match, since
+  only the names changed. Found while building the FimH sessions in
+  `/data/tuttle/nmrdata/FimH/structure_sessions_Dec2026`, where WT + Man appeared the least
+  protected of the 2023-24 HDX runs when its own table makes it the most. Covered by
+  `test_pymol_colour_names_are_per_selection` and, in PyMOL itself,
+  `test_two_scripts_in_one_session_keep_their_colours`. A lesson for anything else that emits
+  PyMOL: named settings are global, so a script that defines one must assume others run beside
+  it. (Incidentally, `b` cannot be used as an object name: it is PyMOL's b-factor operator and
+  breaks every selection built from it.)
+
 - **Assignment transfer between homologs.** `Nicole/peaklists_Ube2W` holds `ubc-16_WT_NHSQC08112026`
   (UBC-16, a homolog from another species, 800 MHz, 114 of 150 peaks assigned, better spectra
   in general) with human Ube2W lists (`WT-CSD-ref-08212026` and mutants, unassigned). Their CSD

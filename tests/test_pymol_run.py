@@ -36,6 +36,43 @@ def pymol():
     return PYMOL
 
 
+def test_two_scripts_in_one_session_keep_their_colours(pymol, tmp_path):
+    """Two objects coloured by two scripts in one session must each keep their own colours.
+
+    PyMOL's ``set_color`` redefines a colour wherever it is already in use, so while the
+    scripts shared colour names the second one repainted the first one's object.
+    """
+    (tmp_path / "s.pdb").write_text(PDB)
+    scale = export.ColorScale("coolwarm", 0.0, 1.0)
+    for name, value in (("mol1", 0.0), ("mol2", 1.0)):
+        tab = pd.DataFrame({"label": ["1.HN"], "csp": [value]})
+        export.write_pymol_script(
+            export.residue_values(tab, "csp"), tmp_path / f"{name}.pml",
+            f"{name} and chain A", scale=scale,
+        )  # fmt: skip
+    (tmp_path / "m.pml").write_text(
+        "load s.pdb, s\ncreate mol1, s\ncreate mol2, s\ndelete s\n@mol1.pml\n@mol2.pml\n"
+        "python\n"
+        "for _o in ('mol1', 'mol2'):\n"
+        "    _c = []\n"
+        "    cmd.iterate(_o + ' and resi 1 and name CA', '_c.append(color)', space={'_c': _c})\n"
+        "    print('C', _o, [round(_x, 3) for _x in cmd.get_color_tuple(_c[0])])\n"
+        "python end\n"
+    )
+    run = subprocess.run(
+        [pymol, "-cq", "m.pml"], cwd=tmp_path, capture_output=True, text=True, timeout=120
+    )
+    assert run.returncode == 0, run.stdout + run.stderr
+    got = {}
+    for line in (run.stdout + run.stderr).splitlines():
+        if line.startswith("C mol"):
+            got[line.split()[1]] = [float(x) for x in line.split("[")[1].rstrip("]").split(",")]
+    assert set(got) == {"mol1", "mol2"}, run.stdout + run.stderr
+    # 0.0 is the blue end of coolwarm and 1.0 the red end: each object kept its own value
+    assert got["mol1"][2] > got["mol1"][0], got
+    assert got["mol2"][0] > got["mol2"][2], got
+
+
 def test_script_runs_cleanly_in_pymol(pymol, tmp_path):
     (tmp_path / "s.pdb").write_text(PDB)
     tab = pd.DataFrame({"label": ["1.HN", "2.HN", "2.HE1", "9.HN"], "csp": [0.05, 0.1, 0.2, 0.3]})

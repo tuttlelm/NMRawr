@@ -23,6 +23,8 @@ temperature coefficients, nearest-peak distances).
 
 from __future__ import annotations
 
+import hashlib
+import re
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
@@ -115,6 +117,20 @@ def _comment(text: str) -> str:
     return "# " + text.replace(";", ",")
 
 
+def _colour_prefix(selection: str) -> str:
+    """A colour-name prefix of this selection's own.
+
+    PyMOL's ``set_color`` redefines a colour **everywhere it is already used**, so scripts that
+    shared colour names would repaint each other's objects: running several in one session left
+    every object coloured by the last script's palette. Naming the colours after the selection
+    keeps each script's palette to itself. The digest keeps two selections apart when their
+    names sanitise to the same text.
+    """
+    stem = re.sub(r"[^0-9A-Za-z]+", "_", selection).strip("_")[:24].rstrip("_")
+    digest = hashlib.sha1(selection.encode()).hexdigest()[:6]
+    return f"nmrawr_{stem}_{digest}_c" if stem else f"nmrawr_{digest}_c"
+
+
 def _target_atom(atom: str, resname: str | None, nucleus: str | None) -> str:
     """The structure atom that carries a value: CA for the backbone amide; the nitrogen of a
     side-chain NH; the carbon of a 13C-bound proton (CA for HA)."""
@@ -134,6 +150,7 @@ def write_pymol_script(
     side_chain_spheres: bool = True,
     title: str = "",
     nucleus: str | None = None,
+    color_prefix: str | None = None,
 ) -> ColorScale:
     """Write a ``.pml`` script that colours ``selection`` by per-residue values.
 
@@ -146,6 +163,12 @@ def write_pymol_script(
     Values from a 13C list (``nucleus`` column, or the ``nucleus`` argument for a mapping) go on
     the bonded carbon (`nmrawr.nomenclature.bonded_carbon`; CA for HA, which colours the
     backbone); others on CA (amide) or the side-chain nitrogen.
+
+    The colours this script defines are named after ``selection``, so that several of these
+    scripts can run in one PyMOL session (one per sample, say) without repainting each other:
+    PyMOL's ``set_color`` changes a colour wherever it is already in use. Pass
+    ``color_prefix`` to name them something else; two scripts given the same prefix share
+    colours again, so give each its own.
 
     Raises ValueError if two values would land on one atom (for example both protons of an NH2
     group: choose one with ``residue_values(..., atoms=...)``).
@@ -184,6 +207,7 @@ def write_pymol_script(
     rgb = scale.rgb(v["value"]) if len(v) else np.empty((0, 3))
 
     sel = f"({selection})"
+    prefix = color_prefix if color_prefix is not None else _colour_prefix(selection)
     numbering = "residue numbers as in the peak lists"
     if mapping:
         numbering = f"structure residue numbers from a mapping ({len(mapping)} entries)"
@@ -197,6 +221,8 @@ def write_pymol_script(
         f"{len(v)} values: {n_bb} on CA (backbone), {len(v) - n_bb} on side-chain atoms",
         f"colours: {scale.cmap} from {scale.vmin:g} to {scale.vmax:g}{bins}, "
         f"no value: {missing_color}",
+        f"colour names: {prefix}0, {prefix}1, ... (this script's own, so running it beside "
+        f"others does not repaint them)",
         numbering,
         "the b-factors of the atoms that carry values are replaced by the values",
     ]
@@ -210,7 +236,7 @@ def write_pymol_script(
     for row, colour in zip(v.itertuples(), rgb, strict=True):
         key = tuple(np.round(colour, 4))
         if key not in names:
-            names[key] = f"nmrawr_c{len(names)}"
+            names[key] = f"{prefix}{len(names)}"
             out.append(f"set_color {names[key]}, [{key[0]:.4f}, {key[1]:.4f}, {key[2]:.4f}]")
         res = f"{sel} and resi {_resi(row.resi)}"
         atom = f"{res} and name {row.target}"
